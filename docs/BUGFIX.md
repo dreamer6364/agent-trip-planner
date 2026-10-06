@@ -11,6 +11,34 @@ TripForge 的所有 Bug 修复都会记录在此文件中。
 
 ---
 
+## [1.38.0] - 2026-10-06
+
+### 修复（规划页「AI 智能规划」在暗色模式下不跟随主题：卡片/背景/提示块仍为浅色）
+
+- **现象**：切换暗色主题后进入「新建行程（AI 智能规划）」页，表单输入框（`TripForm` 自带 `dark:`）已变深，但**页面背景仍是浅色渐变、表单卡片与「规划小技巧」面板仍是白底**，同屏深浅混杂，白卡片上的浅色文案在暗色下刺眼
+- **根因**：`TripCreatePage.vue` 全文件 **0 处 `dark:` 变体** —— `bg-gradient-to-br from-slate-50 to-blue-50`、`bg-white rounded-2xl shadow-sm`、`text-gray-*` 全部写死浅色；页面壳层与内部表单组件（`TripForm` 已适配）的暗色适配进度不一致
+- **修复**：按 `DashboardPage` 既有约定补齐，**浅色模式 class 完全不变**（纯增量 `dark:` 变体）
+  1. 页面根背景：追加 `dark:from-surface-900 dark:to-surface-800`
+  2. 两处卡片（表单卡片 + 技巧面板）：`bg-white` → `bg-white dark:bg-surface-800`
+  3. 返回按钮：`dark:text-surface-400 dark:hover:text-surface-200`
+  4. 技巧标题/序号/正文：`dark:text-surface-200`、序号圆点 `dark:from-blue-900/60 dark:to-purple-900/60` + `dark:text-blue-300`、正文 `dark:text-surface-400`
+  5. 提示块：`dark:from-blue-950/60 dark:to-purple-950/60` + 文案 `dark:text-surface-400`
+  6. 移动端折叠面板（`<lg` 视口）：卡片 `dark:bg-surface-800`、`summary` `dark:text-surface-200`、箭头 `dark:text-surface-500`
+- 涉及文件：`frontend-new/src/views/TripCreatePage.vue`（同轮清理见 `docs/CHANGELOG.md` 1.38.0 条目）
+- **已知边界（本次不改，属全站暗色一致性遗留项）**：`AppNavbar.vue`（`bg-white/80 backdrop-blur-xl` 无 `dark:`）、`ProfilePage.vue`、`SharePage.vue` 同样 0 处 `dark:` 变体，暗色下仍为浅色
+- **验证方式与结果（2026-10-06）**
+
+| 项 | 结果 |
+|---|---|
+| `npm run build`（`vue-tsc --noEmit && vite build`） | exit 0 ✅ |
+| `robocopy frontend-new\dist gateway\src\main\resources\static /MIR` | exit 3 ✅ |
+| stop → `mvn -o package -DskipTests` → start → health | BUILD SUCCESS / **6/6 UP**（8081-8086）✅ |
+| E2E `verify138.js`（puppeteer-core + Chrome headless，新注册账号，浅/深两轮） | **PASS（exit 0）**：浅色卡片 `rgb(255,255,255)`、深色卡片 `rgb(52,69,99)`（`surface-800`），5 个输入框 `border-radius=12px`，两轮 DOM 均无「AI 智能解析」 ✅ |
+| 截图对比 | 浅色与改前一致；深色页面背景/两卡片/提示块/移动端折叠面板全部转为深色，文案对比度正常 ✅ |
+| 修复前对照 | 改前深色截图：白卡片 + 浅色渐变底 + 深色输入框（不一致）✅ |
+
+---
+
 ## [1.37.0] - 2026-10-06
 
 ### 修复（首页行程分页：删除末页唯一一条后整页误显示「还没有行程」，未回到上一页）

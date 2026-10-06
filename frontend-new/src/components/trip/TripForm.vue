@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, reactive, watch, computed } from 'vue'
+import { ref, reactive, computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { CreateTripRequest } from '@/api/types'
 
@@ -17,7 +17,6 @@ interface TripFormData {
 }
 
 const props = defineProps<{
-  initialData?: Partial<TripFormData>
   loading?: boolean
 }>()
 
@@ -34,7 +33,6 @@ const form = reactive<TripFormData>({
   transportMode: 'mixed',
   pace: 'moderate',
   city: '',
-  ...props.initialData,
 })
 
 const isInputFocused = ref(false)
@@ -54,16 +52,19 @@ const transportModes = computed(() => [
   { value: 'bike', label: t('trip.bike'), icon: 'M5 17h2m10 0h2M7 17a3 3 0 110-6 3 3 0 010 6zm10 0a3 3 0 110-6 3 3 0 010 6zM5 11l3-6h4l2 6' },
 ])
 
-watch(() => props.initialData, (val) => {
-  if (val) {
-    Object.assign(form, val)
-  }
-}, { deep: true })
+/** 是否具备提交条件：已填写描述与起止时间，且未在提交中 */
+const canSubmit = computed(
+  () => !props.loading && !!form.rawInput.trim() && !!form.timeStart && !!form.timeEnd
+)
+
+/** 文本/日期输入框通用样式（行程标题、目的城市、起止时间） */
+const fieldClass =
+  'w-full rounded-xl border border-surface-200 dark:border-surface-600 bg-white dark:bg-surface-800 px-4 py-2.5 text-surface-900 dark:text-white placeholder:text-surface-400 focus:outline-none focus:ring-2 focus:ring-brand-500 focus:border-transparent transition-all'
 
 function buildPayload(): CreateTripRequest | null {
   if (!form.rawInput.trim() || !form.timeStart || !form.timeEnd) return null
   const payload: CreateTripRequest = {
-    title: (form.title || '').trim(),
+    title: form.title.trim(),
     rawInput: form.rawInput,
     timeStart: form.timeStart,
     timeEnd: form.timeEnd,
@@ -88,19 +89,6 @@ function handleSaveDraft() {
   if (!payload) return
   emit('draft', payload)
 }
-
-function setToday() {
-  const today = new Date()
-  today.setHours(8, 0, 0, 0)
-  form.timeStart = today.toISOString().slice(0, 16)
-}
-
-function setTomorrow() {
-  const tomorrow = new Date()
-  tomorrow.setDate(tomorrow.getDate() + 1)
-  tomorrow.setHours(20, 0, 0, 0)
-  form.timeEnd = tomorrow.toISOString().slice(0, 16)
-}
 </script>
 
 <template>
@@ -124,12 +112,6 @@ function setTomorrow() {
           @focus="isInputFocused = true"
           @blur="isInputFocused = false"
         />
-        <div class="absolute bottom-3 right-3 flex items-center gap-1 text-xs text-surface-400">
-          <svg class="w-4 h-4 text-brand-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9.663 17h4.673M12 3v1m6.364 1.636l-.707.707M21 12h-1M4 12H3m3.343-5.657l-.707-.707m2.828 9.9a5 5 0 117.072 0l-.548.547A3.374 3.374 0 0014 18.469V19a2 2 0 11-4 0v-.531c0-.895-.356-1.754-.988-2.386l-.548-.547z" />
-          </svg>
-          <span>{{ t('tripForm.aiParse') }}</span>
-        </div>
       </div>
     </div>
 
@@ -196,7 +178,7 @@ function setTomorrow() {
         <input
           v-model="form.timeStart"
           type="datetime-local"
-          class="w-full rounded-xl border border-surface-200 dark:border-surface-600 bg-white dark:bg-surface-800 px-4 py-2.5 text-surface-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-brand-500 focus:border-transparent transition-all"
+          :class="fieldClass"
         />
       </div>
       <div class="space-y-2">
@@ -206,7 +188,7 @@ function setTomorrow() {
         <input
           v-model="form.timeEnd"
           type="datetime-local"
-          class="w-full rounded-xl border border-surface-200 dark:border-surface-600 bg-white dark:bg-surface-800 px-4 py-2.5 text-surface-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-brand-500 focus:border-transparent transition-all"
+          :class="fieldClass"
         />
       </div>
     </div>
@@ -220,7 +202,7 @@ function setTomorrow() {
           v-model="form.title"
           type="text"
           :placeholder="t('tripForm.titlePlaceholder')"
-          class="w-full rounded-xl border border-surface-200 dark:border-surface-600 bg-white dark:bg-surface-800 px-4 py-2.5 text-surface-900 dark:text-white placeholder:text-surface-400 focus:outline-none focus:ring-2 focus:ring-brand-500 focus:border-transparent transition-all"
+          :class="fieldClass"
         />
       </div>
       <div class="space-y-2">
@@ -231,7 +213,7 @@ function setTomorrow() {
           v-model="form.city"
           type="text"
           :placeholder="t('tripCreate.cityPlaceholder')"
-          class="w-full rounded-xl border border-surface-200 dark:border-surface-600 bg-white dark:bg-surface-800 px-4 py-2.5 text-surface-900 dark:text-white placeholder:text-surface-400 focus:outline-none focus:ring-2 focus:ring-brand-500 focus:border-transparent transition-all"
+          :class="fieldClass"
         />
       </div>
     </div>
@@ -239,12 +221,12 @@ function setTomorrow() {
     <div class="flex flex-col sm:flex-row gap-3">
       <button
         type="submit"
-        :disabled="loading || !form.rawInput.trim() || !form.timeStart || !form.timeEnd"
+        :disabled="!canSubmit"
         :class="[
           'relative flex-1 py-3 px-6 rounded-xl font-semibold text-white transition-all duration-300 overflow-hidden',
-          loading || !form.rawInput.trim() || !form.timeStart || !form.timeEnd
-            ? 'bg-surface-300 dark:bg-surface-600 cursor-not-allowed'
-            : 'bg-gradient-to-r from-brand-600 to-accent-600 hover:from-brand-700 hover:to-accent-700 shadow-lg shadow-brand-500/25 hover:shadow-xl hover:shadow-brand-500/30 active:scale-[0.98]'
+          canSubmit
+            ? 'bg-gradient-to-r from-brand-600 to-accent-600 hover:from-brand-700 hover:to-accent-700 shadow-lg shadow-brand-500/25 hover:shadow-xl hover:shadow-brand-500/30 active:scale-[0.98]'
+            : 'bg-surface-300 dark:bg-surface-600 cursor-not-allowed'
         ]"
       >
         <span v-if="loading" class="absolute inset-0 flex items-center justify-center bg-brand-600/80">
@@ -264,12 +246,12 @@ function setTomorrow() {
 
       <button
         type="button"
-        :disabled="loading || !form.rawInput.trim() || !form.timeStart || !form.timeEnd"
+        :disabled="!canSubmit"
         :class="[
           'flex-1 py-3 px-6 rounded-xl font-semibold transition-all duration-300',
-          loading || !form.rawInput.trim() || !form.timeStart || !form.timeEnd
-            ? 'bg-surface-100 dark:bg-surface-800 text-surface-400 cursor-not-allowed'
-            : 'bg-surface-100 dark:bg-surface-800 text-surface-700 dark:text-surface-300 hover:bg-surface-200 dark:hover:bg-surface-700 active:scale-[0.98]'
+          canSubmit
+            ? 'bg-surface-100 dark:bg-surface-800 text-surface-700 dark:text-surface-300 hover:bg-surface-200 dark:hover:bg-surface-700 active:scale-[0.98]'
+            : 'bg-surface-100 dark:bg-surface-800 text-surface-400 cursor-not-allowed'
         ]"
         @click="handleSaveDraft"
       >

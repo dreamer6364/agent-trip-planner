@@ -11,6 +11,42 @@ TripForge 的所有重要变更都会记录在此文件中。
 
 ---
 
+## [1.38.0] - 2026-10-06
+
+### 优化（规划页：下线「AI 智能解析」徽标 + 无用代码清理 + 重复逻辑去重 + 暗色模式适配 + 全站无用 i18n 键清理）
+
+- **下线输入框「AI 智能解析」徽标**：`TripForm.vue` 描述框右下角的灯泡徽标为纯装饰（无点击、无解析行为，真正的 AI 解析发生在点击「开始智能规划」后的后端 `parseInput`），按需求删除
+  - 同步删除**仅此一处引用**的 i18n key `tripForm.aiParse`（zh-CN + en-US）
+- **清理无用代码与无用文案**（全仓静态扫描复核零引用）
+  - 删除 `TripForm` 从未被传入的 `initialData` prop 及其 `watch` 同步逻辑（全仓唯一使用方 `TripCreatePage` 只传 `@submit` / `@draft` / `:loading`）
+  - 删除模板从未引用的死函数 `setToday()` / `setTomorrow()`
+  - 删除 i18n `tripForm.defaultTitle`（1.36.0 起默认命名改由服务端生成，前端不再使用；zh + en）
+  - 结果：`tripForm`（8 键）、`tripCreate`（23 键）两块 **unused = 0**
+- **全站无用 i18n 键清理（55 键，zh + en 同步删除）**
+  - 扫描口径：遍历 `src/**/*.{vue,ts}` 中被引号包住的字面量键 + 已知动态前缀（`t(\`prefix.${x}\`)`）逐项复核；**77 个未引用键中 22 个属动态使用必须保留**（`transport.*` 7、`landing.features.*` 6、`landing.stats.*` 3、`compare.meal.*` 6），其余 **55 个零引用键全部删除**
+  - 分块：nav 4、dashboard 2、trip 10、timeline 3、activity 2、swap 5、planning 1、share 5、export 3、notification 3、profile 10、common 6、parseSummary 1
+  - 删除后复核：zh/en 各 **491 键**、无单边键；其中 469 个仍被源码引用、22 个为上述动态键；序列化保真校验通过（`JSON.stringify(obj,null,2)` 与原文件逐字节一致，diff 纯删除无重排）
+- **重复代码去重（行为不变）**
+  - 新增 `canSubmit` computed，替换 4 处重复的 `loading || !form.rawInput.trim() || !form.timeStart || !form.timeEnd`（两个按钮的 `:disabled` 与高亮分支），并使按钮样式分支不再依赖书写顺序
+  - 新增 `fieldClass` 常量，替换 4 个输入框（起止时间 ×2、行程标题、目的城市）各约 230 字符的重复 class 串（Tailwind `content` 扫描 `src/**/*.{vue,js,ts}`，脚本内字符串照常被提取，样式零变化）
+  - `buildPayload()` 标题取值 `(form.title || '').trim()` → `form.title.trim()`（类型恒为 string）
+- **规划页暗色模式适配（详见 `docs/BUGFIX.md` 同版本条目）**：`TripCreatePage.vue` 补齐 `dark:` 变体（页面根背景、表单卡片、技巧面板、序号圆点、提示块、移动端折叠面板），与 `DashboardPage` 的 `dark:from-surface-900 dark:to-surface-800` / `dark:bg-surface-800` 约定一致，浅色模式 class 完全不变
+- 涉及文件：`frontend-new/src/components/trip/TripForm.vue`、`frontend-new/src/views/TripCreatePage.vue`、`frontend-new/src/i18n/zh-CN.json`、`frontend-new/src/i18n/en-US.json`
+
+### 验证方式与结果（2026-10-06）
+
+| 项 | 结果 |
+|---|---|
+| `npm run build`（`vue-tsc --noEmit && vite build`） | exit 0 ✅ |
+| i18n 扫描（`i18nscan.js` / `purge_i18n.js`，比对 zh/en 键集 + 源码字面量引用） | 清理前 zh/en 各 546 键（77 个未引用，含 22 个动态键）→ 清理后 zh/en 各 **491 键**、无单边键、保留的 22 个动态键仍被 `t(\`prefix.${x}\`)` 使用 ✅ |
+| i18n 冒烟（`smoke138.js`，遍历 `/dashboard` `/trips/create` `/explore` `/profile`） | **PASS（exit 0）**：console 0 条 vue-i18n 缺失键告警，页面正文无裸露的 `block.key` 原文 ✅ |
+| `robocopy frontend-new\dist gateway\src\main\resources\static /MIR` | exit 3 ✅ |
+| stop → `mvn -o package -DskipTests` → start → health | BUILD SUCCESS / **6/6 UP**（8081-8086）✅ |
+| E2E `verify138.js`（puppeteer-core + 本机 Chrome headless，新注册账号，浅色/深色两轮） | **PASS（exit 0）**：两轮 DOM 均**不含**「AI 智能解析」；标题「AI 智能规划」、「开始智能规划/保存为草稿」、「规划小技巧」均在；5 个输入框 `border-radius=12px`（`fieldClass` 生效）；浅色卡片 `rgb(255,255,255)`、深色卡片 `rgb(52,69,99)` ✅ |
+| 截图对比（1440×980 与 820 宽移动视口） | 浅色与改动前一致（仅徽标消失）；深色由「白卡片 + 浅底 + 深色输入框」变为整体深色统一，移动端折叠面板同样适配 ✅ |
+
+---
+
 ## [1.37.0] - 2026-10-06
 
 ### 功能（负向偏好：用户「我不喜欢博物馆」→ 行程尽量不出现博物馆）

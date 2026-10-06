@@ -4,17 +4,13 @@
     "slogan": "Say it, AI plans it"
   },
   "nav": {
-    "home": "Home",
     "dashboard": "My Trips",
     "create": "New Trip",
     "newTrip": "New Trip",
     "explore": "Explore",
     "profile": "Profile",
-    "login": "Login",
-    "register": "Sign Up",
     "logout": "Logout",
-    "myTrips": "My Trips",
-    "settings": "Settings"
+    "myTrips": "My Trips"
   },
   "auth": {
     "login": "Login",
@@ -47,8 +43,6 @@
     "filterDraft": "Draft",
     "filterPlanning": "Planning",
     "filterCompleted": "Completed",
-    "empty": "No trips yet. Start planning!",
-    "createFirst": "Create your first trip",
     "traveler": "Traveler",
     "workbench": "Trip Workspace",
     "greeting": "Hello, {name}",
@@ -78,46 +72,31 @@
   },
   "trip": {
     "create": "New Trip",
-    "edit": "Edit Trip",
     "delete": "Delete Trip",
-    "plan": "AI Planning",
     "share": "Share",
     "export": "Export",
     "title": "Trip Title",
-    "destination": "Destination",
-    "startDate": "Start Date",
-    "endDate": "End Date",
-    "describe": "Describe your travel idea...",
     "transportMode": "Transport",
     "mixed": "Mixed",
     "walk": "Walking",
     "transit": "Transit",
     "drive": "Driving",
     "bike": "Cycling",
-    "parsePreview": "AI Parse Preview",
-    "parsing": "Parsing...",
-    "createSuccess": "Trip created successfully",
-    "deleteConfirm": "Are you sure you want to delete this trip? This cannot be undone.",
     "days": "days",
     "activities": "activities"
   },
   "timeline": {
     "day": "Day {n}",
-    "today": "Today",
-    "dragHint": "Drag to reorder",
-    "noActivities": "No activities planned",
     "toNext": "Next stop · {info}",
     "focusInMap": "Click to locate on map",
     "viewOnMap": "View on map",
     "swapPosition": "Swap position"
   },
   "activity": {
-    "visit": "Visit",
     "meal": "Dining",
     "transit": "Transit",
     "stay": "Stay",
     "shopping": "Shopping",
-    "museum": "Museum",
     "park": "Park",
     "temple": "Temple",
     "attraction": "Attraction",
@@ -133,13 +112,8 @@
   "swap": {
     "title": "Alternatives",
     "current": "Current",
-    "alternatives": "Alternatives",
-    "swap": "Swap",
     "confirm": "Confirm Swap",
     "cancel": "Cancel",
-    "loading": "Finding alternatives...",
-    "empty": "No alternatives found",
-    "success": "Swap successful",
     "seqLabel": "No. {n}",
     "searchPlaceholder": "Search a place to swap in, e.g. \"Songcheng\"",
     "clearSearch": "Clear search",
@@ -152,7 +126,6 @@
   },
   "planning": {
     "title": "AI Planning",
-    "subtitle": "Generating your optimal itinerary",
     "stages": {
       "parse": "Parse Input",
       "geocode": "Geocoding",
@@ -169,21 +142,13 @@
   },
   "share": {
     "title": "Share Trip",
-    "createLink": "Create Share Link",
-    "copyLink": "Copy Link",
-    "expiresAt": "Expires in",
     "days": "{n} days",
     "never": "Never expires",
-    "password": "Access Password",
     "public": "Public",
-    "revoke": "Revoke Access",
-    "copied": "Link copied"
+    "revoke": "Revoke Access"
   },
   "export": {
     "title": "Export Trip",
-    "pdf": "Export PDF",
-    "json": "Export JSON",
-    "ics": "Export Calendar",
     "exporting": "Exporting...",
     "formatLabel": "Export format",
     "includeMap": "Include map",
@@ -200,9 +165,6 @@
     "title": "Notifications",
     "empty": "No notifications",
     "markAllRead": "Mark all read",
-    "progress": "Planning Progress",
-    "completed": "Planning Complete",
-    "failed": "Planning Failed",
     "emptyHint": "New messages will show up here",
     "viewAll": "View all",
     "time": {
@@ -214,17 +176,7 @@
     }
   },
   "profile": {
-    "title": "Profile",
-    "nickname": "Nickname",
-    "phone": "Phone",
     "save": "Save",
-    "saved": "Saved",
-    "preferences": "Travel Preferences",
-    "defaultCity": "Default City",
-    "intensity": "Travel Intensity",
-    "relaxed": "Relaxed",
-    "standard": "Standard",
-    "packed": "Packed",
     "changePassword": "Change Password",
     "currentPassword": "Current Password",
     "newPassword": "New Password",
@@ -267,15 +219,9 @@
     "avatarCurrent": "Current avatar"
   },
   "common": {
-    "confirm": "Confirm",
     "cancel": "Cancel",
-    "save": "Save",
-    "delete": "Delete",
-    "edit": "Edit",
     "loading": "Loading...",
-    "error": "Something went wrong",
     "retry": "Retry",
-    "noData": "No data",
     "back": "Back",
     "totalCount": "{n} trips"
   },
@@ -345,7 +291,6 @@
     "title": "AI Parse Summary",
     "cityLabel": "Detected city",
     "cityFallback": "No destination city detected; planning only with places from your description",
-    "summaryLabel": "Summary",
     "spots": "{count} spots",
     "meals": "{count} meals",
     "rawTitle": "Original description",
@@ -465,10 +410,8 @@
     "confirmDelete": "Confirm Delete"
   },
   "tripForm": {
-    "defaultTitle": "AI Trip Plan",
     "descriptionLabel": "Trip description for AI",
     "descriptionPlaceholder": "e.g. I want to spend 3 days in Beijing, visit the Forbidden City, Great Wall and Summer Palace, and try roast duck...",
-    "aiParse": "AI-powered parsing",
     "startTime": "Start time",
     "endTime": "End time",
     "titlePlaceholder": "Optional — leave blank to auto-name by destination city",
