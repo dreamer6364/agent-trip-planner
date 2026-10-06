@@ -45,7 +45,7 @@ class MealWindowEnforceTest {
                 List.class, PlanningContext.class);
         m.setAccessible(true);
         PlanningContext ctx = new PlanningContext("", null, null, timeStart, null, "青岛",
-                TripPace.MODERATE, false, null, null);
+                TripPace.MODERATE, false, null, null, AvoidSpec.EMPTY);
         return (List<Map<String, Object>>) m.invoke(agent, acts, ctx);
     }
 

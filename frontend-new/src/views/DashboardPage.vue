@@ -72,12 +72,18 @@ const totalPages = computed(() => Math.ceil(totalCount.value / pageSize.value))
 const fetchTrips = async () => {
   isLoading.value = true
   try {
-    await tripStore.fetchTrips({
-      page: currentPage.value,
-      size: pageSize.value,
-      status: selectedStatus.value && selectedStatus.value !== 'all' ? selectedStatus.value : undefined,
-      keyword: searchQuery.value || undefined
-    })
+    let guard = 10
+    while (guard-- > 0) {
+      await tripStore.fetchTrips({
+        page: currentPage.value,
+        size: pageSize.value,
+        status: selectedStatus.value && selectedStatus.value !== 'all' ? selectedStatus.value : undefined,
+        keyword: searchQuery.value || undefined
+      })
+      // 本页已无行程但仍有数据（如删除末页最后一条、total 尚未收敛）：回退一页重取
+      if (trips.value.length > 0 || totalCount.value === 0 || currentPage.value <= 1) break
+      currentPage.value -= 1
+    }
   } catch (error) {
     console.error('Failed to fetch trips:', error)
   } finally {
@@ -100,7 +106,8 @@ async function fetchPublicPreview() {
 }
 
 const handlePageChange = (page: number) => {
-  currentPage.value = page
+  const maxPage = Math.max(1, totalPages.value)
+  currentPage.value = Math.min(Math.max(page, 1), maxPage)
   fetchTrips()
 }
 
@@ -115,12 +122,35 @@ const navigateToTrip = (tripId: string) => {
   router.push(`/trips/${tripId}`)
 }
 
-function onTripDeleted() {
-  if (trips.value.length === 0 && currentPage.value > 1) {
-    currentPage.value -= 1
+/** 删除后把页码收敛到有效范围，避免停留在已没有数据的页 */
+function clampPage() {
+  const maxPage = Math.max(1, Math.ceil(totalCount.value / pageSize.value))
+  if (currentPage.value > maxPage) {
+    currentPage.value = maxPage
   }
-  fetchTrips()
+}
+
+let handledDeleteSeq = -1
+
+/**
+ * 删除行程后的刷新
+ *
+ * 删除成功时卡片会在 store 更新的同一帧被卸载，Vue 会丢弃已卸载组件发出的事件，
+ * 因此以 store 的 deleteSeq 作为可靠信号；TripCard 的 @deleted 仅作兜底，二者按序号去重。
+ */
+async function refreshAfterDelete() {
+  const seq = tripStore.deleteSeq
+  if (seq === handledDeleteSeq) return
+  handledDeleteSeq = seq
+  clampPage()
+  await fetchTrips()
   fetchPublicPreview()
+}
+
+watch(() => tripStore.deleteSeq, refreshAfterDelete)
+
+function onTripDeleted() {
+  refreshAfterDelete()
 }
 
 onMounted(() => {
@@ -223,6 +253,22 @@ onMounted(() => {
           @open="navigateToTrip(trip.id)"
           @deleted="onTripDeleted"
         />
+      </div>
+
+      <!-- Empty Page：当前页已无行程但总数大于 0（如删除末页唯一一条后的兜底） -->
+      <div
+        v-else-if="totalCount > 0"
+        class="flex flex-col items-center justify-center py-16 text-center rounded-3xl bg-white/70 dark:bg-surface-800/70 border border-surface-100 dark:border-surface-700"
+      >
+        <div class="w-32 h-32 mb-6 rounded-full bg-gradient-to-br from-brand-100 to-accent-100 flex items-center justify-center">
+          <i class="ri-pages-line text-5xl text-brand-400"></i>
+        </div>
+        <h3 class="text-xl font-semibold text-surface-700 dark:text-surface-200 mb-2">{{ t('dashboard.emptyPageTitle') }}</h3>
+        <p class="text-surface-500 dark:text-surface-400 mb-6 max-w-md">{{ t('dashboard.emptyPageDesc') }}</p>
+        <button class="btn-secondary" @click="handlePageChange(1)">
+          <i class="ri-arrow-go-back-line" />
+          {{ t('dashboard.backToFirstPage') }}
+        </button>
       </div>
 
       <!-- Empty State -->

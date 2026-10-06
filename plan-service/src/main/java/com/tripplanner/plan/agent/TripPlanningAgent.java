@@ -379,6 +379,8 @@ public class TripPlanningAgent {
         Map<String, Object> result = new HashMap<>();
         String llmCity = "";
         String llmSummary = "";
+        // 负向偏好（1.37.0）：先按原文规则提取，LLM 返回的 avoid 与 excluded place 稍后合并
+        AvoidSpec avoidSpec = AvoidSpec.fromRawInput(rawInput);
         try {
             String prompt = buildParsePrompt(rawInput, timeStart, timeEnd, transportMode, pace);
             long llmStart = System.currentTimeMillis();
@@ -468,10 +470,21 @@ public class TripPlanningAgent {
             // 景点去重（按名称）
             places = dedupePlaces(places);
 
+            // 负向偏好（1.37.0）：LLM avoid + 原文规则 + excluded place 三源合并，
+            // 解析阶段即不再产出被避免的地点（规划层候选池还会再过滤一次）
+            avoidSpec = avoidSpec.merge(AvoidSpec.of(readStringTokens(root, "avoid")))
+                    .merge(AvoidSpec.fromPlaces(places));
+            avoidSpec.removeFromPlaces(places, rawInput);
+            if (!avoidSpec.isEmpty()) {
+                log.info("负向偏好生效(解析): {}", avoidSpec);
+            }
+
             // If LLM returned very few places, supplement with keyword extraction
             if (places.size() < 2) {
                 places = supplementPlacesFromKeywords(rawInput, places);
                 places = mergeRestaurantPlacesIntoMeals(places, meals);
+                // 关键词补充可能重新引入被避免的地点，补一次清洗
+                avoidSpec.removeFromPlaces(places, rawInput);
             }
             
             // 季节过滤：移除不在当季开放的景点
@@ -498,6 +511,8 @@ public class TripPlanningAgent {
                 }
                 log.info("POI 补充后: {} 景点 (补前 {}), 新增: {}", places.size(), beforeSupplement, added);
             }
+            // POI 兜底补充可能重新引入被避免的类别（博物馆/商圈…），终洗一次
+            avoidSpec.removeFromPlaces(places, rawInput);
             // If no meals extracted, infer from keywords
             if (meals.isEmpty()) {
                 meals = inferMealsFromKeywords(rawInput);
@@ -519,6 +534,7 @@ public class TripPlanningAgent {
             result.put("summary", llmSummary);
             result.put("citySource", !isBlank(cityHint) ? "form"
                     : !isBlank(llmCity) ? "llm" : parsedCity != null ? "keyword" : "unknown");
+            result.put("avoid", avoidSpec.toTokens());
 
             log.info("解析完成: city={}, summary={}, places={}, meals={}, pace={}",
                     parsedCity, llmSummary, places.size(), meals.size(), pace.getCode());
@@ -539,6 +555,9 @@ public class TripPlanningAgent {
             places = filterPlacesByCity(places, fallbackCity);
             meals = filterMealsByCity(meals, fallbackCity);
             places = dedupePlaces(places);
+            // 回退路径同样生效负向偏好（1.37.0）
+            avoidSpec = avoidSpec.merge(AvoidSpec.fromPlaces(places));
+            avoidSpec.removeFromPlaces(places, rawInput);
             result.put("places", places);
             result.put("meals", meals);
             result.put("rawInput", rawInput);
@@ -550,10 +569,37 @@ public class TripPlanningAgent {
             result.put("summary", llmSummary);
             result.put("citySource", !isBlank(cityHint) ? "form"
                     : !isBlank(llmCity) ? "llm" : fallbackCity != null ? "keyword" : "unknown");
+            result.put("avoid", avoidSpec.toTokens());
 
             log.info("使用关键词回退: places={}, meals={}, city={}", places.size(), meals.size(), fallbackCity);
         }
         return result;
+    }
+
+    /**
+     * 读取 LLM JSON 中的字符串数组字段（如 avoid），跳过非文本元素
+     */
+    private List<String> readStringTokens(JsonNode root, String field) {
+        List<String> tokens = new ArrayList<>();
+        if (root == null || field == null || !root.has(field)) {
+            return tokens;
+        }
+        JsonNode arr = root.get(field);
+        if (!arr.isArray()) {
+            if (arr.isTextual() && !arr.asText().isBlank()) {
+                tokens.add(arr.asText().trim());
+            }
+            return tokens;
+        }
+        for (JsonNode node : arr) {
+            if (node != null && node.isTextual()) {
+                String token = node.asText("").trim();
+                if (!token.isEmpty()) {
+                    tokens.add(token);
+                }
+            }
+        }
+        return tokens;
     }
 
     /**
@@ -1909,16 +1955,21 @@ public class TripPlanningAgent {
                 2. priority: 必去/一定要去→must，想去/推荐→recommended，有时间→optional；每餐 durationMin=90
                 3. 餐厅禁止独立成 place：「中午吃XX」「晚餐去XX」的 XX 写入对应 meals 的 restaurant，type 只能是 breakfast|lunch|dinner
                 4. 口味偏好（火锅/川菜/西湖醋鱼等）写入该餐 preference；未提及时省略 preference/restaurant 字段，禁止输出占位说明
-                5. 用户未提具体景点时（如「去杭州玩两天」），必须推荐该城市 %d-%d 个真实地点，禁止只给 1-2 个；类型必须多元：至少 1 个人文/文化类（博物馆/纪念馆/历史街区）+ 1 个特色商圈/夜市/步行街类，其余为知名景点；禁止输出「自由活动」「市区漫步」等占位名
+                5. 用户未提具体景点时（如「去杭州玩两天」），必须推荐该城市 %d-%d 个真实地点，禁止只给 1-2 个；类型必须多元：至少 1 个人文/文化类（博物馆/纪念馆/历史街区；若 avoid 含博物馆类则改用历史街区/名人故居/古城墙替代）+ 1 个特色商圈/夜市/步行街类（若 avoid 含购物类则改用自然景观/夜景），其余为知名景点；禁止输出「自由活动」「市区漫步」等占位名
                 6. 景点禁止重复；推荐景点优先与上一个地理位置接近，餐厅优先安排在上一景点附近
                 7. 季节过滤（当前%s）：只推荐当季景点——冬季不推荐冰雪大世界/赏樱，夏季不推荐滑雪，春季推荐赏樱赏花，秋季推荐红叶；室内景点全年可去
                 8. city: 目的地城市（从描述提取，如「去青岛」→"青岛」；描述无任何城市线索时输出 ""，禁止瞎猜、禁止默认北京）
                 9. summary: 一句话概括用户意图（目的地/天数/偏好），≤50字
                 10. quote: 每个 place/meal 项对应的原文摘句（原样引用用户描述中支撑该提取的片段，≤30字；用户未提及而是你推荐的条目输出 ""）
                 11. 【红线】所有 places/meals 必须位于 city 同城（city 为空时必须与描述指向的城市一致）；下方示例仅演示 JSON 格式，严禁把示例中的北京地点照抄到其他城市的输出里
+                12. 【负向偏好·硬约束】用户表达「不喜欢/不想去/讨厌/避开 + 类别或地点」（如「我不喜欢博物馆」「不想逛商场」「避开寺庙」）时：
+                    a. 不要为该类别推荐 place（用户点名的具体地点除外）；
+                    b. 输出顶层 "avoid" 数组，写入用户负向表达的原文词（类别词或具体地点名，如 ["博物馆"]、 ["购物","苏州博物馆"]）；
+                    c. 用户明确说「不去/不要/避开 + 具体地点」时，该地点仍输出 place 但 priority 必须是 excluded；
+                    d. 无负向表达时输出 "avoid": []
 
                 === 输出格式（严格JSON） ===
-                {"city":"目的地城市","summary":"一句话概括","places":[{"name":"真实景点名","type":"scenic","priority":"must","preferredDurationMin":120,"quote":"原文摘句"}],"meals":[{"type":"lunch","durationMin":90,"preference":"口味","restaurant":"指定餐厅","quote":"原文摘句"}]}
+                {"city":"目的地城市","summary":"一句话概括","places":[{"name":"真实景点名","type":"scenic","priority":"must","preferredDurationMin":120,"quote":"原文摘句"}],"meals":[{"type":"lunch","durationMin":90,"preference":"口味","restaurant":"指定餐厅","quote":"原文摘句"}],"avoid":[]}
 
                 === 示例：模糊描述必须多推荐 ===
                 输入："我想去北京玩两天"
@@ -1978,6 +2029,23 @@ public class TripPlanningAgent {
                                                       String timeStart, String timeEnd,
                                                       String distanceMatrix, String explicitCity,
                                                       String paceCode, VariantSpec variantSpec) {
+        return planDetailedItinerary(rawInput, places, meals, timeStart, timeEnd, distanceMatrix,
+                explicitCity, paceCode, variantSpec, null);
+    }
+
+    /**
+     * 生成完整行程（支持换版规划 + 负向偏好，1.37.0）
+     *
+     * @param avoidSpec 负向偏好：解析层透传的类别/点名排除项（可为 null）；
+     *                  无论是否传入，都会叠加 {@link AvoidSpec#fromRawInput} 与 places 中的
+     *                  {@code priority=excluded}，多源合并后生效
+     */
+    public Map<String, Object> planDetailedItinerary(String rawInput, List<Map<String, Object>> places,
+                                                      List<Map<String, Object>> meals,
+                                                      String timeStart, String timeEnd,
+                                                      String distanceMatrix, String explicitCity,
+                                                      String paceCode, VariantSpec variantSpec,
+                                                      AvoidSpec avoidSpec) {
         if (variantSpec == null) {
             variantSpec = VariantSpec.nonVariant();
         }
@@ -2013,6 +2081,21 @@ public class TripPlanningAgent {
         places = dedupePlaces(places);
         places = filterPlacesByCity(places, city);
         applyFoodPreferences(rawInput, meals);
+
+        // 负向偏好（1.37.0）：解析层透传 + 原文负向表达 + priority=excluded 三源合并；
+        // 先定稿 avoid，再剔除 places 中的违例项，后续换版补充/候选池/提示词/管道清洗统一引用
+        AvoidSpec avoid = AvoidSpec.EMPTY
+                .merge(avoidSpec)
+                .merge(AvoidSpec.fromRawInput(rawInput))
+                .merge(AvoidSpec.fromPlaces(places));
+        if (!avoid.isEmpty()) {
+            List<Map<String, Object>> kept = new ArrayList<>(places);
+            int beforeAvoid = kept.size();
+            avoid.removeFromPlaces(kept, rawInput);
+            places = kept;
+            log.info("负向偏好生效(规划): 景点 {} -> {}, 类别={}, 点名排除={}",
+                    beforeAvoid, places.size(), avoid.getCategories(), avoid.getNames());
+        }
 
         // 换版规划：排除基准版本已用 POI（用户原文指定的景点/餐厅=主题，保留）；
         // 景点不足时用 Amap 多元真实地点补充候选（同时留存候选池，供 LLM 违规输出的强制替换）
@@ -2051,10 +2134,10 @@ public class TripPlanningAgent {
         List<Map<String, Object>> activities = new ArrayList<>();
         // 管道上下文：预处理定稿后创建，主路径与回退路径共用
         PlanningContext ctx = new PlanningContext(rawInput, places, meals, timeStart, timeEnd,
-                city, pace, variant, excludePois, variantRepairPool);
+                city, pace, variant, excludePois, variantRepairPool, avoid);
         try {
             String prompt = buildItineraryPrompt(rawInput, places, meals, timeStart, timeEnd,
-                    realDistanceMatrix, city, pace, variantSpec);
+                    realDistanceMatrix, city, pace, variantSpec, avoid);
             ObjectMapper mapper = new ObjectMapper();
             JsonNode root = null;
             Exception parseFailure = null;
@@ -2185,8 +2268,10 @@ public class TripPlanningAgent {
         return List.<ActivityStep>of(
                 // 景点/餐食名归一 + 去重 + 跨城过滤 + 餐名具体化
                 (acts, ctx) -> sanitizeActivityNames(acts),
+                // 负向偏好硬清洗（1.37.0）：LLM/兜底重新引入的违例活动先替换后删除
+                this::enforceAvoidStep,
                 (acts, ctx) -> replaceNonPlaceVisits(acts, ctx.getPlaces(), ctx.getCity(),
-                        ctx.getExcludePois(), ctx.getRawInput()),
+                        ctx.getExcludePois(), ctx.getRawInput(), ctx.getAvoid()),
                 (acts, ctx) -> filterActivitiesByCity(acts, ctx.getCity()),
                 (acts, ctx) -> dedupeVisitActivities(acts, ctx.getCity()),
                 (acts, ctx) -> enrichMealNames(acts, ctx.getMeals(), ctx.getCity()),
@@ -2194,12 +2279,12 @@ public class TripPlanningAgent {
                 // 完整性兜底（失败保留原活动），可能产出占位名需再洗一次
                 this::ensureCompleteStep,
                 (acts, ctx) -> replaceNonPlaceVisits(acts, ctx.getPlaces(), ctx.getCity(),
-                        ctx.getExcludePois(), ctx.getRawInput()),
+                        ctx.getExcludePois(), ctx.getRawInput(), ctx.getAvoid()),
                 // 每日餐次归一后结构定稿
                 (acts, ctx) -> normalizeDailyMeals(acts),
                 (acts, ctx) -> dedupeVisitActivities(acts, ctx.getCity()),
                 // 节奏缺口填充（换版时候选池已剔除排除项）→ 活动频率预算
-                (acts, ctx) -> fillPaceGaps(acts, ctx.getCity(), ctx.getPace(), ctx.getExcludePois(), ctx.getRawInput()),
+                (acts, ctx) -> fillPaceGaps(acts, ctx.getCity(), ctx.getPace(), ctx.getExcludePois(), ctx.getRawInput(), ctx.getAvoid()),
                 (acts, ctx) -> applyPaceBudget(acts, ctx.getPace()),
                 // 每日正餐保底：只要时间允许，每一天必须有午餐+晚餐（本步之后不再有去重步骤）
                 this::ensureDailyMealsStep,
@@ -2207,6 +2292,8 @@ public class TripPlanningAgent {
                 (acts, ctx) -> annotateMealRestaurants(acts, ctx.getCity(), ctx.getPlaces()),
                 // 换版排除硬清洗（非换版 no-op；须在真实路网修正前）
                 this::enforceVariantStep,
+                // 负向偏好二次清洗：换版修复池未按 avoid 过滤，紧随其后再兜一次（无 avoid 时 no-op）
+                this::enforceAvoidStep,
                 // 真实路网修正 → 人性化校准 → 餐次兜底 → 时间重叠修复
                 this::correctStep,
                 this::humanizeStep,
@@ -2234,7 +2321,7 @@ public class TripPlanningAgent {
         try {
             return ensureCompleteItinerary(acts, ctx.getPlaces(), ctx.getMeals(),
                     ctx.getTimeStart(), ctx.getTimeEnd(), ctx.getCity(), ctx.getPace(),
-                    ctx.getExcludePois(), ctx.getRawInput());
+                    ctx.getExcludePois(), ctx.getRawInput(), ctx.getAvoid());
         } catch (Exception e) {
             log.warn("完整性兜底失败，保留原活动: {}", e.getMessage());
             return acts;
@@ -3081,7 +3168,7 @@ public class TripPlanningAgent {
         for (int round = 1; round <= 3 && belowPaceFloor(current, ctx.getPace()); round++) {
             List<Map<String, Object>> before = current;
             current = refillPaceGaps(current, ctx.getPlaces(), ctx.getCity(), ctx.getPace(),
-                    ctx.getExcludePois(), ctx.getRawInput());
+                    ctx.getExcludePois(), ctx.getRawInput(), ctx.getAvoid());
             if (current == before) {
                 break;
             }
@@ -3279,20 +3366,85 @@ public class TripPlanningAgent {
     }
 
     /**
+     * 负向偏好硬清洗步骤（1.37.0）
+     *
+     * <p>LLM 输出与各兜底步骤都可能重新引入被避免的类别/点名排除项。本步对违例的游览活动
+     * <b>先替换</b>（候选池已按 avoid 过滤，替换可保住时间轴与节奏）<b>，无候选可换时删除</b>，
+     * 空出的缺口由后续 fillPaceGaps / ensureCompleteItinerary 从同一池中补位。
+     * 无 avoid 时零开销直返；餐次/交通/休息不参与判定。</p>
+     *
+     * @param ctx 管道上下文（取 avoid / places / excludePois / rawInput / city）
+     */
+    private List<Map<String, Object>> enforceAvoidStep(List<Map<String, Object>> acts, PlanningContext ctx) {
+        if (acts == null || acts.isEmpty()) {
+            return acts;
+        }
+        AvoidSpec avoid = ctx.getAvoid();
+        if (avoid == null || avoid.isEmpty()) {
+            return acts;
+        }
+        String rawInput = ctx.getRawInput();
+        List<Map<String, Object>> pool = buildCityPool(ctx.getCity(), avoid, rawInput);
+        removeExcludedFromPool(pool, ctx.getExcludePois(), rawInput);
+        Set<String> usedNames = new HashSet<>();
+        for (Map<String, Object> a : acts) {
+            usedNames.add(String.valueOf(a.getOrDefault("name", a.getOrDefault("poi_name", ""))));
+        }
+        List<Map<String, Object>> out = new ArrayList<>(acts.size());
+        int replaced = 0;
+        int removed = 0;
+        int guard = 0;
+        for (Map<String, Object> a : acts) {
+            String type = String.valueOf(a.getOrDefault("type", a.getOrDefault("activity_type", "visit")));
+            String name = String.valueOf(a.getOrDefault("name", a.getOrDefault("poi_name", "")));
+            String category = String.valueOf(a.getOrDefault("category",
+                    a.getOrDefault("poiType", a.getOrDefault("type", ""))));
+            boolean visitLike = !"meal".equals(type) && !"restaurant".equals(type)
+                    && !"transit".equals(type) && !"rest".equals(type);
+            if (visitLike && avoid.shouldDrop(name, category, rawInput)) {
+                String replacement = pickNextPlace(pool, ctx.getPlaces(), usedNames, guard++, ctx.getCity(), null, null);
+                if (replacement == null) {
+                    log.info("负向偏好清洗: 无候选可换，剔除违例活动 '{}' (avoid={})", name, avoid);
+                    removed++;
+                    continue;
+                }
+                Map<String, Object> na = new HashMap<>(a);
+                na.put("name", replacement);
+                na.put("poi_name", replacement);
+                na.put("poiName", replacement);
+                na.remove("lat");
+                na.remove("lng");
+                usedNames.add(replacement);
+                log.info("负向偏好清洗: '{}' -> '{}'", name, replacement);
+                out.add(na);
+                replaced++;
+                continue;
+            }
+            out.add(a);
+        }
+        if (replaced > 0 || removed > 0) {
+            log.info("负向偏好硬清洗: 替换 {} 个, 删除 {} 个 (avoid={})", replaced, removed, avoid);
+            return out;
+        }
+        return acts;
+    }
+
+    /**
      * 把 LLM 生成的非地点游览活动（返回酒店/自由活动等）替换为真实候选地点，
      * 无可用候选时剔除该活动
      */
     private List<Map<String, Object>> replaceNonPlaceVisits(List<Map<String, Object>> activities,
                                                             List<Map<String, Object>> places,
                                                             String city,
-                                                            List<String> excludePois, String rawInput) {
+                                                            List<String> excludePois, String rawInput,
+                                                            AvoidSpec avoid) {
         if (activities == null || activities.isEmpty()) return activities;
         Set<String> usedNames = new HashSet<>();
         for (Map<String, Object> a : activities) {
             usedNames.add(String.valueOf(a.getOrDefault("name", a.getOrDefault("poi_name", ""))));
         }
         // 全量候选池（静态景点 + 线上 POI）：静态池为空的城市也能替换成功，不产出/不残留占位符
-        List<Map<String, Object>> pool = buildCityPool(city);
+        List<Map<String, Object>> pool = buildCityPool(city, avoid, rawInput);
         removeExcludedFromPool(pool, excludePois, rawInput);
         boolean hasUnused = false;
         for (Map<String, Object> p : pool) {
@@ -3303,7 +3455,7 @@ public class TripPlanningAgent {
             }
         }
         if (!hasUnused) {
-            growPoolOnline(pool, city, excludePois, rawInput, usedNames);
+            growPoolOnline(pool, city, excludePois, rawInput, usedNames, avoid);
         }
         List<Map<String, Object>> out = new ArrayList<>();
         boolean changed = false;
@@ -3806,7 +3958,7 @@ public class TripPlanningAgent {
             List<Map<String, Object>> places,
             List<Map<String, Object>> meals,
             String timeStart, String timeEnd, String city, TripPace pace,
-            List<String> excludePois, String rawInput) {
+            List<String> excludePois, String rawInput, AvoidSpec avoid) {
         int totalDays = calcTotalDays(timeStart, timeEnd);
         // 每日活动数下限随节奏变化：紧凑 6（4 景点+2 餐）、适中 5、宽松 4
         int minPerDay = pace.getMinDailyActivities();
@@ -3832,7 +3984,7 @@ public class TripPlanningAgent {
             activities.forEach(a -> usedNames.add(String.valueOf(a.get("name"))));
         }
 
-        List<Map<String, Object>> cityPool = buildCityPool(city);
+        List<Map<String, Object>> cityPool = buildCityPool(city, avoid, rawInput);
         removeExcludedFromPool(cityPool, excludePois, rawInput);
         int poolIdx = 0;
         Set<String> usedRestaurants = new HashSet<>();
@@ -3907,7 +4059,7 @@ public class TripPlanningAgent {
                     String name = pickNextPlace(cityPool, places, usedNames, poolIdx++, city, lastLat, lastLng);
                     if (name == null) {
                         // 静态池耗尽：在线补充真实 POI 后重试，杜绝占位名（占位名会被后续剔除导致空闲）
-                        if (growPoolOnline(cityPool, city, excludePois, rawInput, usedNames) > 0) {
+                        if (growPoolOnline(cityPool, city, excludePois, rawInput, usedNames, avoid) > 0) {
                             name = pickNextPlace(cityPool, places, usedNames, poolIdx++, city, lastLat, lastLng);
                         }
                     }
@@ -4017,7 +4169,7 @@ public class TripPlanningAgent {
      */
     private int growPoolOnline(List<Map<String, Object>> pool, String city,
                                List<String> excludePois, String rawInput,
-                               Set<String> usedNames) {
+                               Set<String> usedNames, AvoidSpec avoid) {
         if (pool == null || city == null || city.isBlank()) {
             return 0;
         }
@@ -4033,6 +4185,10 @@ public class TripPlanningAgent {
                     if (n.isEmpty() || isNonPlaceVisit(n)) {
                         continue;
                     }
+                    // 负向偏好（1.37.0）：在线补充同样不引入被避免的类别/地点
+                    if (avoid != null && avoid.shouldDrop(n, String.valueOf(p.getOrDefault("type", "")), rawInput)) {
+                        continue;
+                    }
                     if (usedNames != null && usedNames.stream().anyMatch(u -> samePlace(u, n))) {
                         continue;
                     }
@@ -4046,13 +4202,16 @@ public class TripPlanningAgent {
         }
         if (pool.size() > before) {
             removeExcludedFromPool(pool, excludePois, rawInput);
+            if (avoid != null) {
+                avoid.removeFrom(pool, rawInput);
+            }
             log.info("缺口填充在线候选补充: {} -> {} 条 (city={})", before, pool.size(), city);
         }
         return pool.size() - before;
     }
 
     /** 城市候选池：静态景点 + 高德真实 POI（博物馆/商圈/夜市/公园/景区/购物），兜底时避免产出占位名 */
-    private List<Map<String, Object>> buildCityPool(String city) {
+    private List<Map<String, Object>> buildCityPool(String city, AvoidSpec avoid, String rawInput) {
         List<Map<String, Object>> pool = new ArrayList<>(
                 CITY_ATTRACTIONS.getOrDefault(city, List.of()));
         if (city != null && !city.isBlank() && pool.size() < 24) {
@@ -4070,6 +4229,10 @@ public class TripPlanningAgent {
                 log.warn("POI 候选池补充失败: {}", poiEx.getMessage());
             }
         }
+        // 负向偏好（1.37.0）：候选池剔除被避免的类别/地点，兜底与缺口填充不再补回
+        if (avoid != null) {
+            avoid.removeFrom(pool, rawInput);
+        }
         return pool;
     }
 
@@ -4078,11 +4241,11 @@ public class TripPlanningAgent {
      * 避免补出的活动被后续去重剔除。必须位于 applyPaceBudget（预算裁剪）之前。
      */
     private List<Map<String, Object>> fillPaceGaps(List<Map<String, Object>> activities, String city, TripPace pace,
-                                                   List<String> excludePois, String rawInput) {
+                                                   List<String> excludePois, String rawInput, AvoidSpec avoid) {
         if (activities == null || activities.isEmpty()) {
             return activities;
         }
-        List<Map<String, Object>> pool = buildCityPool(city);
+        List<Map<String, Object>> pool = buildCityPool(city, avoid, rawInput);
         removeExcludedFromPool(pool, excludePois, rawInput);
         Set<String> usedNames = new HashSet<>();
         for (Map<String, Object> a : activities) {
@@ -4090,7 +4253,7 @@ public class TripPlanningAgent {
         }
         if (pool.isEmpty()) {
             // 静态池被换版排除掏空时在线补充，避免整天无候选可用
-            growPoolOnline(pool, city, excludePois, rawInput, usedNames);
+            growPoolOnline(pool, city, excludePois, rawInput, usedNames, avoid);
         }
         if (pool.isEmpty()) {
             return activities;
@@ -4106,7 +4269,7 @@ public class TripPlanningAgent {
         for (Map.Entry<Integer, List<Map<String, Object>>> entry : byDay.entrySet()) {
             List<Map<String, Object>> dayActs = new ArrayList<>(entry.getValue());
             int added = fillDayGaps(dayActs, pool, null, usedNames, poolIdx, entry.getKey(), city, pace,
-                    excludePois, rawInput);
+                    excludePois, rawInput, avoid);
             poolIdx += Math.max(1, added);
             totalAdded += added;
             dayActs.sort(Comparator.comparing(a -> String.valueOf(
@@ -4149,11 +4312,12 @@ public class TripPlanningAgent {
     private List<Map<String, Object>> refillPaceGaps(List<Map<String, Object>> activities,
                                                      List<Map<String, Object>> places,
                                                      String city, TripPace pace,
-                                                     List<String> excludePois, String rawInput) {
+                                                     List<String> excludePois, String rawInput,
+                                                     AvoidSpec avoid) {
         try {
             int before = visitMinutes(activities);
             int sizeBefore = activities.size();
-            List<Map<String, Object>> refilled = fillPaceGaps(activities, city, pace, excludePois, rawInput);
+            List<Map<String, Object>> refilled = fillPaceGaps(activities, city, pace, excludePois, rawInput, avoid);
             if (visitMinutes(refilled) <= before && refilled.size() <= sizeBefore) {
                 return activities;
             }
@@ -4186,7 +4350,7 @@ public class TripPlanningAgent {
     private int fillDayGaps(List<Map<String, Object>> dayActs, List<Map<String, Object>> cityPool,
                             List<Map<String, Object>> places, Set<String> usedNames,
                             int poolIdx, int day, String city, TripPace pace,
-                            List<String> excludePois, String rawInput) {
+                            List<String> excludePois, String rawInput, AvoidSpec avoid) {
         final int close = 21 * 60;
         final int idleWindowMin = 120;
         int targetMinutes = pace.getMinHours() * 60;
@@ -4229,7 +4393,7 @@ public class TripPlanningAgent {
                 String name = pickUniquePlace(cityPool, places, usedNames, poolIdx + added, city);
                 if (name == null && !poolGrown) {
                     poolGrown = true;
-                    growPoolOnline(cityPool, city, excludePois, rawInput, usedNames);
+                    growPoolOnline(cityPool, city, excludePois, rawInput, usedNames, avoid);
                     name = pickUniquePlace(cityPool, places, usedNames, poolIdx + added, city);
                 }
                 if (name == null) {
@@ -5737,7 +5901,11 @@ public class TripPlanningAgent {
                                          List<Map<String, Object>> meals,
                                          String timeStart, String timeEnd,
                                          String distanceMatrix, String city, TripPace pace,
-                                         VariantSpec variantSpec) {
+                                         VariantSpec variantSpec, AvoidSpec avoid) {
+        // 负向偏好（1.37.0）对规则 5 的动态改写：被避免的类别不得再用于「凑多元/补景点」
+        String avoidHint = (avoid == null || avoid.isEmpty())
+                ? ""
+                : "；「负向偏好」中列出的类别禁止再用于补景点，也不得计入类型多元要求，改用其他类别";
         // Build places info
         StringBuilder placesInfo = new StringBuilder();
         for (int i = 0; i < places.size(); i++) {
@@ -5802,7 +5970,7 @@ public class TripPlanningAgent {
                 2. 用餐符合作息：早餐 7:30-9:00，午餐 11:30-13:00，晚餐 17:30-19:30 且 21:00 前结束
                 3. durationMin 参考建议游玩时长并按当日节奏微调（游览时长硬约束见上方活动频率），无需输出 endTime/交通字段；顺序优先相邻距离近的以减少折返
                 4. 每个活动含 day 字段，取值 1..%d；同一景点、同一餐厅禁止重复出现（含跨天）
-                5. 景点不够时用真实地名补齐（博物馆/历史街区/商圈/夜市/公园/夜景），禁止生成「自由活动」「市区漫步」等活动名，name 必须是具体真实地点
+                5. 景点不够时用真实地名补齐（博物馆/历史街区/商圈/夜市/公园/夜景），禁止生成「自由活动」「市区漫步」等活动名，name 必须是具体真实地点%s
                 
                 === 输出格式（严格JSON，只输出 day/name/startTime/durationMin 四个字段，其他字段一律不要输出） ===
                 {"activities":[{"day":1,"name":"景点名","startTime":"08:00","durationMin":120}]}
@@ -5814,10 +5982,27 @@ public class TripPlanningAgent {
                 Math.max(pace.getMinDailyActivities(), totalDays * pace.getMinDailyActivities()),
                 pace.promptLine(),
                 placesInfo, city == null || city.isBlank() ? "未知（仅可使用上方景点列表）" : city,
-                mealsInfo, distanceMatrix, totalDays);
+                mealsInfo, distanceMatrix, totalDays, avoidHint);
 
+        // 追加块（负向偏好 / 换版）：无任何块时原样返回 basePrompt
+        StringBuilder tail = new StringBuilder();
+        if (avoid != null && !avoid.isEmpty()) {
+            tail.append("\n\n=== 负向偏好（用户不喜欢，硬约束）===\n")
+                    .append("用户明确表达了不喜欢/不想去下列类别与地点，activities 中禁止出现：\n");
+            int avoidNo = 1;
+            for (String line : avoid.promptLines()) {
+                if (avoidNo > 60) {
+                    tail.append("…（其余同类排除项同样生效）\n");
+                    break;
+                }
+                tail.append(avoidNo++).append(". ").append(line).append('\n');
+            }
+            tail.append("上方「规划要求 5」列举的类别若被本节禁止，一律跳过并改用其他类别补齐；")
+                    .append("系统会在输出后强制清洗违例活动，请直接从上方景点列表与目标城市其他真实地点中选择。\n")
+                    .append("例外：用户原文点名要去的地点与本节冲突时，以原文为准。\n");
+        }
         if (variantSpec == null || !variantSpec.isActive()) {
-            return basePrompt;
+            return basePrompt + tail;
         }
         List<String> excludePois = variantSpec.getExcludePois();
         // 换版规划：同主题不同内容——排除已用 POI，强制换景点/换餐厅/换顺序
@@ -5843,7 +6028,7 @@ public class TripPlanningAgent {
                 .append("2. 餐厅全部换用排除列表之外的其他真实餐厅\n")
                 .append("3. 游览顺序与分组须重新安排，不得照抄常规路线\n")
                 .append("4. 系统会在输出后强制校验并替换违反排除列表的景点与餐厅，请直接从合规地点中选择\n");
-        return basePrompt + variantBlock;
+        return basePrompt + tail + variantBlock;
     }
 
     /**

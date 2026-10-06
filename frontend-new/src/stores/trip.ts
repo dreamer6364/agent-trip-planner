@@ -10,6 +10,8 @@ export const useTripStore = defineStore('trip', () => {
   const total = ref(0)
   const loading = ref(false)
   const creating = ref(false)
+  /** 删除成功计数：列表页据此刷新（子组件删除时会被同步卸载，其 emitted 事件会被 Vue 丢弃） */
+  const deleteSeq = ref(0)
 
   async function fetchTrips(params?: { page?: number; size?: number; keyword?: string; status?: string }) {
     loading.value = true
@@ -60,6 +62,7 @@ export const useTripStore = defineStore('trip', () => {
     await tripApi.remove(id)
     trips.value = trips.value.filter((t) => t.id !== id)
     total.value = Math.max(0, total.value - 1)
+    deleteSeq.value += 1
     if (currentTrip.value?.id === id) {
       currentTrip.value = null
       currentVersion.value = null
@@ -82,7 +85,7 @@ export const useTripStore = defineStore('trip', () => {
   }
 
   return {
-    trips, currentTrip, currentVersion, total, loading, creating,
+    trips, currentTrip, currentVersion, total, loading, creating, deleteSeq,
     fetchTrips, fetchTrip, createTrip, updateTrip, deleteTrip,
     fetchVersion, fetchVersions, updateActivitiesFromVersion,
   }

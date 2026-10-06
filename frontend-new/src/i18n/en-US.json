@@ -69,6 +69,9 @@
     "tripCount": "{n} trips",
     "emptyTitle": "No trips yet",
     "emptyDesc": "Plan your very first journey",
+    "emptyPageTitle": "No trips on this page",
+    "emptyPageDesc": "The trips on this page are no longer listed, head back to the first page",
+    "backToFirstPage": "Back to first page",
     "publicSubtitle": "Discover routes shared by other travelers",
     "viewAll": "View all",
     "publicEmpty": "No public trips yet — share yours from the trip page"

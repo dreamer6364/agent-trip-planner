@@ -11,6 +11,39 @@ TripForge 的所有 Bug 修复都会记录在此文件中。
 
 ---
 
+## [1.37.0] - 2026-10-06
+
+### 修复（首页行程分页：删除末页唯一一条后整页误显示「还没有行程」，未回到上一页）
+
+- **现象**：首页行程 10 条（每页 9 条）→ 翻到第 2 页（仅 1 条）→ 删除该条 → 首页显示空态「还没有行程 / 开始规划你的第一段旅程吧」，既不回第 1 页也不重新拉取；分页控件随之消失（total=9 → 仅 1 页）。用户口径：**应回到第一页而不是显示没有行程**
+- **复现方式**：`puppeteer-core` + 本机 Chrome headless（临时脚本 `pagefix.js`）：新注册账号 → API 建 10 条 draft 行程 → 首页翻到第 2 页删除唯一卡片 → 断言；修复前 **FAIL**
+- **根因（部署 bundle + Vue 运行时实测确认）**：
+  1. `tripStore.deleteTrip` 先在本地 `trips = filter(...)` + `total--`，该状态变更进入 Vue 调度 flush；`TripCard.confirmDelete` 中 `await deleteTrip()` 之后的语句恢复执行前 flush 已跑完 → **卡片组件在 emit 之前就被卸载**
+  2. 接着 `emit('deleted')` 进入 Vue 运行时 `emit()`，其首行 `if (instance.isUnmounted) return` → **事件被静默丢弃**，`DashboardPage.onTripDeleted` 从未执行 → 既不回退页码也不 `fetchTrips()`
+  3. 结果 `trips=[]`（本地已清空）而 `total=9`，模板 `v-else` 空态分支命中 → 「还没有行程」；`totalPages=1` → 分页隐藏。实测 XHR/fetch 全量记录：**DELETE 之后 0 次列表请求**（`GET /api/trips?page=1`、`GET /api/trips/public` 均未发出）
+  4. 附带问题：`ExplorePage` 的 `<TripCard>` **未绑 `@deleted`**，删除后卡片残留到下次刷新
+- **修复**：
+  1. `stores/trip.ts`：新增并导出 `deleteSeq`（删除成功 +1）——以 **store 作为可靠刷新信号**，不依赖子组件事件（事件在组件卸载后会被丢弃）
+  2. `DashboardPage.vue`：`watch(() => tripStore.deleteSeq, refreshAfterDelete)`；`refreshAfterDelete` 按 `deleteSeq` 去重（`@deleted="onTripDeleted"` 保留作兜底，两条路径不会重复请求）→ `clampPage()` 将页码收敛到 `max(1, ceil(total/pageSize))` → `fetchTrips()` + `fetchPublicPreview()`
+  3. `fetchTrips` 增加**空页回退循环**（guard ≤ 10）：本页取回 0 条但 `total > 0` 且 `page > 1` 时页码 -1 重取——覆盖 total 未收敛、越界页等任何残留场景
+  4. `handlePageChange` 对页码做 `[1, totalPages]` clamp，翻页按钮不再越界
+  5. 模板三段空态：加载骨架 → `trips.length > 0` 网格 → **`totalCount > 0` 时显示「这一页没有行程」+「回到第一页」按钮**（新增 i18n key `dashboard.emptyPageTitle` / `emptyPageDesc` / `backToFirstPage`，zh-CN + en-US）→ 仅 `totalCount === 0` 才显示「还没有行程」，新用户空态行为不变
+  6. `ExplorePage.vue`：补 `@deleted="onTripDeleted"`（本地剔除 + `total--` + 页码回退 + `load()`），消除删除后卡片残留
+- 涉及文件：`frontend-new/src/stores/trip.ts`、`frontend-new/src/views/DashboardPage.vue`、`frontend-new/src/views/ExplorePage.vue`、`frontend-new/src/i18n/zh-CN.json`、`frontend-new/src/i18n/en-US.json`
+- **验证方式与结果（2026-10-06）**
+
+| 项 | 结果 |
+|---|---|
+| `npm run build`（`vue-tsc --noEmit && vite build`） | exit 0 ✅ |
+| `robocopy frontend-new\dist gateway\src\main\resources\static /MIR` | exit 3 ✅ |
+| stop → `mvn -o package -DskipTests` | exit 0 / BUILD SUCCESS ✅ |
+| `.\start-all.ps1 -Action start` → health | **6/6 UP**（8081-8086）✅ |
+| E2E `pagefix_final.js`（puppeteer-core + 本机 Chrome headless；新注册测试账号，避免污染 admin 存量数据） | **4/4 PASS**：A 10 条 / 第 2 页删 1 条 → 回第 1 页 9 条、无空态、`共 9 条行程`；B 19 条 / 第 3 页删 1 条 → 回第 2 页（`activePage=2`）9 条；C 新账号 0 条 → 仍显示「还没有行程」；全程无 console error ✅ |
+| 修复前对照 | 同链路 `pagefix.js` 修复前 **FAIL**（`empty=true`、DELETE 后 0 次列表请求）✅ |
+| 测试数据 | 验证账号的行程已全部 `DELETE` 清理（含 1 次中断遗留的 10 条）✅ |
+
+---
+
 ## [1.35.0] - 2026-10-04
 
 ### 修复（餐段距离/时间失真：终末补餐写入的旅行切分估算值不再被真实路网校正）

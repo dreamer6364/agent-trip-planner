@@ -134,12 +134,24 @@ public class AgentController {
         com.tripplanner.plan.agent.VariantSpec variantSpec =
                 new com.tripplanner.plan.agent.VariantSpec(variant, excludePois, basePlanSummary);
 
-        log.info("收到行程规划请求: places={}, meals={}, city={}, pace={}, variant={}, exclude={}, summary={}",
+        // 负向偏好（1.37.0）：解析层透传的类别码（museum/…）与点名排除项；
+        // 不传或传空时 plan 层仍会从 rawInput 兜底推导，二者合并后生效
+        java.util.List<String> avoidTokens = new java.util.ArrayList<>();
+        if (request.get("avoid") instanceof List<?> avoidList) {
+            for (Object item : avoidList) {
+                if (item != null && !String.valueOf(item).isBlank()) {
+                    avoidTokens.add(String.valueOf(item).trim());
+                }
+            }
+        }
+        com.tripplanner.plan.agent.AvoidSpec avoidSpec = com.tripplanner.plan.agent.AvoidSpec.of(avoidTokens);
+
+        log.info("收到行程规划请求: places={}, meals={}, city={}, pace={}, variant={}, exclude={}, avoid={}, summary={}",
                 places.size(), meals.size(), requestCity, pace, variant, excludePois.size(),
-                basePlanSummary == null ? "无" : basePlanSummary.length() + "字符");
+                avoidSpec.isEmpty() ? "无" : avoidSpec, basePlanSummary == null ? "无" : basePlanSummary.length() + "字符");
         Map<String, Object> result = tripPlanningAgent.planDetailedItinerary(
                 rawInput, places, meals, timeStart, timeEnd, distanceMatrix, requestCity, pace,
-                variantSpec);
+                variantSpec, avoidSpec);
         return ResponseEntity.ok(ApiResponse.success(result));
     }
 

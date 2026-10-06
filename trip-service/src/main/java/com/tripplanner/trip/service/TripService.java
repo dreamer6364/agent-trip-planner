@@ -147,6 +147,19 @@ public class TripService {
             if (city != null && !city.isBlank()) {
                 itineraryRequest.put("city", city);
             }
+            // 负向偏好（1.37.0）：解析层归一的类别/点名排除项透传 plan-service（其仍会从 rawInput 兜底推导）
+            if (parseData.get("avoid") instanceof List<?> avoidTokens && !avoidTokens.isEmpty()) {
+                List<String> tokens = new ArrayList<>();
+                for (Object token : avoidTokens) {
+                    if (token != null && !String.valueOf(token).isBlank()) {
+                        tokens.add(String.valueOf(token).trim());
+                    }
+                }
+                if (!tokens.isEmpty()) {
+                    itineraryRequest.put("avoid", tokens);
+                    log.info("负向偏好透传: {}", tokens);
+                }
+            }
             
             ApiResponse<Map<String, Object>> itineraryResult = planServiceClient.planItinerary(authHeader, itineraryRequest);
             
@@ -563,6 +576,18 @@ public class TripService {
                 log.info("换版规划启动: tripId={}, 排除POI={}个, 摘要={}字",
                         tripId, variantBase.pois().size(),
                         variantBase.summary() == null ? 0 : variantBase.summary().length());
+            }
+            // 负向偏好（1.37.0）：重规划同样透传解析层归一的类别/点名排除项
+            if (parseData.get("avoid") instanceof List<?> avoidTokens && !avoidTokens.isEmpty()) {
+                List<String> tokens = new ArrayList<>();
+                for (Object token : avoidTokens) {
+                    if (token != null && !String.valueOf(token).isBlank()) {
+                        tokens.add(String.valueOf(token).trim());
+                    }
+                }
+                if (!tokens.isEmpty()) {
+                    itineraryRequest.put("avoid", tokens);
+                }
             }
 
             ApiResponse<Map<String, Object>> itineraryResult = planServiceClient.planItinerary(authHeader, itineraryRequest);

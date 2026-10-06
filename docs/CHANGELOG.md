@@ -11,6 +11,49 @@ TripForge 的所有重要变更都会记录在此文件中。
 
 ---
 
+## [1.37.0] - 2026-10-06
+
+### 功能（负向偏好：用户「我不喜欢博物馆」→ 行程尽量不出现博物馆）
+
+- **需求**：让规划 Agent 理解自然语言里的**负向表达**（类别级 `我不喜欢博物馆` / 点名级 `不想去武侯祠`），行程**目标为 0 推荐**被避免的内容，同时保留「不喜欢博物馆，但必去故宫博物院」这类**原文点名例外**
+- **新增 `AvoidSpec`（`plan-service` agent 包，纯函数工具集）**：类别码 `museum/temple/park/shopping/scenic/other`
+  - `fromRawInput`：按 `，。；、！？` 分句 → 负向触发词（`不喜欢/不想去/避开/别安排/不感兴趣…`）→ 否决词优先（`必去/不得不去/一定要去…` 触发即视为必去，不避免）
+  - 类别判定**分两档**：明确类别词（长度 ≥2：博物馆/商场/公园…）恒生效；单字宽泛词（山/湖/岛/滩/庵）**仅在无具体点名时**生效——避免「避开寒山寺」被 `山` 扩成整类风景负向
+  - 非类别负向分句截取**点名地名**（`不想去武侯祠` → 武侯祠、`武侯祠不考虑` → 武侯祠）；纯类别词与泛指短语（`山里的景点`）回退类别判定；并列多类别（`不喜欢博物馆和商场`）全部命中
+  - `of(tokens)` 跨服务还原：仅**纯类别词**归类别，含类别字的具体地名（`寒山寺`）归名称，token 往返安全
+  - `shouldDrop` **优先级 = 点名排除（无例外）> 原文点名保留 > 类别判定**；`removeFrom/removeFromPlaces` 原地剔除、`promptLines/toTokens` 供提示词与透传
+- **四道防线**
+  1. **解析层 `TripPlanningAgent.parseInput`**：`buildParsePrompt` 规则 5 改为「avoid 含博物馆类时改用历史街区/名人故居/古城墙凑多元、含购物类时改用自然景观/夜景」，新增**规则 12**（负向偏好硬约束 + 输出顶层 `"avoid":[]`），输出格式加 `,"avoid":[]`；`parseInput` 内 `fromRawInput` + LLM `avoid` + `priority=excluded` places **三源合并**，关键词/POI 补充后再洗一次，主路径与回退/catch 路径都写 `result.put("avoid", tokens)`
+  2. **规划提示词 `buildItineraryPrompt`**：新增 `=== 负向偏好（用户不喜欢，硬约束）===` 块（类别标签 + 点名项 + 「规则 5 被禁类别不得用于补景点/凑多元」+ 系统会强制清洗说明 + 原文点名例外），规则 5 动态追加 `%s` 改写句
+  3. **候选池过滤**：`buildCityPool` / `growPoolOnline` / `fillDayGaps` / `fillPaceGaps` / `refillPaceGaps` / `ensureCompleteItinerary` / `replaceNonPlaceVisits` 全链路加 `AvoidSpec` 参数（池构建后 `removeFrom`，在线补充逐条 `shouldDrop`）——兜底与缺口填充不再补回违例
+  4. **产出清洗 `enforceAvoidStep`**：管线**两处**挂载（`sanitizeActivityNames` 之后 + `enforceVariantStep` 之后）——违例游览活动**先替换**（池中合规候选，保住时间轴与节奏）、**无候选再删除**（由后续 fillPaceGaps/ensureComplete 补位）；餐次/交通/休息不参与；**无 avoid 时零开销直返**
+- **管道上下文 `PlanningContext`**：新增 `avoid` 字段（`@AllArgsConstructor` 末位），`MealWindowEnforceTest` 构造同步
+- **跨服务透传**：`AgentController.planItinerary` 读 `avoid`（`List` → `AvoidSpec.of`）传新重载；`TripService.createTrip` 与重规划路径把 `parseData.get("avoid")` 放进 `itineraryRequest`（**plan 层仍会 `fromRawInput` 兜底**，不依赖传参）
+- **边界**：不做前端 UI（纯自然语言路径，无需 `npm run build`/robocopy）；`InputParserService`（`/parse-preview` 独立预览路径）本次不改，plan 层兜底保证其不受影响
+
+### 修复（前端：首页行程分页删除末页唯一一条后误显示「还没有行程」）
+
+- **现象**：首页第 2 页仅 1 条行程，删除后整页显示「还没有行程」且不回上一页（分页控件同时消失）
+- **根因**：`deleteTrip` 本地清空列表触发 Vue flush，卡片组件在 `emit('deleted')` 之前已被卸载，Vue `emit()` 首行 `if (instance.isUnmounted) return` 把事件**静默丢弃** → `onTripDeleted` 未执行（无页码回退、无重新拉取），`trips=[]` 而 `total>0` 命中空态分支；`ExplorePage` 另有 `<TripCard>` 未绑 `@deleted` 的同类问题
+- **修复**：`stores/trip.ts` 新增 `deleteSeq` 计数作为**可靠刷新信号**（watch 刷新 + `@deleted` 兜底、按序号去重）；`clampPage()` 把页码收敛到 `max(1, ceil(total/pageSize))`；`fetchTrips` 增加**空页回退循环**（本页 0 条但 `total>0` 且 `page>1` 则 -1 重取，guard ≤10）；`handlePageChange` 页码 clamp；模板改为**仅 `totalCount===0` 才显示「还没有行程」**，`totalCount>0` 而本页为空时显示「这一页没有行程」+「回到第一页」（新增 i18n key `dashboard.emptyPageTitle/emptyPageDesc/backToFirstPage`，zh+en）；`ExplorePage` 补 `@deleted`
+- 涉及文件：`frontend-new/src/stores/trip.ts`、`views/DashboardPage.vue`、`views/ExplorePage.vue`、`i18n/zh-CN.json`、`i18n/en-US.json`（详见 `docs/BUGFIX.md` 同版本条目）
+
+### 验证方式与结果（2026-10-06）
+
+| 项 | 结果 |
+|---|---|
+| `mvn -o clean test`（停服务后全量） | **177/0**（common 15、auth 10、trip 51、plan 101；+ 新增 `AvoidSpecTest` 14、`AvoidEnforcementTest` 7，`MealWindowEnforceTest` 随 `PlanningContext` 加参更新）✅ |
+| `mvn -o -q -DskipTests package` | exit 0 ✅ |
+| 部署 | stop → start → **6/6 UP**（8081-8086）✅ |
+| E2E（`avoid137.js`，网关 API） | **9/9 PASS**：① 北京「我不喜欢博物馆」→ 解析 `avoid` 含 `museum`、19 个活动**零博物馆类**、长城/颐和园均保留、行程未被清空；② 成都「不想去武侯祠」→ 解析 `avoid` 含 `武侯祠`、13 个活动无武侯祠、大熊猫/宽窄巷子保留 ✅ |
+| 测试数据 | 2 个 E2E 行程已 `DELETE`（HTTP 200）清理 ✅ |
+| 前端 `npm run build` → robocopy → `mvn -o package -DskipTests` → `start-all.ps1 -Action start` | exit 0 / exit 3 / BUILD SUCCESS / **6/6 UP**（8081-8086）✅ |
+| 前端 E2E `pagefix_final.js`（puppeteer-core + 本机 Chrome headless，新注册测试账号） | **4/4 PASS**：A 10 条/第 2 页删 1 → 回第 1 页 9 条且无空态；B 19 条/第 3 页删 1 → 回第 2 页（`activePage=2`）9 条；C 新账号 0 条仍显示「还没有行程」；全程无 console error ✅ |
+| 前端修复前对照 | 同链路修复前 **FAIL**（显示空态 + DELETE 后 0 次列表请求）✅ |
+| 前端测试数据 | 验证账号行程已全部 `DELETE` 清理 ✅ |
+
+---
+
 ## [1.36.0] - 2026-10-05
 
 ### 功能（新建行程默认名称：城市名 + 同一用户名下同城序号）

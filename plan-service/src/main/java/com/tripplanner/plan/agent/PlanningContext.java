@@ -53,4 +53,10 @@ public class PlanningContext {
      * 候选补充的剩余候选供 enforceVariantExclusions 违规替换取用
      */
     private final List<Map<String, Object>> repairPool;
+
+    /**
+     * 负向偏好（1.37.0）：用户「不喜欢博物馆」类表达归一后的类别与点名排除项；
+     * 为空表示 {@link AvoidSpec#EMPTY}（所有 avoid 步骤零开销 no-op）
+     */
+    private final AvoidSpec avoid;
 }

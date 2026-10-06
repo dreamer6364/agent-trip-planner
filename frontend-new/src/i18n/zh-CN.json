@@ -69,6 +69,9 @@
     "tripCount": "共 {n} 条行程",
     "emptyTitle": "还没有行程",
     "emptyDesc": "开始规划你的第一段旅程吧",
+    "emptyPageTitle": "这一页没有行程",
+    "emptyPageDesc": "该页行程已不在当前列表，返回第一页继续查看",
+    "backToFirstPage": "回到第一页",
     "publicSubtitle": "发现其他旅行者分享的灵感路线",
     "viewAll": "查看全部",
     "publicEmpty": "暂无公开行程，快去详情页分享你的旅行吧"

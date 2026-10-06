@@ -67,6 +67,16 @@ function openTrip(id: string) {
   router.push(`/trips/${id}`)
 }
 
+/** 删除行程后从当前列表移除并重新加载，避免残留已删除的卡片 */
+function onTripDeleted(id: string) {
+  trips.value = trips.value.filter((trip) => trip.id !== id)
+  total.value = Math.max(0, total.value - 1)
+  if (trips.value.length === 0 && page.value > 1) {
+    page.value -= 1
+  }
+  load()
+}
+
 onMounted(load)
 </script>
 
@@ -140,6 +150,7 @@ onMounted(load)
           :key="trip.id"
           :trip="trip"
           @open="openTrip"
+          @deleted="onTripDeleted"
         />
       </div>
 
