@@ -1,0 +1,76 @@
+# TripForge Issue 清单（Open）
+
+> 由测试人员在 2026-10-08 全量审查后登记。优先级：P0 致命 / P1 严重 / P2 一般。
+
+| 编号 | 优先级 | 模块 | 标题 |
+|------|--------|------|------|
+| [ISSUE-001](closed/ISSUE-001.md) | P0 | gateway / common-module | 网关身份头注入链：客户端 X-User-Id 未清洗 + 自身不验签，可冒充任意用户（**已关闭**，1.38.1） |
+| [ISSUE-002](open/ISSUE-002.md) | P0 | auth-service | auth-service 自身 JWT 校验完全不验签，任意伪造令牌可接管任意账号 |
+| [ISSUE-003](open/ISSUE-003.md) | P0 | notification-service | WebSocket 握手不验签 + Origin 通配 + 订阅零鉴权，可订阅他人推送频道 |
+| [ISSUE-004](open/ISSUE-004.md) | P0 | gateway | 网关 Actuator 完全开放，可枚举内部拓扑并动态注入恶意路由 |
+| [ISSUE-005](open/ISSUE-005.md) | P0 | gateway | 限流体系从未挂载，RedisRateLimiter 与 KeyResolver 全部是死代码 |
+| [ISSUE-006](open/ISSUE-006.md) | P0 | common-module / auth-service | 权限注解无切面消费 + 资源权限评估恒放行，RBAC 名存实亡 |
+| [ISSUE-007](open/ISSUE-007.md) | P0 | trip-service | 换景点 / 备选景点接口零属主校验，任意用户可改写他人行程 |
+| [ISSUE-008](open/ISSUE-008.md) | P0 | trip-service | forkFromVersion 缺属主校验，任意用户可复制他人私有行程全部内容 |
+| [ISSUE-009](open/ISSUE-009.md) | P0 | trip-service | 版本历史 / 版本详情接口无属主校验，可读取他人行程全部版本内容 |
+| [ISSUE-010](open/ISSUE-010.md) | P0 | trip-service | /api/internal/** 全放行且 InternalController 无任何鉴权 |
+| [ISSUE-011](open/ISSUE-011.md) | P0 | planning-worker | 规划完成/失败事件只打日志从不发 Kafka，任务永久卡在 RUNNING |
+| [ISSUE-012](open/ISSUE-012.md) | P0 | init-sql / docker-compose | init-sql 04 迁移与 01_schema 直接冲突，全新环境数据库初始化必然失败 |
+| [ISSUE-013](open/ISSUE-013.md) | P0 | plan-service / init-sql | planning_tasks 表缺 updated_at / retry_count / version 三列，任务状态更新必然 SQL 报错 |
+| [ISSUE-014](open/ISSUE-014.md) | P0 | planning-worker | LLM 规划结果零校验直接落库：空行程 / 超 21:00 / 无餐次 全部标记成功 |
+| [ISSUE-015](open/ISSUE-015.md) | P0 | planning-worker | 多天行程时间全部塌缩到第 1 天，第 2 天起为空 |
+| [ISSUE-016](open/ISSUE-016.md) | P0 | planning-worker | Kafka 重复消费无幂等，同一任务产生多份行程版本 |
+| [ISSUE-017](open/ISSUE-017.md) | P0 | frontend-new | PlanningPage WebSocket onclose 未解绑，组件卸载后产生永不停止的 2 秒轮询 |
+| [ISSUE-018](open/ISSUE-018.md) | P1 | trip-service | ActivityRepository.insertBatch / deleteByVersionId 无 SQL 绑定，分支行程接口必现 500 |
+| [ISSUE-019](open/ISSUE-019.md) | P1 | trip-service | 分享链接的过期时间与访问密码从未生效 |
+| [ISSUE-020](open/ISSUE-020.md) | P1 | plan-service / trip-service | plan-service 规划彻底失败时，行程仍被标记为 completed（空行程） |
+| [ISSUE-021](open/ISSUE-021.md) | P1 | trip-service | listTrips 的 status 过滤在分页之后做内存过滤，分页错乱且总数错误 |
+| [ISSUE-022](open/ISSUE-022.md) | P1 | trip-service | 分页 size 无上限且 offset 存在整数溢出，免登录接口可触发 OOM |
+| [ISSUE-023](open/ISSUE-023.md) | P1 | trip-service | @Transactional 内做两次同步 LLM 远程调用，长事务占满连接 |
+| [ISSUE-024](open/ISSUE-024.md) | P1 | auth-service | 登录失败无限流、无失败计数、无账号锁定，可无门槛密码爆破 |
+| [ISSUE-025](open/ISSUE-025.md) | P1 | gateway / auth-service | JWT 未校验 iss / aud，issuer 配置形同虚设 |
+| [ISSUE-026](open/ISSUE-026.md) | P1 | auth-service | 登出后 access token 仍有效 + refresh token 不轮换，泄露后 30 天内无限可用 |
+| [ISSUE-027](open/ISSUE-027.md) | P1 | gateway | CORS 反射任意 Origin 且允许携带凭证，等同关闭同源策略 |
+| [ISSUE-028](open/ISSUE-028.md) | P1 | auth-service | 修改密码不撤销其他会话，会话固化（revokeRefreshToken("", null) 是 no-op） |
+| [ISSUE-029](open/ISSUE-029.md) | P1 | planning-worker | Kafka 无死信队列、无重试上限，非网络异常被静默 ack 丢弃 |
+| [ISSUE-030](open/ISSUE-030.md) | P1 | notification-service / planning-worker | WebSocket 推送链路整体不可用：会话从不注册 + 进度消息无 userId |
+| [ISSUE-031](open/ISSUE-031.md) | P1 | notification-service | 通知 markAsRead 存在 IDOR，任意用户可将他人通知置为已读 |
+| [ISSUE-032](open/ISSUE-032.md) | P1 | planning-worker | GeocodeClient 无界缓存 + 高德调用无超时，worker 存在 OOM 与线程挂起风险 |
+| [ISSUE-033](open/ISSUE-033.md) | P1 | planning-worker | HeuristicSolver 2-opt 操作的是副本，优化结果全部丢失且时间被污染 |
+| [ISSUE-034](open/ISSUE-034.md) | P1 | frontend-new | SharePage 密码分享永远无法解锁（密码根本没传给后端） |
+| [ISSUE-035](open/ISSUE-035.md) | P1 | frontend-new | 行程拖拽排序三宗罪：不落库 / setData 缺失导致移错对象 / 天号 NaN 导致活动翻倍 |
+| [ISSUE-036](open/ISSUE-036.md) | P1 | frontend-new | 通知面板『查看全部』跳转到不存在的路由，且全站无 404 兜底 |
+| [ISSUE-037](open/ISSUE-037.md) | P1 | init-sql | init-sql 与实体双向漂移：缺 notifications / geocode_cache 表，多表缺 version 列 |
+| [ISSUE-038](open/ISSUE-038.md) | P1 | docker-compose.yml | docker-compose 对外暴露无认证中间件，容器以 root 运行并挂载 docker.sock |
+| [ISSUE-039](open/ISSUE-039.md) | P1 | pom.xml | Spring Boot BOM 与显式覆盖版本混装两个大版本线，且 3.1.x 已 EOL |
+| [ISSUE-040](open/ISSUE-040.md) | P1 | start-all.ps1 | start-all.ps1 把 API 密钥放在 JVM 命令行参数，本地任意用户可读明文 |
+| [ISSUE-041](open/ISSUE-041.md) | P1 | start-all.ps1 | 健康检查存在假就绪，数据库仅查端口监听就启动全部服务 |
+| [ISSUE-042](open/ISSUE-042.md) | P1 | frontend-new | TripMap 大行程下串行 POI 补全 + N-1 次路径规划，界面卡死并打爆后端 |
+| [ISSUE-043](open/ISSUE-043.md) | P2 | trip-service | 行程列表 N+1 查询，每条行程额外查一次版本 |
+| [ISSUE-044](open/ISSUE-044.md) | P2 | trip-service | 内联回退规划天数少算一天，且存在一行恒等的死分支 |
+| [ISSUE-045](open/ISSUE-045.md) | P2 | plan-service | 高德路线/地理编码解析在异常响应下 NPE，且 GeocodeCacheRepository 存在 ${} 注入点 |
+| [ISSUE-046](open/ISSUE-046.md) | P2 | planning-worker | 落库活动时长可为负，且被剔除的活动仍以 0 时长写入 |
+| [ISSUE-047](open/ISSUE-047.md) | P2 | frontend-new | 令牌明文存 localStorage，401 兜底用整页硬跳转 |
+| [ISSUE-048](open/ISSUE-048.md) | P2 | frontend-new | TripForm 无日期范围与标题校验，可提交结束早于开始的空标题行程 |
+| [ISSUE-049](open/ISSUE-049.md) | P2 | frontend-new | 深色模式用组件本地 ref，与 store 不同步且不持久化 |
+| [ISSUE-050](open/ISSUE-050.md) | P2 | frontend-new | ExplorePage 与 SwapPanel 的防抖定时器未在卸载时清除 |
+| [ISSUE-051](open/ISSUE-051.md) | P2 | frontend-new | 通知未读数只在挂载时取一次，且列表非空后永不再刷新 |
+| [ISSUE-052](open/ISSUE-052.md) | P2 | frontend-new | PlanningPage 已完成态承诺『3 秒后自动跳转』但该分支没有定时器 |
+| [ISSUE-053](open/ISSUE-053.md) | P2 | init-sql | 测试数据使用伪 BCrypt 哈希，演示账号实际无法登录 |
+| [ISSUE-054](open/ISSUE-054.md) | P2 | init-sql / 配置 | 软删除配置与实现不一致，索引脚本不可重入且存在重复索引 |
+| [ISSUE-055](open/ISSUE-055.md) | P2 | 构建 | maven-wrapper.jar 未入库，无系统 Maven 的全新克隆环境构建失败 |
+| [ISSUE-056](open/ISSUE-056.md) | P2 | gateway | Client IP 完全取自客户端可控头，导致审计日志投毒与限流可绕过 |
+
+## 统计
+
+- **P0**：17 项
+- **P1**：25 项
+- **P2**：14 项
+- **合计**：56 项
+
+## 说明
+
+- `open/` 存放未完成的 issue；修复并验证后移入 `closed/` 并在文件头把状态改为 CLOSED。
+- 修复顺序按 P0 → P1 → P2，同优先级内按编号顺序。
+- 每个 issue 修复后需同步登记 `docs/CHANGELOG.md` / `docs/BUGFIX.md`（见 AGENTS.md §8.3）。
+- 当前分布：`open/` 55 项，`closed/` 1 项（ISSUE-001，2026-10-08），清单见 `closed/README.md`。

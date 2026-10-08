@@ -106,6 +106,10 @@ rate-limit:
   geocode-qps: 30
   route-qps: 20
 
+# 网关内部令牌 (GatewayHeaderAuthFilter 来源校验，未配置则 fail-closed)
+gateway:
+  internal-token: ${GATEWAY_INTERNAL_TOKEN:}
+
 # Actuator & 监控
 management:
   endpoints:

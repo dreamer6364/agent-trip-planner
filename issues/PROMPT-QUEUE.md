@@ -1,0 +1,62 @@
+# 开发提示词投递顺序
+
+> 按 P0 → P1 → P2，同优先级按编号。**一次只投递一个**，开发完成并验证后再投下一个，避免堵塞。
+
+| 顺序 | 编号 | 优先级 | 模块 | 标题 | 提示词 |
+|------|------|--------|------|------|--------|
+| 1 | ISSUE-001 | P0 | gateway / common-module | 网关身份头注入链：客户端 X-User-Id 未清洗 + 自身不验签，可冒充任意用户 | [已完成](../closed/ISSUE-001.md) |
+| 2 | ISSUE-002 | P0 | auth-service | auth-service 自身 JWT 校验完全不验签，任意伪造令牌可接管任意账号 | [打开](prompts/ISSUE-002.md) |
+| 3 | ISSUE-003 | P0 | notification-service | WebSocket 握手不验签 + Origin 通配 + 订阅零鉴权，可订阅他人推送频道 | [打开](prompts/ISSUE-003.md) |
+| 4 | ISSUE-004 | P0 | gateway | 网关 Actuator 完全开放，可枚举内部拓扑并动态注入恶意路由 | [打开](prompts/ISSUE-004.md) |
+| 5 | ISSUE-005 | P0 | gateway | 限流体系从未挂载，RedisRateLimiter 与 KeyResolver 全部是死代码 | [打开](prompts/ISSUE-005.md) |
+| 6 | ISSUE-006 | P0 | common-module / auth-service | 权限注解无切面消费 + 资源权限评估恒放行，RBAC 名存实亡 | [打开](prompts/ISSUE-006.md) |
+| 7 | ISSUE-007 | P0 | trip-service | 换景点 / 备选景点接口零属主校验，任意用户可改写他人行程 | [打开](prompts/ISSUE-007.md) |
+| 8 | ISSUE-008 | P0 | trip-service | forkFromVersion 缺属主校验，任意用户可复制他人私有行程全部内容 | [打开](prompts/ISSUE-008.md) |
+| 9 | ISSUE-009 | P0 | trip-service | 版本历史 / 版本详情接口无属主校验，可读取他人行程全部版本内容 | [打开](prompts/ISSUE-009.md) |
+| 10 | ISSUE-010 | P0 | trip-service | /api/internal/** 全放行且 InternalController 无任何鉴权 | [打开](prompts/ISSUE-010.md) |
+| 11 | ISSUE-011 | P0 | planning-worker | 规划完成/失败事件只打日志从不发 Kafka，任务永久卡在 RUNNING | [打开](prompts/ISSUE-011.md) |
+| 12 | ISSUE-012 | P0 | init-sql / docker-compose | init-sql 04 迁移与 01_schema 直接冲突，全新环境数据库初始化必然失败 | [打开](prompts/ISSUE-012.md) |
+| 13 | ISSUE-013 | P0 | plan-service / init-sql | planning_tasks 表缺 updated_at / retry_count / version 三列，任务状态更新必然 SQL 报错 | [打开](prompts/ISSUE-013.md) |
+| 14 | ISSUE-014 | P0 | planning-worker | LLM 规划结果零校验直接落库：空行程 / 超 21:00 / 无餐次 全部标记成功 | [打开](prompts/ISSUE-014.md) |
+| 15 | ISSUE-015 | P0 | planning-worker | 多天行程时间全部塌缩到第 1 天，第 2 天起为空 | [打开](prompts/ISSUE-015.md) |
+| 16 | ISSUE-016 | P0 | planning-worker | Kafka 重复消费无幂等，同一任务产生多份行程版本 | [打开](prompts/ISSUE-016.md) |
+| 17 | ISSUE-017 | P0 | frontend-new | PlanningPage WebSocket onclose 未解绑，组件卸载后产生永不停止的 2 秒轮询 | [打开](prompts/ISSUE-017.md) |
+| 18 | ISSUE-018 | P1 | trip-service | ActivityRepository.insertBatch / deleteByVersionId 无 SQL 绑定，分支行程接口必现 500 | [打开](prompts/ISSUE-018.md) |
+| 19 | ISSUE-019 | P1 | trip-service | 分享链接的过期时间与访问密码从未生效 | [打开](prompts/ISSUE-019.md) |
+| 20 | ISSUE-020 | P1 | plan-service / trip-service | plan-service 规划彻底失败时，行程仍被标记为 completed（空行程） | [打开](prompts/ISSUE-020.md) |
+| 21 | ISSUE-021 | P1 | trip-service | listTrips 的 status 过滤在分页之后做内存过滤，分页错乱且总数错误 | [打开](prompts/ISSUE-021.md) |
+| 22 | ISSUE-022 | P1 | trip-service | 分页 size 无上限且 offset 存在整数溢出，免登录接口可触发 OOM | [打开](prompts/ISSUE-022.md) |
+| 23 | ISSUE-023 | P1 | trip-service | @Transactional 内做两次同步 LLM 远程调用，长事务占满连接 | [打开](prompts/ISSUE-023.md) |
+| 24 | ISSUE-024 | P1 | auth-service | 登录失败无限流、无失败计数、无账号锁定，可无门槛密码爆破 | [打开](prompts/ISSUE-024.md) |
+| 25 | ISSUE-025 | P1 | gateway / auth-service | JWT 未校验 iss / aud，issuer 配置形同虚设 | [打开](prompts/ISSUE-025.md) |
+| 26 | ISSUE-026 | P1 | auth-service | 登出后 access token 仍有效 + refresh token 不轮换，泄露后 30 天内无限可用 | [打开](prompts/ISSUE-026.md) |
+| 27 | ISSUE-027 | P1 | gateway | CORS 反射任意 Origin 且允许携带凭证，等同关闭同源策略 | [打开](prompts/ISSUE-027.md) |
+| 28 | ISSUE-028 | P1 | auth-service | 修改密码不撤销其他会话，会话固化（revokeRefreshToken("", null) 是 no-op） | [打开](prompts/ISSUE-028.md) |
+| 29 | ISSUE-029 | P1 | planning-worker | Kafka 无死信队列、无重试上限，非网络异常被静默 ack 丢弃 | [打开](prompts/ISSUE-029.md) |
+| 30 | ISSUE-030 | P1 | notification-service / planning-worker | WebSocket 推送链路整体不可用：会话从不注册 + 进度消息无 userId | [打开](prompts/ISSUE-030.md) |
+| 31 | ISSUE-031 | P1 | notification-service | 通知 markAsRead 存在 IDOR，任意用户可将他人通知置为已读 | [打开](prompts/ISSUE-031.md) |
+| 32 | ISSUE-032 | P1 | planning-worker | GeocodeClient 无界缓存 + 高德调用无超时，worker 存在 OOM 与线程挂起风险 | [打开](prompts/ISSUE-032.md) |
+| 33 | ISSUE-033 | P1 | planning-worker | HeuristicSolver 2-opt 操作的是副本，优化结果全部丢失且时间被污染 | [打开](prompts/ISSUE-033.md) |
+| 34 | ISSUE-034 | P1 | frontend-new | SharePage 密码分享永远无法解锁（密码根本没传给后端） | [打开](prompts/ISSUE-034.md) |
+| 35 | ISSUE-035 | P1 | frontend-new | 行程拖拽排序三宗罪：不落库 / setData 缺失导致移错对象 / 天号 NaN 导致活动翻倍 | [打开](prompts/ISSUE-035.md) |
+| 36 | ISSUE-036 | P1 | frontend-new | 通知面板『查看全部』跳转到不存在的路由，且全站无 404 兜底 | [打开](prompts/ISSUE-036.md) |
+| 37 | ISSUE-037 | P1 | init-sql | init-sql 与实体双向漂移：缺 notifications / geocode_cache 表，多表缺 version 列 | [打开](prompts/ISSUE-037.md) |
+| 38 | ISSUE-038 | P1 | docker-compose.yml | docker-compose 对外暴露无认证中间件，容器以 root 运行并挂载 docker.sock | [打开](prompts/ISSUE-038.md) |
+| 39 | ISSUE-039 | P1 | pom.xml | Spring Boot BOM 与显式覆盖版本混装两个大版本线，且 3.1.x 已 EOL | [打开](prompts/ISSUE-039.md) |
+| 40 | ISSUE-040 | P1 | start-all.ps1 | start-all.ps1 把 API 密钥放在 JVM 命令行参数，本地任意用户可读明文 | [打开](prompts/ISSUE-040.md) |
+| 41 | ISSUE-041 | P1 | start-all.ps1 | 健康检查存在假就绪，数据库仅查端口监听就启动全部服务 | [打开](prompts/ISSUE-041.md) |
+| 42 | ISSUE-042 | P1 | frontend-new | TripMap 大行程下串行 POI 补全 + N-1 次路径规划，界面卡死并打爆后端 | [打开](prompts/ISSUE-042.md) |
+| 43 | ISSUE-043 | P2 | trip-service | 行程列表 N+1 查询，每条行程额外查一次版本 | [打开](prompts/ISSUE-043.md) |
+| 44 | ISSUE-044 | P2 | trip-service | 内联回退规划天数少算一天，且存在一行恒等的死分支 | [打开](prompts/ISSUE-044.md) |
+| 45 | ISSUE-045 | P2 | plan-service | 高德路线/地理编码解析在异常响应下 NPE，且 GeocodeCacheRepository 存在 ${} 注入点 | [打开](prompts/ISSUE-045.md) |
+| 46 | ISSUE-046 | P2 | planning-worker | 落库活动时长可为负，且被剔除的活动仍以 0 时长写入 | [打开](prompts/ISSUE-046.md) |
+| 47 | ISSUE-047 | P2 | frontend-new | 令牌明文存 localStorage，401 兜底用整页硬跳转 | [打开](prompts/ISSUE-047.md) |
+| 48 | ISSUE-048 | P2 | frontend-new | TripForm 无日期范围与标题校验，可提交结束早于开始的空标题行程 | [打开](prompts/ISSUE-048.md) |
+| 49 | ISSUE-049 | P2 | frontend-new | 深色模式用组件本地 ref，与 store 不同步且不持久化 | [打开](prompts/ISSUE-049.md) |
+| 50 | ISSUE-050 | P2 | frontend-new | ExplorePage 与 SwapPanel 的防抖定时器未在卸载时清除 | [打开](prompts/ISSUE-050.md) |
+| 51 | ISSUE-051 | P2 | frontend-new | 通知未读数只在挂载时取一次，且列表非空后永不再刷新 | [打开](prompts/ISSUE-051.md) |
+| 52 | ISSUE-052 | P2 | frontend-new | PlanningPage 已完成态承诺『3 秒后自动跳转』但该分支没有定时器 | [打开](prompts/ISSUE-052.md) |
+| 53 | ISSUE-053 | P2 | init-sql | 测试数据使用伪 BCrypt 哈希，演示账号实际无法登录 | [打开](prompts/ISSUE-053.md) |
+| 54 | ISSUE-054 | P2 | init-sql / 配置 | 软删除配置与实现不一致，索引脚本不可重入且存在重复索引 | [打开](prompts/ISSUE-054.md) |
+| 55 | ISSUE-055 | P2 | 构建 | maven-wrapper.jar 未入库，无系统 Maven 的全新克隆环境构建失败 | [打开](prompts/ISSUE-055.md) |
+| 56 | ISSUE-056 | P2 | gateway | Client IP 完全取自客户端可控头，导致审计日志投毒与限流可绕过 | [打开](prompts/ISSUE-056.md) |

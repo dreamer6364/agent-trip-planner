@@ -72,6 +72,10 @@ websocket:
 jwt:
   public-key: ${JWT_PUBLIC_KEY:classpath:keys/public_key.pem}
 
+# 网关内部令牌 (GatewayHeaderAuthFilter 来源校验，未配置则 fail-closed)
+gateway:
+  internal-token: ${GATEWAY_INTERNAL_TOKEN:}
+
 # Plan Service URL (用于查询任务用户)
 plan-service:
   url: ${PLAN_SERVICE_URL:http://localhost:8083}

@@ -64,7 +64,7 @@ $AmapKey = $null
 $LlmKey  = $null
 # Load secrets from .env (not committed, see .gitignore) - whitelisted keys only
 $envFile = Join-Path $Root '.env'
-$allowedEnvKeys = @('AMAP_API_KEY', 'ZHIPU_API_KEY', 'MYSQL_PASSWORD')
+$allowedEnvKeys = @('AMAP_API_KEY', 'ZHIPU_API_KEY', 'MYSQL_PASSWORD', 'GATEWAY_INTERNAL_TOKEN')
 if (Test-Path $envFile) {
     foreach ($line in Get-Content $envFile) {
         if ($line -match '^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$' -and $allowedEnvKeys -contains $Matches[1]) {
@@ -79,6 +79,9 @@ if (-not $AmapKey -or -not $LlmKey) {
 }
 if (-not $env:MYSQL_PASSWORD) {
     Write-Warning '.env is missing MYSQL_PASSWORD - services will fail to connect to MySQL (application.yml has no password default)'
+}
+if (-not $env:GATEWAY_INTERNAL_TOKEN) {
+    Write-Warning '.env is missing GATEWAY_INTERNAL_TOKEN - downstream services will reject X-User-* identity headers (fail-closed, authenticated APIs return 401)'
 }
 # 智谱 LLM Key（plan-service 规划调用）
 $LlmKey  = $LlmKey

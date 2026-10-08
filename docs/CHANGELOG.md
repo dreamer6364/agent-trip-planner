@@ -11,6 +11,17 @@ TripForge 的所有重要变更都会记录在此文件中。
 
 ---
 
+## [1.38.1] - 2026-10-08
+
+### 安全增强（ISSUE-001，P0）：网关身份头注入链修复 —— 入口清洗 + JwtDecoder 验签 + 下游内部令牌校验
+
+- **网关入口无条件清洗**：`JwtAuthenticationFilter` 在注入身份头之前剥离客户端传入的 `X-User-Id` / `X-User-Roles` / `X-User-Email` / `X-User-Name` / `X-Internal-Token`；`application.yml` 的 `default-filters` 由 `[]` 改为 5 条 `RemoveRequestHeader`（仅对 YAML 路由生效的防御层，Java DSL 路由以过滤器内剥离为准）
+- **改用 `ReactiveJwtDecoder` 验签**：注入 `SecurityConfig` 已有 bean，`decode().flatMap(...).onErrorResume(...)` 异步验签（无 `.block()`），删除手写 base64 payload 解析；验签失败不注入身份头、不拦截请求
+- **下游来源可信（fail-closed）**：`RouteConfig` 5 条路由注入 `X-Internal-Token`（`${GATEWAY_INTERNAL_TOKEN}`）；`GatewayHeaderAuthFilter` 定长比对内部令牌，未配置/缺失/不匹配则忽略全部 `X-User-*`，使「绕过网关直连下游 + 伪造 X-User-Id」失效
+- **配置登记**：`start-all.ps1` 的 `.env` 白名单新增 `GATEWAY_INTERNAL_TOKEN`（含缺失告警）；`.env.example` 登记 `openssl rand -hex 32` 生成命令；`trip` / `plan` / `notification` 三个下游服务 `application.yml` 新增 `gateway.internal-token: ${GATEWAY_INTERNAL_TOKEN:}`
+- **测试**：新增 `JwtAuthenticationFilterTest`（5 例：伪造头剥离 / 无令牌 / 无效签名 / 有效签名注入 / 非 Bearer）、`GatewayHeaderAuthFilterTest`（6 例：令牌缺失 / 不匹配 / 放行 / 未配置 / 匹配 / 无身份头）
+- **验证（2026-10-08）**：`mvn -o -pl gateway,common-module -am test` **26/26 通过**；`mvn -o -DskipTests compile` 全 8 模块 BUILD SUCCESS；复现 curl 静态复核无法重现（详见 `docs/BUGFIX.md` 1.38.1 与 `issues/closed/ISSUE-001.md`）
+
 ## [1.38.0] - 2026-10-06
 
 ### 优化（规划页：下线「AI 智能解析」徽标 + 无用代码清理 + 重复逻辑去重 + 暗色模式适配 + 全站无用 i18n 键清理）

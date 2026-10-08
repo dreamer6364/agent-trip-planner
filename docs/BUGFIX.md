@@ -11,6 +11,35 @@ TripForge 的所有 Bug 修复都会记录在此文件中。
 
 ---
 
+## [1.38.1] - 2026-10-08
+
+### 修复 P0 越权漏洞 ISSUE-001：网关不清洗客户端身份头 + JWT 不验签，匿名请求可冒充任意用户（含 ROLE_ADMIN）
+
+- **问题描述**：
+  1. 网关 `JwtAuthenticationFilter` 从不剥离客户端自带的 `X-User-Id` / `X-User-Roles` / `X-User-Email` / `X-User-Name`，permitAll 路径上伪造头原样透传下游；
+  2. 该过滤器用 base64 直接解 payload 取 `sub` / `roles`（注释写「网关已验签」，但 permitAll 路径上 Spring Security 根本不触发 `jwtDecoder`），无任何 RSA 验签；
+  3. 下游 `GatewayHeaderAuthFilter` 见到 `X-User-Id` 即写入 SecurityContext，且「绕过网关直连下游」同样生效（无来源校验）。
+- **复现（修复前）**：`curl -i http://localhost:8086/api/agent/stream -H 'X-User-Id: <任意UUID>' -H 'X-User-Roles: ADMIN'`（无需 Authorization 头）→ 下游以该伪造身份处理请求。
+- **修复方案（三道防线）**：
+  1. **入口清洗**：`JwtAuthenticationFilter` 先剥离 5 个客户端可伪造头（4×`X-User-*` + `X-Internal-Token`）再按验签结果注入；`application.yml` 的 `default-filters` 同步配置 5 条 `RemoveRequestHeader`。经对 gateway 4.0.9 字节码核对，`default-filters` 仅被 `RouteDefinitionRouteLocator` 消费，**对 Java DSL 路由不生效**，故过滤器内剥离才是权威防线，`default-filters` 仅作为未来 YAML 路由的防御层；
+  2. **真实验签**：注入 `SecurityConfig` 已有的 `ReactiveJwtDecoder`，`decode(token).flatMap(...).onErrorResume(...)` 异步处理，无 `.block()`；验签失败/过期只记 debug 日志、不注入任何身份头、不拦截请求（由 Security 决定 401），删除手写 `token.split("\\.")` + base64 解析与误导性注释；
+  3. **来源可信**：`RouteConfig` 5 条路由统一注入 `X-Internal-Token`（值取 `${GATEWAY_INTERNAL_TOKEN}`，禁止硬编码）；下游 `GatewayHeaderAuthFilter` 用 `MessageDigest.isEqual` 定长比对，**未配置 / 缺失 / 不匹配一律忽略身份头（fail-closed）**。选 fail-closed 而非启动失败：密钥缺失只应造成「401 功能不可用」并由启动告警暴露，而启动失败会在 IDE、控制台等未注入该环境变量的运行方式下阻断全部服务，且无法统一保证注入成功。
+  - 顺序要点：`getOrder()` 保持 `HIGHEST_PRECEDENCE+10`（早于路由过滤器 index ≥ 0 与 `RouteToRequestUrlFilter(10000)`）。因 `AddRequestHeader` 网关过滤器是 `HttpHeaders.add` 追加语义，客户端 `X-Internal-Token` 必须在路由过滤器之前剥离，否则下游 `getFirst` 会读到伪造值。
+- **涉及文件**：`gateway/src/main/java/.../filter/JwtAuthenticationFilter.java`、`gateway/src/main/resources/application.yml`、`gateway/src/main/java/.../config/RouteConfig.java`、`common-module/src/main/java/.../security/GatewayHeaderAuthFilter.java`、`trip-service` / `plan-service` / `notification-service` 的 `config/SecurityConfig.java` 与 `application.yml`（各 1 处）、`start-all.ps1`、`.env.example`；新增测试 `gateway/.../JwtAuthenticationFilterTest.java`（5 例）、`common-module/.../GatewayHeaderAuthFilterTest.java`（6 例）。
+- **附带修复**：伪造 `X-User-Id` 不再污染 `RequestLoggingFilter` 审计日志（该过滤器 order = `HIGHEST_PRECEDENCE+20`，位于注入之后，现只记录验签值或空）。
+- **验证方式与结果（2026-10-08，按任务单要求未启动服务，仅静态修改 + 编译/单测）**：
+
+| 验证项 | 结果 |
+|--------|------|
+| `mvn -o -pl gateway,common-module -am test` | BUILD SUCCESS：gateway **5/5** + common-module **21/21** = **26/26** |
+| `mvn -o -DskipTests compile`（全 8 模块） | BUILD SUCCESS |
+| 伪造身份头（无令牌 / 无效签名 / 非 Bearer） | 三种场景 `X-User-*` 与 `X-Internal-Token` 均被剥离，无身份头注入 |
+| 正常登录链路 | 有效签名 JWT → `X-User-Id` = sub、`X-User-Roles` = `USER,ADMIN`、email/name 注入、Authorization 透传 |
+| 下游 fail-closed | 缺失 / 不匹配 / 未配置内部令牌 → 不设置认证；匹配 → 设置认证与 `ROLE_*` 角色 |
+| 复现 curl 静态复核 | 伪造头在网关入口剥离，直连下游又缺内部令牌 → 无法重现 |
+
+- **关联记录**：`issues/closed/ISSUE-001.md`
+
 ## [1.38.0] - 2026-10-06
 
 ### 修复（规划页「AI 智能规划」在暗色模式下不跟随主题：卡片/背景/提示块仍为浅色）

@@ -112,6 +112,10 @@ auth:
   service:
     url: ${AUTH_SERVICE_URL:http://localhost:8081}
 
+# 网关内部令牌 (GatewayHeaderAuthFilter 来源校验，未配置则 fail-closed)
+gateway:
+  internal-token: ${GATEWAY_INTERNAL_TOKEN:}
+
 # Feign 配置 (LLM 调用耗时较长，需加大超时)
 feign:
   client:

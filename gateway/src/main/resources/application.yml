@@ -18,7 +18,14 @@ spring:
           enabled: false  # 不使用服务发现，使用静态路由
       routes:
         # 路由在 RouteConfig.java 中通过 Java DSL 定义
-      default-filters: []
+      # 第一道防线：无条件剥离客户端身份头（对 YAML RouteDefinition 路由生效；
+      # Java DSL 路由由 JwtAuthenticationFilter 在注入身份头前二次剥离，二者缺一不可）
+      default-filters:
+        - RemoveRequestHeader=X-User-Id
+        - RemoveRequestHeader=X-User-Roles
+        - RemoveRequestHeader=X-User-Email
+        - RemoveRequestHeader=X-User-Name
+        - RemoveRequestHeader=X-Internal-Token
 
   redis:
     host: ${REDIS_HOST:localhost}
@@ -43,6 +50,10 @@ spring:
 # JWT 配置 (公钥验签)
 jwt:
   public-key: ${JWT_PUBLIC_KEY:classpath:keys/public_key.pem}
+
+# 网关 → 下游内部令牌（下游 GatewayHeaderAuthFilter 校验来源可信用，禁止硬编码）
+gateway:
+  internal-token: ${GATEWAY_INTERNAL_TOKEN:}
 
 # 限流配置
 rate-limit:
