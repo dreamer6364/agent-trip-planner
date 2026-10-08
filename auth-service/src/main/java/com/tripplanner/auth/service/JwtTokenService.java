@@ -3,12 +3,11 @@ package com.tripplanner.auth.service;
 import com.tripplanner.auth.config.JwtConfig;
 import com.tripplanner.auth.security.JwtAuthenticationToken;
 import com.tripplanner.auth.security.UserPrincipal;
-import com.tripplanner.common.util.JsonUtils;
-import io.jsonwebtoken.JwtException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.jwt.JwtClaimsSet;
+import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.security.oauth2.jwt.JwtEncoder;
 import org.springframework.security.oauth2.jwt.JwtEncoderParameters;
 import org.springframework.stereotype.Service;
@@ -16,11 +15,17 @@ import org.springframework.stereotype.Service;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
-import java.util.Map;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 /**
  * JWT Token 生成/解析/校验服务
+ *
+ * 校验一律经由 {@link JwtDecoder}（RSA 验签 + 时间戳校验 + 强制 exp），
+ * 不再手写 base64 解析 payload（ISSUE-002）。
+ *
+ * @author TripForge Team
+ * @since 1.38.2
  */
 @Slf4j
 @Service
@@ -30,7 +35,7 @@ public class JwtTokenService {
     private final JwtEncoder jwtEncoder;
     private final JwtConfig jwtConfig;
     private final RefreshTokenService refreshTokenService;
-    private final JsonUtils jsonUtils;
+    private final JwtDecoder jwtDecoder;
 
     /**
      * 生成 Access Token + Refresh Token
@@ -64,66 +69,58 @@ public class JwtTokenService {
     }
 
     /**
-     * 校验 Token
+     * 校验 Token（验签 + 时间戳 + exp 必填，任何异常一律 false，fail-closed）
+     *
+     * @param token 待校验令牌
+     * @return 有效返回 true；签名不匹配 / 已过期 / 缺少 exp / 格式畸形 / 令牌为 null 均返回 false
      */
     public boolean validateToken(String token) {
         try {
             Jwt jwt = decodeToken(token);
-            // Spring Security Jwt 没有 isExpired()，手动检查过期时间
+            // Nimbus 已做验签与 exp/nbf 校验（validator 要求 exp 必填），此处再做一次过期兜底
             return jwt.getExpiresAt() != null && jwt.getExpiresAt().isAfter(Instant.now());
-        } catch (JwtException | IllegalArgumentException e) {
+        } catch (Exception e) {
             log.debug("Token 校验失败: {}", e.getMessage());
             return false;
         }
     }
 
     /**
-     * 解析 Token 获取 Claims
+     * 验签并解码 Token（签名不匹配 / alg=none / 缺 exp / 过期 / 畸形输入均抛 JwtException）
      */
-    public java.util.Map<String, Object> parseClaims(String token) {
-        String[] parts = token.split("\\.");
-        if (parts.length != 3) {
-            throw new JwtException("Invalid JWT format");
-        }
-        String payload = new String(java.util.Base64.getUrlDecoder().decode(parts[1]));
-        @SuppressWarnings("unchecked")
-        java.util.Map<String, Object> map = jsonUtils.fromJson(payload, java.util.Map.class);
-        return map != null ? map : new java.util.HashMap<>();
-    }
-
     public Jwt decodeToken(String token) {
-        java.util.Map<String, Object> claims = parseClaims(token);
-        Instant now = Instant.now();
-        Instant expiresAt = null;
-        Object expObj = claims.get("exp");
-        if (expObj instanceof Number) {
-            expiresAt = Instant.ofEpochSecond(((Number) expObj).longValue());
-        }
-        if (expiresAt == null) {
-            expiresAt = now.plus(jwtConfig.getAccessTokenExpiryMinutes(), ChronoUnit.MINUTES);
-        }
-        Instant issuedAt = null;
-        Object iatObj = claims.get("iat");
-        if (iatObj instanceof Number) {
-            issuedAt = Instant.ofEpochSecond(((Number) iatObj).longValue());
-        }
-        return Jwt.withTokenValue(token)
-                .header("alg", "RS256")
-                .claims(c -> c.putAll(claims))
-                .issuedAt(issuedAt != null ? issuedAt : now)
-                .expiresAt(expiresAt)
-                .build();
+        return jwtDecoder.decode(token);
     }
 
+    /**
+     * 验签通过后按 claims 构建认证对象
+     *
+     * @throws org.springframework.security.oauth2.jwt.JwtException 验签失败时抛出，不会产生认证结果
+     */
     public JwtAuthenticationToken getAuthentication(String token) {
-        java.util.Map<String, Object> claims = parseClaims(token);
-        String userId = (String) claims.get("sub");
-        String email = (String) claims.get("email");
-        String name = (String) claims.get("name");
-        @SuppressWarnings("unchecked")
-        List<String> roles = (List<String>) claims.get("roles");
-        UserPrincipal principal = new UserPrincipal(userId, email, null, name, "active", roles != null ? roles : List.of());
+        Jwt jwt = jwtDecoder.decode(token);
+        String userId = jwt.getSubject();
+        String email = stringClaim(jwt, "email");
+        String name = stringClaim(jwt, "name");
+        List<String> roles = rolesClaim(jwt);
+        UserPrincipal principal = new UserPrincipal(userId, email, null, name, "active", roles);
         return new JwtAuthenticationToken(userId, email, name, principal.getAuthorities());
+    }
+
+    private String stringClaim(Jwt jwt, String claim) {
+        Object value = jwt.getClaim(claim);
+        return value instanceof String s ? s : null;
+    }
+
+    private List<String> rolesClaim(Jwt jwt) {
+        Object value = jwt.getClaim("roles");
+        if (value instanceof List<?> list) {
+            return list.stream()
+                    .filter(String.class::isInstance)
+                    .map(String.class::cast)
+                    .collect(Collectors.toList());
+        }
+        return List.of();
     }
 
     /**

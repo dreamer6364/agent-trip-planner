@@ -5,7 +5,7 @@
 | 编号 | 优先级 | 模块 | 标题 |
 |------|--------|------|------|
 | [ISSUE-001](closed/ISSUE-001.md) | P0 | gateway / common-module | 网关身份头注入链：客户端 X-User-Id 未清洗 + 自身不验签，可冒充任意用户（**已关闭**，1.38.1） |
-| [ISSUE-002](open/ISSUE-002.md) | P0 | auth-service | auth-service 自身 JWT 校验完全不验签，任意伪造令牌可接管任意账号 |
+| [ISSUE-002](closed/ISSUE-002.md) | P0 | auth-service | auth-service 自身 JWT 校验完全不验签，任意伪造令牌可接管任意账号（**已关闭**，1.38.2） |
 | [ISSUE-003](open/ISSUE-003.md) | P0 | notification-service | WebSocket 握手不验签 + Origin 通配 + 订阅零鉴权，可订阅他人推送频道 |
 | [ISSUE-004](open/ISSUE-004.md) | P0 | gateway | 网关 Actuator 完全开放，可枚举内部拓扑并动态注入恶意路由 |
 | [ISSUE-005](open/ISSUE-005.md) | P0 | gateway | 限流体系从未挂载，RedisRateLimiter 与 KeyResolver 全部是死代码 |
@@ -73,4 +73,4 @@
 - `open/` 存放未完成的 issue；修复并验证后移入 `closed/` 并在文件头把状态改为 CLOSED。
 - 修复顺序按 P0 → P1 → P2，同优先级内按编号顺序。
 - 每个 issue 修复后需同步登记 `docs/CHANGELOG.md` / `docs/BUGFIX.md`（见 AGENTS.md §8.3）。
-- 当前分布：`open/` 55 项，`closed/` 1 项（ISSUE-001，2026-10-08），清单见 `closed/README.md`。
+- 当前分布：`open/` 54 项，`closed/` 2 项（ISSUE-001、ISSUE-002，2026-10-08），清单见 `closed/README.md`。

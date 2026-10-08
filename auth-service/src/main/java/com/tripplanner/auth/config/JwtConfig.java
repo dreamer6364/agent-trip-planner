@@ -8,8 +8,14 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.io.Resource;
+import org.springframework.security.oauth2.core.DelegatingOAuth2TokenValidator;
+import org.springframework.security.oauth2.core.OAuth2Error;
+import org.springframework.security.oauth2.core.OAuth2TokenValidator;
+import org.springframework.security.oauth2.core.OAuth2TokenValidatorResult;
+import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.security.oauth2.jwt.JwtEncoder;
+import org.springframework.security.oauth2.jwt.JwtValidators;
 import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
 import org.springframework.security.oauth2.jwt.NimbusJwtEncoder;
 
@@ -83,9 +89,20 @@ public class JwtConfig {
         return (RSAPublicKey) KeyFactory.getInstance("RSA").generatePublic(spec);
     }
 
+    /**
+     * 强校验 JwtDecoder（ISSUE-002）：RSA 签名验证 + 默认时间戳校验（保留 60s clock skew）
+     * + 强制要求 exp 声明（缺失即拒绝，fail-closed）。
+     * 注意：不启用 iss/aud 校验（属 ISSUE-025）。
+     */
     @Bean
     public JwtDecoder jwtDecoder(RSAPublicKey publicKey) {
-        return NimbusJwtDecoder.withPublicKey(publicKey).build();
+        NimbusJwtDecoder decoder = NimbusJwtDecoder.withPublicKey(publicKey).build();
+        OAuth2TokenValidator<Jwt> defaults = JwtValidators.createDefault();
+        OAuth2TokenValidator<Jwt> expRequired = jwt -> jwt.getExpiresAt() == null
+                ? OAuth2TokenValidatorResult.failure(new OAuth2Error("invalid_token", "缺少 exp 声明", null))
+                : OAuth2TokenValidatorResult.success();
+        decoder.setJwtValidator(new DelegatingOAuth2TokenValidator<>(defaults, expRequired));
+        return decoder;
     }
 
     @Bean

@@ -33,3 +33,4 @@
 | 编号 | 优先级 | 模块 | 关闭日期 | 版本 | 验证 |
 |------|--------|------|----------|------|------|
 | [ISSUE-001](ISSUE-001.md) | P0 | gateway / common-module | 2026-10-08 | 1.38.1 | `mvn -o -pl gateway,common-module -am test` 26/26 通过 |
+| [ISSUE-002](ISSUE-002.md) | P0 | auth-service | 2026-10-08 | 1.38.2 | `mvn -o -pl auth-service -am test` 19/19 通过（含修复前 3/3 失败取证） |

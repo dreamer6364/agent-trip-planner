@@ -11,6 +11,38 @@ TripForge 的所有 Bug 修复都会记录在此文件中。
 
 ---
 
+## [1.38.2] - 2026-10-08
+
+### 修复 P0 认证绕过漏洞 ISSUE-002：auth-service 自身 JWT 校验完全不验签，任意伪造令牌可接管任意账号
+
+- **问题描述**：auth-service 对外全部受保护端点（`/api/auth/me` 读写、`/api/auth/me/password`、`/api/auth/logout`、`/api/auth/preferences` 等）只依赖本服务 `JwtAuthenticationFilter` 建立登录态，而这条链路**从未做过 RSA 验签** —— 绕过网关直连 `auth-service:8081` 即可用自造令牌冒充任意用户（含伪造 `roles=ADMIN` 提权）。
+- **根因**：
+  1. `JwtTokenService.parseClaims()` 手写 `split("\\.")` 后只 base64 解 `parts[1]`，**签名段 `parts[2]` 被完全丢弃**，全文件无任何验签调用；
+  2. `JwtConfig` 中已定义 `JwtDecoder`（`NimbusJwtDecoder.withPublicKey`）却**从未被注入**，是死 bean；
+  3. `decodeToken()` 在 `exp` 缺失时用 `now.plus(accessTokenExpiryMinutes)` 兜底 → 无 exp 也算有效；
+  4. `decodeToken()` 硬编码 `.header("alg","RS256")`，掩盖 `alg=none` 等算法降级攻击；
+  5. `getAuthentication()` 同样走未验签 claims 取 `sub/roles`，`roles` 经 `UserPrincipal.getAuthorities()` 直转 `ROLE_ADMIN` → 权限提升放大点。
+- **修复方案**：
+  1. `JwtConfig.jwtDecoder` 死 bean 改为**强校验 decoder**：`JwtValidators.createDefault()`（保留 Nimbus 默认 60s clock skew）+ 自定义 validator **强制要求 exp 声明**（缺失即 `OAuth2TokenValidatorResult.failure`，消息「缺少 exp 声明」）；**不启用** iss/aud 校验（属 ISSUE-025 范畴，本轮不做）；
+  2. `JwtTokenService` 注入 `JwtDecoder`：删除 `parseClaims()` 整个方法与不再使用的 `jsonUtils` 字段（连同 import），`decodeToken()` 改为单行 `jwtDecoder.decode(token)`（同步删除 exp 兜底、硬编码 alg、手写 base64），`getAuthentication()` 改为验签通过后按 `jwt.getSubject()/getClaim()` 构造，`validateToken()` catch 全部异常一律 `false`（fail-closed），日志仅 `log.debug("...", e.getMessage())`，不含令牌 / 密钥内容；
+  3. `JwtAuthenticationFilter` / `SecurityConfig` / `UserPrincipal` **零改动**（调用点 `validateToken` + `getAuthentication` 本已正确，异常时 `clearContext()`）。
+- **涉及文件**：`auth-service/src/main/java/com/tripplanner/auth/config/JwtConfig.java`、`auth-service/src/main/java/com/tripplanner/auth/service/JwtTokenService.java`；新增测试 `auth-service/src/test/java/com/tripplanner/auth/service/JwtTokenServiceTest.java`（9 例：TC-01~TC-08 + 异常输入补充用例）。
+- **验证方式与结果（2026-10-08）**：
+
+| 验证项 | 结果 |
+|--------|------|
+| 修复前复现（临时 `JwtTokenServiceReproTest`，`mvn -o -pl auth-service -am test`） | **Tests run: 3, Failures: 3**：篡改 payload 判有效、alg=none 判有效、伪造 `roles=ADMIN` 获得 `ROLE_ADMIN`（日志 `issue002-prefix.log`，复现测试取证后已删除，正式用例收编于 `JwtTokenServiceTest`） |
+| 修复后单测 `mvn -o -pl auth-service -am test` | BUILD SUCCESS：auth-service **19/19**（`JwtTokenServiceTest` **9** + 既有 `AvatarStorageServiceTest` **10**）+ common-module **21/21** |
+| §5.2 服务端复现路径（本机起 auth-service:8081 新包） | 篡改 payload / `alg=none` / 真密钥过期签名直连 `/api/auth/me` → 全部 **401**，攻击已无法重现 |
+| §9.1/§9.2 登录态主链路 | register / login / refresh / logout / `GET|PUT /api/auth/me` / `PUT /me/password` 全 **200**；改密后用新密码登录 OK；**真实令牌 /me 200、过期令牌 401** |
+| §9.3 经网关链路（本机起 gateway:8086 新包） | login 200、真实令牌 `/api/auth/me` 200（网关与 auth 公钥同源，强验签不误杀合法令牌）、伪造/过期令牌 401 |
+| §9.4 跨服务调用点 | `GET /api/users/names?ids=<uuid>` → 200 返回作者名映射，公开行程卡片作者名展示不受影响 |
+| §9.5 过滤器断点 | `/actuator/health` 200、`/v3/api-docs` 200、`/swagger-ui/index.html` 200、头像公开读取 404（非 500） |
+| §5.4 静态自证 | `grep Base64.getUrlDecoder auth-service/src/main/java` **0 命中**；`jwtDecoder` 已真实注入（`JwtTokenService.java:38/92/101`）；全仓 `new JwtTokenService(` 仅测试构造一处 |
+| 改动面 | `git status` 仅 auth-service 2 个主文件 + 1 个新测试；未改动 gateway / common-module / 其它任何服务；无编译警告、无硬编码密钥、无令牌入日志 |
+
+- **关联记录**：`issues/closed/ISSUE-002.md`
+
 ## [1.38.1] - 2026-10-08
 
 ### 修复 P0 越权漏洞 ISSUE-001：网关不清洗客户端身份头 + JWT 不验签，匿名请求可冒充任意用户（含 ROLE_ADMIN）
