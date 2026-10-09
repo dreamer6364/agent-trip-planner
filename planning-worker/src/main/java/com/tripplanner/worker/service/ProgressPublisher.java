@@ -25,6 +25,12 @@ public class ProgressPublisher {
     private static final String PROGRESS_PREFIX = "planning:progress:";
     private static final String EVENTS_TOPIC = "planning.events";
 
+    /** 事件类型常量：与 notification-service / plan-service 的 switch 分支一一对应 */
+    public static final String PLANNING_COMPLETED = "PLANNING_COMPLETED";
+    public static final String PLANNING_FAILED = "PLANNING_FAILED";
+    public static final String REPLAN_COMPLETED = "REPLAN_COMPLETED";
+    public static final String REPLAN_FAILED = "REPLAN_FAILED";
+
     /**
      * 发布进度更新 (backward-compatible overload)
      */
@@ -61,52 +67,85 @@ public class ProgressPublisher {
     }
 
     /**
-     * 发布规划完成事件
+     * 发布规划完成事件（默认 {@code PLANNING_COMPLETED}）
      */
     public void publishCompletedEvent(String taskId, String tripId, String versionId, 
                                        String resultVersionId, Map<String, Object> stats) {
+        publishCompletedEvent(PLANNING_COMPLETED, taskId, tripId, versionId, resultVersionId, stats);
+    }
+
+    /**
+     * 发布完成事件（可指定事件类型）
+     *
+     * <p>ISSUE-011：此前 PlanningJobConsumer / ReplanJobConsumer 各有一份"构造完 event Map
+     * 只打日志"的私有实现，Kafka 从不发送。统一由本方法发送。
+     * 重规划必须保留 {@code REPLAN_COMPLETED} —— notification-service 与 plan-service
+     * 都按事件类型分支处理，混用会让重规划任务永远卡在 running。</p>
+     */
+    public void publishCompletedEvent(String eventType, String taskId, String tripId, String versionId,
+                                       String resultVersionId, Map<String, Object> stats) {
         Map<String, Object> event = Map.of(
-                "eventType", "PLANNING_COMPLETED",
+                "eventType", eventType,
                 "taskId", taskId,
                 "tripId", tripId,
                 "versionId", versionId,
                 "resultVersionId", resultVersionId,
-                "solverStats", stats,
+                "solverStats", stats == null ? Map.of() : stats,
                 "timestamp", LocalDateTime.now().toString()
         );
-        
-        kafkaTemplate.send(EVENTS_TOPIC, tripId, event)
-                .whenComplete((result, ex) -> {
-                    if (ex != null) {
-                        log.error("发布完成事件失败: {}", ex.getMessage());
-                    } else {
-                        log.debug("完成事件已发送: taskId={}, partition={}, offset={}", 
-                                taskId, result.getRecordMetadata().partition(), result.getRecordMetadata().offset());
-                    }
-                });
+
+        send(eventType, taskId, tripId, event);
     }
 
     /**
-     * 发布规划失败事件
+     * 发布规划失败事件（默认 {@code PLANNING_FAILED}）
      */
     public void publishFailedEvent(String taskId, String tripId, String versionId, 
                                    String error, boolean retryable) {
+        publishFailedEvent(PLANNING_FAILED, taskId, tripId, versionId, error, retryable);
+    }
+
+    /**
+     * 发布失败事件（可指定事件类型）
+     */
+    public void publishFailedEvent(String eventType, String taskId, String tripId, String versionId,
+                                   String error, boolean retryable) {
         Map<String, Object> event = Map.of(
-                "eventType", "PLANNING_FAILED",
+                "eventType", eventType,
                 "taskId", taskId,
                 "tripId", tripId,
                 "versionId", versionId,
-                "errorMessage", error,
+                "errorMessage", error == null ? "" : error,
                 "retryable", retryable,
                 "timestamp", LocalDateTime.now().toString()
         );
-        
-        kafkaTemplate.send(EVENTS_TOPIC, tripId, event)
-                .whenComplete((result, ex) -> {
-                    if (ex != null) {
-                        log.error("发布失败事件失败: {}", ex.getMessage());
-                    }
-                });
+
+        send(eventType, taskId, tripId, event);
+    }
+
+    /**
+     * 实际投递到 Kafka
+     *
+     * <p>发送失败不能让规划流程整体失败（结果已落库），但必须显式记录 —— 静默失败正是
+     * 本 issue 此前"事件看起来发了、实际没发"的表现形式。</p>
+     */
+    private void send(String eventType, String taskId, String tripId, Map<String, Object> event) {
+        try {
+            kafkaTemplate.send(EVENTS_TOPIC, tripId, event)
+                    .whenComplete((result, ex) -> {
+                        if (ex != null) {
+                            log.error("发布事件失败: eventType={}, taskId={}, error={}", eventType, taskId, ex.getMessage());
+                        } else {
+                            log.info("事件已发送: eventType={}, taskId={}, partition={}, offset={}",
+                                    eventType, taskId,
+                                    result.getRecordMetadata().partition(),
+                                    result.getRecordMetadata().offset());
+                        }
+                    });
+        } catch (Exception e) {
+            log.error("发布事件异常（Kafka 不可用？）: eventType={}, taskId={}, error={}",
+                    eventType, taskId, e.getMessage(), e);
+        }
     }
 
     /**

@@ -496,32 +496,23 @@ public class PlanningJobConsumer {
         return city == null ? "" : city;
     }
 
-    private void publishCompletedEvent(String taskId, String tripId, String versionId, 
+    /**
+     * 发布完成事件
+     *
+     * <p>ISSUE-011：此前这里构造完 event Map 后只 {@code log.info}，注释写着"这里简化"，
+     * Kafka 从未发送 —— planning.events 永远为空，任务状态机卡在 running。
+     * 现在委托给 {@link ProgressPublisher}，真正投递到 planning.events。</p>
+     */
+    private void publishCompletedEvent(String taskId, String tripId, String versionId,
                                        String resultVersionId, Map<String, Object> stats) {
-        Map<String, Object> event = Map.of(
-                "eventType", "PLANNING_COMPLETED",
-                "taskId", taskId,
-                "tripId", tripId,
-                "versionId", versionId,
-                "resultVersionId", resultVersionId,
-                "solverStats", stats,
-                "timestamp", LocalDateTime.now().toString()
-        );
-        // 发送到 planning.events (通过 KafkaTemplate，这里简化)
-        log.info("发布完成事件: {}", event);
+        progressPublisher.publishCompletedEvent(taskId, tripId, versionId, resultVersionId, stats);
     }
 
-    private void publishFailedEvent(String taskId, String tripId, String versionId, 
+    /**
+     * 发布失败事件（ISSUE-011：原实现只打日志，从不投递）
+     */
+    private void publishFailedEvent(String taskId, String tripId, String versionId,
                                     String error, boolean retryable) {
-        Map<String, Object> event = Map.of(
-                "eventType", "PLANNING_FAILED",
-                "taskId", taskId,
-                "tripId", tripId,
-                "versionId", versionId,
-                "errorMessage", error,
-                "retryable", retryable,
-                "timestamp", LocalDateTime.now().toString()
-        );
-        log.info("发布失败事件: {}", event);
+        progressPublisher.publishFailedEvent(taskId, tripId, versionId, error, retryable);
     }
 }

@@ -39,14 +39,16 @@ public class PlanEventConsumer {
                 return;
             }
 
+            // ISSUE-011：重规划事件此前未纳入处理 —— worker 修好真正发 Kafka 之后，
+            // 若这里仍只认 PLANNING_*，重规划任务会一直卡在 running（终端收不到完成态）
             switch (eventType) {
-                case "PLANNING_COMPLETED" -> {
+                case "PLANNING_COMPLETED", "REPLAN_COMPLETED" -> {
                     String resultVersionId = (String) event.get("resultVersionId");
                     @SuppressWarnings("unchecked")
                     Map<String, Object> solverStats = (Map<String, Object>) event.get("solverStats");
                     taskService.markCompleted(taskId, resultVersionId, solverStats);
                 }
-                case "PLANNING_FAILED" -> {
+                case "PLANNING_FAILED", "REPLAN_FAILED" -> {
                     String error = (String) event.get("errorMessage");
                     boolean retryable = Boolean.TRUE.equals(event.get("retryable"));
                     taskService.markFailed(taskId, error);

@@ -53,4 +53,19 @@ public interface PlanTaskRepository extends BaseMapper<PlanTask> {
      */
     @Select("SELECT * FROM planning_tasks WHERE version_id = #{versionId} ORDER BY created_at DESC")
     List<PlanTask> findByVersionId(@Param("versionId") String versionId);
+
+    /**
+     * 查询卡在 running 且已超过阈值的任务（ISSUE-011 超时补偿）
+     *
+     * <p>planning_tasks 没有 updated_at 列（见 ISSUE-013），因此以 created_at 作为起点判断；
+     * pending 也一并纳入：消息丢失时任务连 running 都进不去。</p>
+     */
+    @Select("""
+        SELECT * FROM planning_tasks
+        WHERE status IN ('pending', 'running')
+          AND created_at < DATE_SUB(NOW(), INTERVAL #{timeoutMinutes} MINUTE)
+        ORDER BY created_at ASC
+        LIMIT #{limit}
+        """)
+    List<PlanTask> findStuckTasks(@Param("timeoutMinutes") int timeoutMinutes, @Param("limit") int limit);
 }

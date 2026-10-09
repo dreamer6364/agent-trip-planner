@@ -11,6 +11,25 @@ TripForge 的所有 Bug 修复都会记录在此文件中。
 
 ---
 
+## [1.38.11] - 2026-10-09
+
+### 修复 P0 功能-阻塞缺陷 ISSUE-011：规划完成/失败事件只打日志从不发 Kafka，任务永久卡在 RUNNING
+
+- **问题描述**：`PlanningJobConsumer` / `ReplanJobConsumer` 里各有一份私有 `publishCompletedEvent` / `publishFailedEvent`，构造完 event Map 后只执行 `log.info`，注释写着"发送到 planning.events（通过 KafkaTemplate，这里简化）" —— 从未调用 `kafkaTemplate`。真正会发 Kafka 的 `ProgressPublisher.publishCompletedEvent` 全仓库无人调用；`ResultPersistService.updateTaskStatus` 同样是死代码。
+- **影响**：`planning.events` 恒为空 → notification-service 收不到完成通知、任务状态机停在 running、前端进度条不动，且无任何超时补偿。这是任务卡死的根因。
+- **修复方案**：
+  1. 删除两个 consumer 的私有空实现，改为委托 `ProgressPublisher`：规划用 `PLANNING_*`，**重规划显式用 `REPLAN_*`** —— notification-service（`PlanningEventConsumer`）与 plan-service 都按事件类型 switch，混用会让重规划的通知与状态落库对不上。
+  2. `ProgressPublisher` 新增带 `eventType` 的重载与 4 个事件常量；`stats` / `error` 为 null 时兜底为空值（`Map.of` 不接受 null）；`kafkaTemplate.send` 抛异常时只记录、不中断主流程（结果已落库，不该因事件发送失败回滚）。
+  3. `PlanEventConsumer` 的事件分支补 `REPLAN_COMPLETED` / `REPLAN_FAILED`（原本只认 `PLANNING_*`，重规划事件会落进 default 分支）。
+  4. 新增 `PlanningTaskTimeoutWatchdog`（plan-service，`@EnableScheduling`）：每 5 分钟扫描 `status IN ('pending','running')` 且 `created_at < now - 15 分钟` 的任务标记 failed。阈值与频率均可配置。
+- **为什么没有做 issue 建议的"同时调用 updateTaskStatus 落库终态"**：`updateTaskStatus` 是 HTTP 调 trip-service 的 `/api/internal/planning-tasks/{taskId}/status`，而该接口是空实现（只 `log.info` 后 return 200）；而 plan-service 的 `PlanEventConsumer` 已经在消费事件后调 `markCompleted` / `markFailed` 落库。事件一通，终态即通，再引入 HTTP 双写只会多一个不一致源。
+- **关于 `planning_tasks` 没有 `updated_at`**：超时判定只能用 `created_at`（见 ISSUE-013）。pending 任务连 `started_at` 都不会写，因此把 pending 一并纳入扫描。
+- **验证**：
+  - `ProgressPublisherEventTest` **6/6**：断言完成/失败事件真的 `send` 到 `planning.events`（修复前的实现连 `kafkaTemplate` 都没引用）、重规划保留 `REPLAN_*` 类型、null 参数不抛异常、Kafka 抛异常不中断主流程。
+  - `PlanEventConsumerReplanTest` **5/5**：`REPLAN_COMPLETED` → `markCompleted`、`REPLAN_FAILED` → `markFailed`、`PLANNING_*` 行为不变、任务不存在与未知事件类型都只 ack。
+  - `PlanningTaskTimeoutWatchdogTest` **5/5**：卡死任务逐个标记、无卡死任务不更新、查询异常不抛出、单个失败不中断整批、查询条件只覆盖非终态。
+  - **端到端说明**：本机没有 Kafka 与 LLM 依赖，`planning_tasks` 表为空（规划链路从未真正跑通），因此无法给出真实链路的 before/after 对照。证据为单元测试 + 代码路径审计（`grep kafkaTemplate` 仅剩 `ProgressPublisher` 一处投递点，两个 consumer 的私有实现已全部委托给它）。
+
 ## [1.38.10] - 2026-10-09
 
 ### 修复 P0 安全-越权缺陷 ISSUE-010：/api/internal/** 全放行且 InternalController 无任何鉴权

@@ -11,6 +11,17 @@ TripForge 的所有重要变更都会记录在此文件中。
 
 ---
 
+## [1.38.11] - 2026-10-09
+
+### 功能修复（ISSUE-011，P0）：规划完成/失败事件真正投递 Kafka，并补任务超时补偿
+
+- **worker 事件不再只打日志**：`PlanningJobConsumer` / `ReplanJobConsumer` 各自的私有 `publishCompletedEvent` / `publishFailedEvent` 构造完 event Map 后只 `log.info`（注释写着"这里简化"），Kafka 从未发送 → `planning.events` 恒为空、任务状态机卡在 running、前端进度条不动。现统一委托 `ProgressPublisher` 真正投递
+- **`ProgressPublisher` 支持事件类型**：新增带 `eventType` 的重载与 4 个事件常量。重规划必须保留 `REPLAN_COMPLETED` / `REPLAN_FAILED` —— notification-service 与 plan-service 都按事件类型分支，混用会对不上终端通知与状态落库
+- **plan-service 补消费 REPLAN_\* 事件**：`PlanEventConsumer` 原本只认 `PLANNING_COMPLETED` / `PLANNING_FAILED`，重规划事件会落进 default 分支。worker 修好后若这里不改，重规划任务仍会卡在 running
+- **新增超时补偿 `PlanningTaskTimeoutWatchdog`**：每 5 分钟扫描 `status IN ('pending','running')` 且 `created_at` 早于 `now - 15 分钟` 的任务，标记 failed。plan-service 开启 `@EnableScheduling`。此前卡死任务没有任何恢复路径
+- **未额外双写终态**：issue 建议的 `resultPersistService.updateTaskStatus` 是 HTTP 调 trip-service 的空实现（只打日志 return 200）；而 plan-service 的 `PlanEventConsumer` 已经消费事件落库（`markCompleted` / `markFailed`），事件一通终态即通，故不再引入双写
+- **验证**：新增 `ProgressPublisherEventTest` 6/6（断言事件真的进了 `planning.events`、事件类型、null 安全、Kafka 故障不中断主流程）+ `PlanEventConsumerReplanTest` 5/5 + `PlanningTaskTimeoutWatchdogTest` 5/5（详见 `docs/BUGFIX.md` 1.38.11）
+
 ## [1.38.10] - 2026-10-09
 
 ### 安全修复（ISSUE-010，P0）：/api/internal/** 由 permitAll 改为内部令牌鉴权，网关侧同步拒绝转发

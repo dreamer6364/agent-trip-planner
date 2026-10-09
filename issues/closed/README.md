@@ -42,3 +42,4 @@
 | [ISSUE-008](ISSUE-008.md) | P0 | trip-service | 2026-10-09 | 1.38.8 | 新增 `TripVersionServiceForkOwnershipTest` 6/6；真实服务对照 B fork 公开行程 403（误伤）→ 201 恢复，私有行程仍 403 |
 | [ISSUE-009](ISSUE-009.md) | P0 | trip-service | 2026-10-09 | 1.38.9 | 新增 `AccessGuardsTest` 8/8 + `TripVersionServiceVisibilityTest` 7/7；真实服务回归 B 读他人版本历史 403、公开行程 200、属主回滚 201 |
 | [ISSUE-010](ISSUE-010.md) | P0 | trip-service / gateway | 2026-10-09 | 1.38.10 | 新增 `InternalServiceAuthFilterTest` 6/6 + `InternalRouteDenyTest` 3/3；真实服务对照 无令牌读行程/建版 200 → 401、正确令牌 200 不变 |
+| [ISSUE-011](ISSUE-011.md) | P0 | planning-worker / plan-service | 2026-10-09 | 1.38.11 | 新增 3 个测试类共 16/16（事件真的进 planning.events、REPLAN_* 类型、超时补偿）；本机无 Kafka，端到端不可测 |

@@ -287,31 +287,25 @@ public class ReplanJobConsumer {
         return filtered;
     }
 
-    private void publishCompletedEvent(String taskId, String tripId, String versionId, 
+    /**
+     * 发布重规划完成事件
+     *
+     * <p>ISSUE-011：原实现只打日志。这里必须显式用 {@code REPLAN_COMPLETED} ——
+     * notification-service 与 plan-service 都按事件类型分支，若误用 PLANNING_COMPLETED
+     * 会让重规划任务的终端通知与状态落库对不上。</p>
+     */
+    private void publishCompletedEvent(String taskId, String tripId, String versionId,
                                        String resultVersionId, Map<String, Object> stats) {
-        Map<String, Object> event = Map.of(
-                "eventType", "REPLAN_COMPLETED",
-                "taskId", taskId,
-                "tripId", tripId,
-                "versionId", versionId,
-                "resultVersionId", resultVersionId,
-                "solverStats", stats,
-                "timestamp", LocalDateTime.now().toString()
-        );
-        log.info("发布重规划完成事件: {}", event);
+        progressPublisher.publishCompletedEvent(
+                ProgressPublisher.REPLAN_COMPLETED, taskId, tripId, versionId, resultVersionId, stats);
     }
 
-    private void publishFailedEvent(String taskId, String tripId, String versionId, 
+    /**
+     * 发布重规划失败事件（ISSUE-011：原实现只打日志）
+     */
+    private void publishFailedEvent(String taskId, String tripId, String versionId,
                                     String error, boolean retryable) {
-        Map<String, Object> event = Map.of(
-                "eventType", "REPLAN_FAILED",
-                "taskId", taskId,
-                "tripId", tripId,
-                "versionId", versionId,
-                "errorMessage", error,
-                "retryable", retryable,
-                "timestamp", LocalDateTime.now().toString()
-        );
-        log.info("发布重规划失败事件: {}", event);
+        progressPublisher.publishFailedEvent(
+                ProgressPublisher.REPLAN_FAILED, taskId, tripId, versionId, error, retryable);
     }
 }
