@@ -11,6 +11,33 @@ TripForge 的所有 Bug 修复都会记录在此文件中。
 
 ---
 
+## [1.38.12] - 2026-10-09
+
+### 修复 P0 部署-阻塞缺陷 ISSUE-012：init-sql 04 迁移与 01_schema 直接冲突，全新环境数据库初始化必然失败
+
+- **问题描述**：`docker-compose.yml:19` 把整个 `init-sql/` 挂到 `/docker-entrypoint-initdb.d`，按 01→02→03→04 顺序执行。
+  而 `04_migration_20260926.sql:37-43` 的 6 个 `ALTER TABLE user_preferences ADD COLUMN ...` 在 `01_schema.sql:176-181`
+  里已全部定义，且没有任何 IF NOT EXISTS 守卫。
+- **影响**：任何全新环境（新机器、CI、重建 volume）到第 4 个脚本就 ERROR 1060 中断，库建不起来、全部服务启动失败。
+  线上库是手工 DDL 建出来的，这一串脚本**从未被真正跑过**。
+- **根因**：04 是给"存量漂移库"打的补丁，被直接放进 init 目录后与 01 的定义语义重叠；MySQL 又没有
+  `ADD COLUMN IF NOT EXISTS` 语法，裸 ALTER 无法安全重复执行。
+- **修复方案**：
+  1. 04 全部改走 `tp_add_column_if_absent(table, column, ddl)` 存储过程（查 `information_schema.COLUMNS`
+     + 预处理语句，用完即 DROP）。全新库跳过、漂移库补列，且可重复执行；顺带补上缺失的 `USE`。
+  2. `01_schema.sql` 补 `version` 列 —— 实体 `UserPreference` 有该字段，建表脚本里却没有。
+  3. 02_indexes.sql 同样幂等化（`CREATE INDEX` → 查 `information_schema.STATISTICS` 后 CALL）。
+  4. 新增 `scripts/verify-init-sql.sh` + `.github/workflows/init-sql-check.yml`，把"全新环境能否初始化"变成 CI 门禁。
+- **额外发现并一并修复**：回放时暴露出第二个全新环境硬阻断 —— `activities.poi_location` 可为 NULL 却建了
+  `SPATIAL INDEX`，MySQL 8.0 要求空间索引列 NOT NULL，01 脚本执行到 line 85 直接 `ERROR 1252`。
+  全仓库 grep 确认无 `ST_Distance` / `MBRContains` / `ST_Within` 等任何空间查询，故去掉该索引（不改列的可空语义）。
+- **验证**：
+  - 修复前：`mysql < 04.sql`（旧版）→ `ERROR 1060 (42S21) at line 37: Duplicate column name 'intensity'`；
+    `mysql < 01_schema.sql`（旧版）→ `ERROR 1252 (42000) at line 85: All parts of a SPATIAL index must be NOT NULL`。
+  - 修复后：`./scripts/verify-init-sql.sh` → 9 张表建齐、`user_preferences` 含 `version`；
+    连续两轮回放（全新 + 复跑幂等）全通过 ✅；临时库自动 DROP，真实 `trip_planner` 库未被触碰。
+  - 存量库兼容：本机 `trip_planner.user_preferences` 已有 `version` 列，无需对线上做 DDL。
+
 ## [1.38.11] - 2026-10-09
 
 ### 修复 P0 功能-阻塞缺陷 ISSUE-011：规划完成/失败事件只打日志从不发 Kafka，任务永久卡在 RUNNING

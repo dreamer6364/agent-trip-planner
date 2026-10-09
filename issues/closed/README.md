@@ -43,3 +43,4 @@
 | [ISSUE-009](ISSUE-009.md) | P0 | trip-service | 2026-10-09 | 1.38.9 | 新增 `AccessGuardsTest` 8/8 + `TripVersionServiceVisibilityTest` 7/7；真实服务回归 B 读他人版本历史 403、公开行程 200、属主回滚 201 |
 | [ISSUE-010](ISSUE-010.md) | P0 | trip-service / gateway | 2026-10-09 | 1.38.10 | 新增 `InternalServiceAuthFilterTest` 6/6 + `InternalRouteDenyTest` 3/3；真实服务对照 无令牌读行程/建版 200 → 401、正确令牌 200 不变 |
 | [ISSUE-011](ISSUE-011.md) | P0 | planning-worker / plan-service | 2026-10-09 | 1.38.11 | 新增 3 个测试类共 16/16（事件真的进 planning.events、REPLAN_* 类型、超时补偿）；本机无 Kafka，端到端不可测 |
+| [ISSUE-012](ISSUE-012.md) | P0 | init-sql / docker-compose / CI | 2026-10-09 | 1.38.12 | 修复前真实复现 ERROR 1060（04 重复建列）+ ERROR 1252（SPATIAL INDEX 列可空）；修复后 `scripts/verify-init-sql.sh` 全新库回放 + 幂等复跑全通过，9 表建齐 |

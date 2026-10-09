@@ -15,7 +15,7 @@
 | 9 | ISSUE-009 | P0 | trip-service | 版本历史 / 版本详情接口无属主校验，可读取他人行程全部版本内容 | [已完成](../closed/ISSUE-009.md) |
 | 10 | ISSUE-010 | P0 | trip-service | /api/internal/** 全放行且 InternalController 无任何鉴权 | [已完成](../closed/ISSUE-010.md) |
 | 11 | ISSUE-011 | P0 | planning-worker | 规划完成/失败事件只打日志从不发 Kafka，任务永久卡在 RUNNING | [已完成](../closed/ISSUE-011.md) |
-| 12 | ISSUE-012 | P0 | init-sql / docker-compose | init-sql 04 迁移与 01_schema 直接冲突，全新环境数据库初始化必然失败 | [打开](prompts/ISSUE-012.md) |
+| 12 | ISSUE-012 | P0 | init-sql / docker-compose | init-sql 04 迁移与 01_schema 直接冲突，全新环境数据库初始化必然失败 | [已完成](../closed/ISSUE-012.md) |
 | 13 | ISSUE-013 | P0 | plan-service / init-sql | planning_tasks 表缺 updated_at / retry_count / version 三列，任务状态更新必然 SQL 报错 | [打开](prompts/ISSUE-013.md) |
 | 14 | ISSUE-014 | P0 | planning-worker | LLM 规划结果零校验直接落库：空行程 / 超 21:00 / 无餐次 全部标记成功 | [打开](prompts/ISSUE-014.md) |
 | 15 | ISSUE-015 | P0 | planning-worker | 多天行程时间全部塌缩到第 1 天，第 2 天起为空 | [打开](prompts/ISSUE-015.md) |

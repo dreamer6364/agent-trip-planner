@@ -11,6 +11,26 @@ TripForge 的所有重要变更都会记录在此文件中。
 
 ---
 
+## [1.38.12] - 2026-10-09
+
+### 部署修复（ISSUE-012，P0）：init-sql 全新环境初始化不再必然失败，并加 CI 门禁
+
+- **04 迁移改为幂等**：`user_preferences` 的 6 个补列在 01_schema.sql 里已存在，裸 `ALTER ADD COLUMN`
+  在全新环境必然 ERROR 1060。现改走 `information_schema.COLUMNS` 守卫的存储过程
+  `tp_add_column_if_absent`（用完即 DROP）—— 全新库跳过、存量漂移库照常补列，迁移能力不丢
+- **01_schema.sql 补 `version` 列**：`UserPreference` 实体有 `@TableField("version")`，而建表脚本里没有，
+  全新库建出来的表缺列；存量库已有该列，无需额外 DDL
+- **顺带修掉第二个初始化硬阻断**：`activities.poi_location` 可为 NULL 却建了 `SPATIAL INDEX`，
+  MySQL 8.0 要求空间索引列 NOT NULL → ERROR 1252。全库无任何空间查询，去掉该索引
+- **02_indexes.sql 一并幂等化**：裸 `CREATE INDEX` 重复执行 ERROR 1061 会打断整串初始化，
+  改为查 `information_schema.STATISTICS` 的守卫写法
+- **新增 `scripts/verify-init-sql.sh`**：在一次性临时库上按序回放整个 init-sql 目录，
+  任一步失败即退出；成功后再复跑一轮验证幂等，最后自动回收临时库。支持 `USE_DOCKER=1` 走容器
+- **新增 `.github/workflows/init-sql-check.yml`**：init-sql / docker-compose / 脚本任一改动即在
+  `mysql:8.0` service 上跑上述脚本，把"全新环境能否初始化"变成 CI 门禁（issue 建议第 3 条）
+- **验证**：修复前真实复现 `ERROR 1060 at line 37` 与 `ERROR 1252 at line 85`；修复后 9 张表建齐、
+  `user_preferences` 含 `version`，连续两轮回放全通过（详见 `docs/BUGFIX.md` 1.38.12）
+
 ## [1.38.11] - 2026-10-09
 
 ### 功能修复（ISSUE-011，P0）：规划完成/失败事件真正投递 Kafka，并补任务超时补偿

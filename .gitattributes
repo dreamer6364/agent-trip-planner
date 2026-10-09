@@ -1,0 +1,5 @@
+# 保证 Linux 上可执行的脚本 / CI 配置检出不带 CRLF
+# （core.autocrlf=true 会把 .sh 转成 CRLF，导致 CI 里 bash 报 ^M 错误）
+*.sh text eol=lf
+.github/workflows/*.yml text eol=lf
+init-sql/*.sql text eol=lf

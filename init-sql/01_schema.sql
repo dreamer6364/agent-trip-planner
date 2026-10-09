@@ -109,7 +109,9 @@ CREATE TABLE IF NOT EXISTS `activities` (
     INDEX `idx_scheduled_time` (`scheduled_start`, `scheduled_end`),
     INDEX `idx_priority` (`priority`),
     INDEX `idx_poi_id` (`poi_id`),
-    SPATIAL INDEX `idx_location` (`poi_location`),
+    -- ISSUE-012: `poi_location` 可为 NULL（自定义活动无坐标），而 SPATIAL INDEX
+    -- 要求列 NOT NULL，全新环境执行到这里会直接 ERROR 1252 中断初始化。
+    -- 全库未使用任何空间函数（无 ST_Distance / MBRContains 查询），故去掉该索引。
     CONSTRAINT `fk_act_version` FOREIGN KEY (`version_id`) REFERENCES `trip_versions`(`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='活动项表';
 
@@ -179,6 +181,7 @@ CREATE TABLE IF NOT EXISTS `user_preferences` (
     `home_location` POINT NULL SRID 4326 COMMENT '家庭位置',
     `work_location` POINT NULL SRID 4326 COMMENT '工作位置',
     `preferred_transport_modes` JSON DEFAULT ('["transit", "walk"]') COMMENT '偏好交通方式顺序',
+    `version` BIGINT DEFAULT NULL COMMENT '乐观锁版本号（UserPreference.version）',
     `updated_at` TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
     CONSTRAINT `fk_prefs_user` FOREIGN KEY (`user_id`) REFERENCES `users`(`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='用户偏好表';

@@ -1,0 +1,62 @@
+name: init-sql 全新环境初始化校验
+
+# ISSUE-012：init-sql/*.sql 挂在 /docker-entrypoint-initdb.d 下，全新 volume 会按
+# 01 -> 02 -> 03 -> 04 顺序执行一遍。历史上这些脚本从未被真正跑过（04 与 01 重复
+# 建列直接 ERROR 1060），所以加一道 CI 门禁：每次改动 init-sql 都在一次性临时库上
+# 完整回放一遍，并且复跑一次验证幂等性。
+
+on:
+  push:
+    paths:
+      - 'init-sql/**'
+      - 'scripts/verify-init-sql.sh'
+      - 'docker-compose.yml'
+      - '.github/workflows/init-sql-check.yml'
+  pull_request:
+    paths:
+      - 'init-sql/**'
+      - 'scripts/verify-init-sql.sh'
+      - 'docker-compose.yml'
+      - '.github/workflows/init-sql-check.yml'
+
+jobs:
+  verify-init-sql:
+    runs-on: ubuntu-latest
+
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: verify_pwd
+          MYSQL_DATABASE: trip_planner
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -pverify_pwd"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 等待 MySQL 就绪
+        run: |
+          for i in $(seq 1 30); do
+            if mysqladmin ping -h 127.0.0.1 -P 3306 -uroot -pverify_pwd --silent; then
+              echo "MySQL is up"; exit 0
+            fi
+            sleep 2
+          done
+          echo "MySQL 未能就绪" >&2
+          exit 1
+
+      - name: 回放 init-sql（全新库 + 幂等复跑）
+        env:
+          MYSQL_HOST: 127.0.0.1
+          MYSQL_PORT: 3306
+          MYSQL_ROOT_PASSWORD: verify_pwd
+          VERIFY_DB: trip_planner_initcheck
+        run: |
+          chmod +x scripts/verify-init-sql.sh
+          ./scripts/verify-init-sql.sh
