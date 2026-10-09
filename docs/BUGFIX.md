@@ -11,6 +11,26 @@ TripForge 的所有 Bug 修复都会记录在此文件中。
 
 ---
 
+## [1.38.15] - 2026-10-09
+
+### 修复 P0 功能-正确性缺陷 ISSUE-015：多天行程时间全部塌缩到第 1 天
+
+- **问题描述**：`parseTimeToMinutes` 只做 "HH:mm" → 当天分钟数，没有任何 day 偏移；
+  `ResultPersistService.toIsoTime` 又直接 `tripStart.plusMinutes(minutesFromStart)`。
+  `convertLlmActivities` 的 `tripStart` 形参完全未使用。
+- **影响**：三日游里第 3 天 10:00 的活动被算成第 1 天 10:00 —— 所有活动压在同一天互相重叠，
+  第 2、3 天为空，`buildStats` 的总时长统计也失真。
+- **修复方案**：统一按「相对行程起点的分钟数 + 跨天偏移」换算
+  （`(day-1)*1440 + HH:mm - tripStartAbsMin`），跨午夜顺延一天；day 缺失/非法回退第 1 天；
+  行程起点偏移同步传给 `ItinerarySanitizer`，保证 21:00 约束与补餐次仍按"当天时刻"判定；
+  降级路径新增 `sanitizeByDay` 按分钟反推天。
+- **验证**：`PlanningJobConsumerMultiDayTest` 4 例 + `ItinerarySanitizerTest` 新增 2 例；
+  planning-worker 26/26、common-module 61/61 通过，全模块 compile BUILD SUCCESS。
+  本机无 LLM、planning_tasks 为空，端到端不可测，证据为走真实 `convertLlmActivities` 的单测。
+- **注意**：`PlanningOrchestrator.minutesFromStart` 里 "HH:mm" 与 ISO 两种输入的基准本来就不一致
+  （前者相对 day1 00:00、后者相对行程起点）。本次只统一了 LLM 主链路，未动重规划链路 ——
+  后续若要改 replan，必须先统一这两处基准。
+
 ## [1.38.14] - 2026-10-09
 
 ### 修复 P0 功能-正确性缺陷 ISSUE-014：LLM 规划结果零校验直接落库（空行程 / 超 21:00 / 无餐次 全部标记成功）

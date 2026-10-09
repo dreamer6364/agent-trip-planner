@@ -120,11 +120,16 @@ public class PlanningJobConsumer {
             List<Map<String, Object>> llmActivities = (List<Map<String, Object>>) itineraryResult.getOrDefault("activities", List.of());
             boolean llmSuccess = Boolean.TRUE.equals(itineraryResult.get("success")) && !llmActivities.isEmpty();
 
+            // ISSUE-015：行程起点（当天 0 点起的分钟数）。LLM 给的是"第 N 天 HH:mm"，
+            // 落库要的是"相对行程起点的分钟数"，两者相差这个基准值。
+            java.time.LocalDateTime tripStartDt = parseTripStart(timeStart);
+            int tripStartAbsMin = tripStartDt.getHour() * 60 + tripStartDt.getMinute();
+
             List<ActivityVar> scheduledActivities = new java.util.ArrayList<>();
             String plannerMethod = "llm-direct";
             if (llmSuccess) {
-                scheduledActivities = itinerarySanitizer.sanitize(
-                        llmActivities, convertLlmActivities(llmActivities, geocodedActivities, timeStart));
+                scheduledActivities = itinerarySanitizer.sanitize(llmActivities,
+                        convertLlmActivities(llmActivities, geocodedActivities, tripStartDt), tripStartAbsMin);
             } else {
                 log.warn("LLM 行程规划未返回可用结果: taskId={}, success={}, activities={}",
                         taskId, itineraryResult.get("success"), llmActivities.size());
@@ -134,7 +139,8 @@ public class PlanningJobConsumer {
             //     而不是把空行程当成"规划完成"糊弄过去
             if (scheduledActivities.isEmpty()) {
                 progressPublisher.publishProgress(taskId, tripId, 75, "FALLBACK_SOLVE", "AI 结果不可用，改用启发式求解");
-                scheduledActivities = solveWithHeuristic(problem, geocodedActivities, travelMatrix, taskId, tripId);
+                scheduledActivities = itinerarySanitizer.sanitizeByDay(
+                        solveWithHeuristic(problem, geocodedActivities, travelMatrix, taskId, tripId), tripStartAbsMin);
                 plannerMethod = "heuristic-fallback";
             }
 
@@ -437,19 +443,16 @@ public class PlanningJobConsumer {
      * 将LLM返回的活动列表转换为ActivityVar列表
      */
     @SuppressWarnings("unchecked")
-    private List<ActivityVar> convertLlmActivities(List<Map<String, Object>> llmActivities,
-                                                    List<ActivityVar> geocodedActivities, String timeStart) {
+    List<ActivityVar> convertLlmActivities(List<Map<String, Object>> llmActivities,
+                                           List<ActivityVar> geocodedActivities,
+                                           java.time.LocalDateTime tripStart) {
         List<ActivityVar> result = new java.util.ArrayList<>();
         int seq = 0;
 
-        java.time.LocalDateTime tripStart = java.time.LocalDateTime.now().withHour(0).withMinute(0).withSecond(0);
-        if (timeStart != null && !timeStart.isEmpty()) {
-            try {
-                tripStart = java.time.LocalDateTime.parse(timeStart, java.time.format.DateTimeFormatter.ISO_DATE_TIME);
-            } catch (Exception e) {
-                log.warn("解析行程开始时间失败: {}", timeStart);
-            }
-        }
+        // ISSUE-015：落库用的是"相对行程起点的分钟数"（ResultPersistService 会
+        // tripStart.plusMinutes(...)），而 LLM 给的是"第 N 天 HH:mm"。
+        // 修复前既没有 day 偏移、也没有减去行程起点，第 2 天起的活动全被压到第 1 天同一时刻。
+        int tripStartAbsMin = tripStart.getHour() * 60 + tripStart.getMinute();
 
         for (Map<String, Object> llmAct : llmActivities) {
             String name = (String) llmAct.getOrDefault("name", "");
@@ -461,8 +464,14 @@ public class PlanningJobConsumer {
             int travelTime = llmAct.get("travelTimeMin") != null ? ((Number) llmAct.get("travelTimeMin")).intValue() : 0;
             String priority = (String) llmAct.getOrDefault("priority", "recommended");
 
-            int startMin = parseTimeToMinutes(startTime, tripStart);
-            int endMin = parseTimeToMinutes(endTime, tripStart);
+            int day = toDayIndex(llmAct.get("day"));
+            int dayOffset = (day - 1) * ItinerarySanitizer.MINUTES_PER_DAY;
+            int startMin = dayOffset + parseTimeToMinutes(startTime) - tripStartAbsMin;
+            int endMin = dayOffset + parseTimeToMinutes(endTime) - tripStartAbsMin;
+            if (endMin < startMin) {
+                // 跨午夜（如 23:30 -> 00:30）
+                endMin += ItinerarySanitizer.MINUTES_PER_DAY;
+            }
 
             double lat = 0, lng = 0;
             for (ActivityVar ga : geocodedActivities) {
@@ -530,16 +539,42 @@ public class PlanningJobConsumer {
         }
     }
 
-    private int parseTimeToMinutes(String timeStr, java.time.LocalDateTime tripStart) {
+    /** "HH:mm"（或 "HH:mm:ss"）→ 当天 0 点起的分钟数；解析失败回退 0 */
+    private int parseTimeToMinutes(String timeStr) {
         if (timeStr == null || timeStr.isEmpty()) return 0;
         try {
             String[] parts = timeStr.split(":");
-            int hour = Integer.parseInt(parts[0]);
-            int min = parts.length > 1 ? Integer.parseInt(parts[1]) : 0;
-            return hour * 60 + min;
+            int hour = Integer.parseInt(parts[0].trim());
+            int min = parts.length > 1 ? Integer.parseInt(parts[1].trim()) : 0;
+            return Math.max(0, hour * 60 + min);
         } catch (Exception e) {
             return 0;
         }
+    }
+
+    /** 解析行程起点；空值或非法值回退到今天 0 点 */
+    private java.time.LocalDateTime parseTripStart(String timeStart) {
+        if (timeStart != null && !timeStart.isEmpty()) {
+            try {
+                return java.time.LocalDateTime.parse(timeStart, java.time.format.DateTimeFormatter.ISO_DATE_TIME);
+            } catch (Exception e) {
+                log.warn("解析行程开始时间失败: {}", timeStart);
+            }
+        }
+        return java.time.LocalDateTime.now().withHour(0).withMinute(0).withSecond(0).withNano(0);
+    }
+
+    /** LLM 的 day 字段：可能是数字也可能是字符串，缺失按第 1 天 */
+    private int toDayIndex(Object dayValue) {
+        if (dayValue instanceof Number n) return Math.max(1, n.intValue());
+        if (dayValue instanceof String s) {
+            try {
+                return Math.max(1, Integer.parseInt(s.trim()));
+            } catch (NumberFormatException ignored) {
+                return 1;
+            }
+        }
+        return 1;
     }
 
     private boolean isRetryable(Exception e) {

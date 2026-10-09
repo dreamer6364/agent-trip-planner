@@ -11,6 +11,22 @@ TripForge 的所有重要变更都会记录在此文件中。
 
 ---
 
+## [1.38.15] - 2026-10-09
+
+### 功能正确性修复（ISSUE-015，P0）：多天行程不再塌缩到第 1 天
+
+- **day 偏移 + 行程起点基准**：`parseTimeToMinutes` 把 "HH:mm" 直接转成当天分钟数、完全没有 day 偏移，
+  而落库侧是 `tripStart.plusMinutes(x)` —— 第 3 天 10:00 会被算成第 1 天 10:00，多日游所有活动
+  压在同一天互相重叠、第 2 天起全空。现在按 `(day-1)*1440 + HH:mm - tripStartAbsMin` 换算
+- **跨午夜保护**：结束早于开始时（23:30 → 00:30）顺延一天，不再出现负时长
+- **健壮性**：新增 `parseTripStart`（空值/非法值回退今天 0 点）与 `toDayIndex`（day 可能是数字或字符串，
+  缺失按第 1 天）；`convertLlmActivities` 的 `tripStart` 形参不再闲置
+- **降级路径同样按天处理**：新增 `ItinerarySanitizer.sanitizeByDay` 按分钟数反推所属天，
+  降级产物也享受 21:00 截断与每日餐次保底
+- **验证**：新增 `PlanningJobConsumerMultiDayTest` 4 例（3 天行程 → 0 / 1440 / 2940 分钟，
+  换算回 ISO 落在 2026-05-03；day 缺失回退；跨午夜）+ `ItinerarySanitizerTest` 新增 2 例；
+  planning-worker 26/26、common-module 61/61 通过
+
 ## [1.38.14] - 2026-10-09
 
 ### 功能正确性修复（ISSUE-014，P0）：LLM 规划结果落库前校验 + 降级，不再把空行程当成"规划完成"

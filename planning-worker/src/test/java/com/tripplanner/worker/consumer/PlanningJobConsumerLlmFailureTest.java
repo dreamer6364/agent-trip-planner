@@ -116,8 +116,8 @@ class PlanningJobConsumerLlmFailureTest {
         @SuppressWarnings("unchecked")
         ArgumentCaptor<List<ActivityVar>> captor = ArgumentCaptor.forClass(List.class);
         verify(persistService).persistResult(eq("TR1"), eq("V1"), eq("T1"), captor.capture(), any());
-        assertThat(captor.getValue()).hasSize(1);
-        assertThat(captor.getValue().get(0).getName()).isEqualTo("故宫");
+        // 降级产物同样过一遍 sanitize：保留景点，并补上缺失的午/晚餐
+        assertThat(captor.getValue()).extracting(ActivityVar::getName).contains("故宫", "午餐", "晚餐");
 
         verify(progressPublisher).publishProgress("T1", "TR1", 75, "FALLBACK_SOLVE", "AI 结果不可用，改用启发式求解");
         verify(progressPublisher).publishProgress("T1", "TR1", 100, "COMPLETED", "规划完成");

@@ -53,15 +53,58 @@ public class ItinerarySanitizer {
      * @return 去重 / 截断 / 补餐次并重排 seq 之后的列表
      */
     public List<ActivityVar> sanitize(List<Map<String, Object>> llmActivities, List<ActivityVar> converted) {
+        return sanitize(llmActivities, converted, 0);
+    }
+
+    /**
+     * @param llmActivities      LLM 返回的原始活动（用于取 day 字段）
+     * @param converted          由 {@code llmActivities} 转换得到的活动变量（两者一一对应）
+     * @param tripStartMinOfDay  行程起点在当天中的分钟数（如 09:00 → 540）。
+     *                           落库用的是"相对行程起点的分钟数"，而 21:00 约束与补餐次
+     *                           必须按"当天中的时刻"判断，故内部先折算成绝对分钟再折算回去。
+     * @return 去重 / 截断 / 补餐次并重排 seq 之后的列表
+     */
+    public List<ActivityVar> sanitize(List<Map<String, Object>> llmActivities,
+                                      List<ActivityVar> converted,
+                                      int tripStartMinOfDay) {
         if (converted == null || converted.isEmpty()) {
             return List.of();
         }
 
-        List<DayAct> acts = zip(llmActivities, converted);
+        List<DayAct> acts = zip(llmActivities, converted).stream()
+                .map(da -> new DayAct(da.day(), shift(da.act(), tripStartMinOfDay)))
+                .toList();
         List<DayAct> deduped = dedupeSameDaySameName(acts);
         List<DayAct> inTime = clampToDayEnd(deduped);
         List<DayAct> withMeals = ensureDailyMeals(inTime);
-        return reindex(withMeals);
+        return reindex(withMeals).stream()
+                .map(act -> shift(act, -tripStartMinOfDay))
+                .toList();
+    }
+
+    /**
+     * 没有原始 day 字段时（如启发式降级结果）按分钟数反推所属天：
+     * {@code day = 1 + (minutes + tripStartMinOfDay) / 1440}
+     */
+    public List<ActivityVar> sanitizeByDay(List<ActivityVar> converted, int tripStartMinOfDay) {
+        if (converted == null || converted.isEmpty()) {
+            return List.of();
+        }
+        List<Map<String, Object>> raw = converted.stream()
+                .map(a -> Map.<String, Object>of("day",
+                        1 + (Math.max(0, a.getEarliestMin() + tripStartMinOfDay) / MINUTES_PER_DAY)))
+                .toList();
+        return sanitize(raw, converted, tripStartMinOfDay);
+    }
+
+    private static ActivityVar shift(ActivityVar act, int offsetMinutes) {
+        if (offsetMinutes == 0) {
+            return act;
+        }
+        return act.toBuilder()
+                .earliestMin(act.getEarliestMin() + offsetMinutes)
+                .latestMin(act.getLatestMin() + offsetMinutes)
+                .build();
     }
 
     // ------------------------------------------------------------------ 1. 去重

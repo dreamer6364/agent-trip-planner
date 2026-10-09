@@ -160,6 +160,32 @@ class ItinerarySanitizerTest {
     }
 
     @Test
+    @DisplayName("行程不是从 0 点开始时，21:00 约束按“当天时刻”判断（内部折算往返）")
+    void shouldHonorDayLimitWhenTripStartsLate() {
+        // 行程 09:00 出发：相对分钟 660 = 20:00，原定 180 分钟 -> 23:00，应压到 21:00
+        int tripStartAbsMin = 9 * 60;
+        List<ActivityVar> acts = List.of(visit("夜游王府井", 11 * 60, 180));
+
+        List<ActivityVar> result = sanitizer.sanitize(List.of(raw(1)), acts, tripStartAbsMin);
+
+        ActivityVar clamped = result.stream().filter(a -> "夜游王府井".equals(a.getName())).findFirst().orElseThrow();
+        // 21:00 相对 09:00 出发 = 720 分钟
+        assertThat(clamped.getLatestMin()).isEqualTo(12 * 60);
+        assertThat(clamped.getEarliestMin()).isEqualTo(11 * 60);
+    }
+
+    @Test
+    @DisplayName("sanitizeByDay：没有 day 字段时按分钟数反推所属天，多天各补一套餐次")
+    void shouldDeriveDayFromMinutes() {
+        List<ActivityVar> acts = List.of(visit("故宫", 0, 120), visit("长城", 1440, 180));
+
+        List<ActivityVar> result = sanitizer.sanitizeByDay(acts, 9 * 60);
+
+        assertThat(result.stream().filter(a -> "午餐".equals(a.getName())).count()).isEqualTo(2);
+        assertThat(result.stream().filter(a -> "晚餐".equals(a.getName())).count()).isEqualTo(2);
+    }
+
+    @Test
     @DisplayName("餐次种类识别：中文名、英文名、以及店名按时间窗兜底")
     void shouldDetectMealKind() {
         assertThat(ItinerarySanitizer.mealKindOf(meal("午餐", 12 * 60, 90))).isEqualTo("lunch");
