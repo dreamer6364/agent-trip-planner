@@ -35,6 +35,14 @@ const stageMessage = ref('')
 const errorMessage = ref('')
 const resultVersionId = ref('')
 const useWebSocket = ref(false)
+/**
+ * ISSUE-017：组件卸载标志。
+ * WebSocket 的 close() 是异步的 —— onUnmounted 里调用 close() 后，onclose 回调仍会在
+ * 卸载之后触发，此时再 startPolling() 建出来的 interval 再也没有人清理，
+ * 于是每 2 秒打一次 getTaskProgress / fetchTrip，永不停歇。
+ * 所有"异步回来才执行"的入口（轮询回调、ws 回调、进度处理）都先看这个标志位。
+ */
+const isUnmounted = ref(false)
 
 const wsBaseUrl = computed(() => {
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
@@ -165,9 +173,12 @@ async function applyTripStatus() {
 }
 
 function startTripStatusPolling() {
+  // ISSUE-017：同上，卸载后不再新建定时器
+  if (isUnmounted.value) return
   if (pollingTimer.value) return
 
   pollingTimer.value = setInterval(async () => {
+    if (isUnmounted.value) return
     try {
       await tripStore.fetchTrip(tripId.value)
       const st = tripStore.currentTrip?.status
@@ -191,6 +202,7 @@ function startMonitoring() {
     const ws = new WebSocket(wsUrl)
 
     ws.onopen = () => {
+      if (isUnmounted.value) return
       useWebSocket.value = true
       if (pollingTimer.value) {
         clearInterval(pollingTimer.value)
@@ -199,6 +211,7 @@ function startMonitoring() {
     }
 
     ws.onmessage = (event) => {
+      if (isUnmounted.value) return
       try {
         const msg = JSON.parse(event.data)
         handleProgressMessage(msg)
@@ -206,11 +219,13 @@ function startMonitoring() {
     }
 
     ws.onerror = () => {
+      if (isUnmounted.value) return
       useWebSocket.value = false
       startPolling()
     }
 
     ws.onclose = () => {
+      if (isUnmounted.value) return
       if (taskStatus.value !== 'completed' && taskStatus.value !== 'failed') {
         useWebSocket.value = false
         startPolling()
@@ -218,16 +233,24 @@ function startMonitoring() {
     }
 
     wsRef.value = ws
+    // 极端情况：连接在建连过程中就已卸载（onUnmounted 先跑、wsRef 还没赋值）
+    if (isUnmounted.value) {
+      stopMonitoring()
+    }
   } catch {
+    if (isUnmounted.value) return
     useWebSocket.value = false
     startPolling()
   }
 }
 
 function startPolling() {
+  // ISSUE-017：卸载后不再新建定时器（ws.onclose 是异步触发的，可能晚于 onUnmounted）
+  if (isUnmounted.value) return
   if (pollingTimer.value) return
 
   pollingTimer.value = setInterval(async () => {
+    if (isUnmounted.value) return
     // 无 taskId 时改为轮询行程状态（同步规划场景）
     if (!taskId.value) {
       try {
@@ -270,6 +293,9 @@ function handleProgressMessage(msg: {
   error?: string
   timestamp: string
 }) {
+  // ISSUE-017：卸载后不再写 store / 不再排自动跳转 —— 否则会覆盖用户在别的页面
+  // 刚拉取的行程数据，或在离开规划页后强行把用户拽回行程页
+  if (isUnmounted.value) return
   progress.value = msg.percent
   if (msg.stage) stage.value = msg.stage
   if (msg.message) stageMessage.value = msg.message
@@ -305,7 +331,15 @@ function stopMonitoring() {
     pollingTimer.value = null
   }
   if (wsRef.value) {
-    wsRef.value.close()
+    // ISSUE-017：close() 是异步的，onclose / onerror 会在稍后触发。
+    // 不先摘掉这几个回调，它们会在 onUnmounted 之后把 startPolling() 再拉起来，
+    // 而那时已经没有任何人会清理这个 interval —— 每 2 秒打一次后端，永不停歇。
+    const ws = wsRef.value
+    ws.onopen = null
+    ws.onmessage = null
+    ws.onerror = null
+    ws.onclose = null
+    ws.close()
     wsRef.value = null
   }
 }
@@ -430,11 +464,21 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  // ISSUE-017：先置标志位，再停监控 —— 顺序不能反。
+  // 之后到达的 ws 回调 / 轮询回调一律直接 return，不会再产出新的定时器。
+  isUnmounted.value = true
   stopMonitoring()
-  planningStore.reset()
+  // 兜底：即便上面有遗漏路径，这里再清一次（handleViewTrip / handleBackToDashboard
+  // 已清过 autoNavigateTimer，这里是最后一关）
+  if (pollingTimer.value) {
+    clearInterval(pollingTimer.value)
+    pollingTimer.value = null
+  }
   if (autoNavigateTimer.value) {
     clearTimeout(autoNavigateTimer.value)
+    autoNavigateTimer.value = null
   }
+  planningStore.reset()
 })
 </script>
 

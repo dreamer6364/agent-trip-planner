@@ -48,3 +48,4 @@
 | [ISSUE-014](ISSUE-014.md) | P0 | planning-worker | 2026-10-09 | 1.38.14 | 新增 ItinerarySanitizerTest 11 例 + PlanningJobConsumerLlmFailureTest 3 例（success=false 走降级而非落空行程、21:00 约束、餐次保底、中文餐次匹配）；worker 20/20、common 61/61 |
 | [ISSUE-015](ISSUE-015.md) | P0 | planning-worker | 2026-10-09 | 1.38.15 | 新增 PlanningJobConsumerMultiDayTest 4 例（3 天行程 → 0/1440/2940 分钟，换算回 ISO 落在第 3 天）+ sanitizer 2 例；worker 26/26、common 61/61 |
 | [ISSUE-016](ISSUE-016.md) | P0 | planning-worker / trip-service | 2026-10-09 | 1.38.16 | 新增 18 例（Redis 守卫 9 / 消费者重投 5 / 版本幂等 4）；worker 40/40、common 61/61、trip-service 82/82；真实 MySQL 验证按 taskId 命中已有版本。本机无 Kafka/Redis，kill -9 端到端不可测 |
+| [ISSUE-017](ISSUE-017.md) | P0 | frontend-new | 2026-10-09 | 1.38.17 | `npm run build`（vue-tsc + vite）通过；新增 `scripts/verify-planning-ws-unbind.mjs` 控制流模拟：修复前卸载后 5 个周期仍打后端 4 次 → 修复后 0 次；robocopy 同步 exit 3。无前端测试框架，非真实组件测试 |

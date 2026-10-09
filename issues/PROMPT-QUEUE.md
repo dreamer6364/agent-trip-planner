@@ -20,7 +20,7 @@
 | 14 | ISSUE-014 | P0 | planning-worker | LLM 规划结果零校验直接落库：空行程 / 超 21:00 / 无餐次 全部标记成功 | [已完成](../closed/ISSUE-014.md) |
 | 15 | ISSUE-015 | P0 | planning-worker | 多天行程时间全部塌缩到第 1 天，第 2 天起为空 | [已完成](../closed/ISSUE-015.md) |
 | 16 | ~~ISSUE-016~~ | P0 | planning-worker / trip-service | Kafka 重复消费无幂等，同一任务产生多份行程版本 | ✅ 已修复 1.38.16（[归档](../closed/ISSUE-016.md)） |
-| 17 | ISSUE-017 | P0 | frontend-new | PlanningPage WebSocket onclose 未解绑，组件卸载后产生永不停止的 2 秒轮询 | [打开](prompts/ISSUE-017.md) |
+| 17 | ~~ISSUE-017~~ | P0 | frontend-new | PlanningPage WebSocket onclose 未解绑，组件卸载后产生永不停止的 2 秒轮询 | ✅ 已修复 1.38.17（[归档](../closed/ISSUE-017.md)） |
 | 18 | ISSUE-018 | P1 | trip-service | ActivityRepository.insertBatch / deleteByVersionId 无 SQL 绑定，分支行程接口必现 500 | [打开](prompts/ISSUE-018.md) |
 | 19 | ISSUE-019 | P1 | trip-service | 分享链接的过期时间与访问密码从未生效 | [打开](prompts/ISSUE-019.md) |
 | 20 | ISSUE-020 | P1 | plan-service / trip-service | plan-service 规划彻底失败时，行程仍被标记为 completed（空行程） | [打开](prompts/ISSUE-020.md) |

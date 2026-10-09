@@ -11,6 +11,25 @@ TripForge 的所有 Bug 修复都会记录在此文件中。
 
 ---
 
+## [1.38.17] - 2026-10-09
+
+### 修复 P0 前端-资源泄漏缺陷 ISSUE-017：PlanningPage 卸载后产生永不停止的 2 秒轮询
+
+- **问题描述**：`ws.onclose` 里状态未完成就 `startPolling()` 新建 `setInterval`；
+  `stopMonitoring()` 只 `ws.close()` + `wsRef = null`，未摘回调。`close()` 是异步的，
+  onclose 在 `onUnmounted` 之后才到达，此时新建的 interval 再也没有人清理。
+- **影响**：SPA 全程每 2 秒打一次 `getTaskProgress` / `fetchTrip`，后端被持续打；
+  卸载后的回调持续写 `tripStore`，可能覆盖用户在别的页面刚拉取的数据；
+  反复进出规划页会叠加多条 interval。
+- **修复方案**：`close()` 前先 `onopen/onmessage/onerror/onclose = null`；新增 `isUnmounted`
+  标志位（在 `onUnmounted` 第一行置 true），所有异步入口（轮询回调、WS 回调、
+  `handleProgressMessage`）先判断再执行；`startMonitoring` 尾部与 `onUnmounted` 各加一次兜底清理。
+- **验证**：`npm run build`（vue-tsc + vite）通过；新增 `scripts/verify-planning-ws-unbind.mjs`
+  1:1 复刻控制流（含 close() 异步时序），修复前 5 个周期仍打后端 4 次 → 修复后 0 次；
+  `robocopy` 同步到 gateway static，exit 3。
+- **注意**：frontend-new 无测试框架（无 vitest/@vue/test-utils），上述为模拟验证而非真实组件测试；
+  浏览器内 Network 面板复现需人工确认。其它"WebSocket + setInterval"页面存在同类风险。
+
 ## [1.38.16] - 2026-10-09
 
 ### 修复 P0 数据-一致性缺陷 ISSUE-016：Kafka 重复消费无幂等，同一任务产生多份行程版本

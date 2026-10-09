@@ -11,6 +11,19 @@ TripForge 的所有重要变更都会记录在此文件中。
 
 ---
 
+## [1.38.17] - 2026-10-09
+
+### 修复（ISSUE-017，P0，前端资源泄漏）
+
+- **frontend-new / PlanningPage**：`stopMonitoring()` 在 `ws.close()` 前先摘掉
+  `onopen/onmessage/onerror/onclose`（`close()` 是异步的，不摘回调则 onclose 会在
+  `onUnmounted` 之后把 `startPolling()` 重新拉起，产生永不停止的 2 秒轮询）；
+- 新增 `isUnmounted` 标志位：`startPolling` / `startTripStatusPolling` / 两个 interval 回调 /
+  WS 回调 / `handleProgressMessage` 一律先判断，卸载后不再建定时器、不再写 store、
+  不再排自动跳转；
+- `onUnmounted` 兜底再清一次 `pollingTimer` 与 `autoNavigateTimer`；
+- 新增 `scripts/verify-planning-ws-unbind.mjs`（控制流模拟，修复前 4 次请求 → 修复后 0 次）。
+
 ## [1.38.16] - 2026-10-09
 
 ### 修复（ISSUE-016，P0）
