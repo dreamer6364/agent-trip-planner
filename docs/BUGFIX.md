@@ -11,6 +11,37 @@ TripForge 的所有 Bug 修复都会记录在此文件中。
 
 ---
 
+## [1.38.6] - 2026-10-09
+
+### 修复 P0 安全-授权缺陷 ISSUE-006：@RequirePermission 没有任何切面消费，资源权限评估恒放行，RBAC 名存实亡
+
+- **问题描述**：全仓库 `grep "@Aspect"` 零命中 —— trip-service / plan-service / common-module 都没有任何切面消费 `@RequirePermission`，注解只是"看起来有鉴权"的装饰，`resourceId` 里的 SpEL（`#id`）从未被解析。`PermissionEvaluationService` 里 `checkResourcePermission` 直接 `return true`、`isAdmin` 恒 `return false`，而 `USER_PERMISSIONS` 已包含 `trip:delete` / `trip:share`，且命中角色集后立即 `return true`、资源分支根本走不到 —— 任何登录用户对任何行程都被判定拥有删除与分享权限，ADMIN 角色则永不生效。`TripService` 注入的 `permissionService` 是从未调用的死字段。
+- **根因**：
+  1. **注解无消费者**：只定义了注解与 `SpelUtils`，却没有把两者接起来的 AOP 切面；方法级安全只靠 `@EnableMethodSecurity` 而没有任何 `@PreAuthorize`，等于空转。
+  2. **评估逻辑短路**：`hasPermission()` 在 `permissions.contains(permission)` 为真时直接返回 true，资源级校验被结构性地跳过；即使走到，`checkResourcePermission` 也是占位的 `return true`。
+  3. **管理员身份无来源**：`isAdmin()` 是 TODO 桩，恒 false。
+  4. **通用模块取不到业务数据**：资源属主在 `trips` 表，而评估服务在 common-module，缺少一层可插拔的取数 SPI —— 这也是当年只能写成 `return true` 的原因。
+- **修复方案**：
+  1. 新增 `RequirePermissionAspect`（`@Aspect` + `@Component`），同时支持方法级 `@annotation` 与类级 `@within`；用 `AopUtils.getMostSpecificMethod` 取目标类真实方法后按参数名解析 `resourceId` SpEL。
+  2. 新增 `ResourceAccessProvider` / `ResourceAccess` SPI，trip-service 提供 `TripAccessProvider`（读 `trips.user_id` 与 `is_public`）。
+  3. `PermissionEvaluationService` 重写为「角色权限 → 管理员放行 → 资源级校验」三段式，全程 fail-closed；`isAdmin` 改读认证对象的 `ROLE_ADMIN`。
+  4. 移除 `TripService` 的死字段 `permissionService`。
+- **验证**：
+  - `mvn -o -pl common-module,trip-service -am test`：**47 + 56 全通过**（新增 31 例）。
+  - 真实 trip-service before/after 对照（同一库、两组真实用户身份，日志见 `logs/issue006/`）：
+
+    | 探针（B 用户 → A 的私有行程 ISS006A1） | 修复前 | 修复后 |
+    |---|---|---|
+    | `GET /api/trips/{id}/versions` | **200 泄露全部版本** | 403 |
+    | `GET /api/trips/{id}/versions/1` | **200 泄露版本详情** | 403 |
+    | 匿名（仅内部令牌、无属主身份）读版本历史 | **200 泄露** | 403 |
+    | `GET` / `export` / `share` / `DELETE` `/{id}` | 403（Service 手写 userId 比对兜住） | 403 |
+    | B 读 A 的**公开**行程 | 200 | 200（口径保持） |
+    | B 改 A 的公开行程 | 403 | 403 |
+    | 属主 A 的 5 条正常路径 | 200 / 200 / 200 / 200 / 404 | 完全一致，无误伤 |
+
+- **值得记一笔**：对照结果印证了 issue 的判断 —— 详情/导出/分享/删除之所以"看起来安全"，只是因为 Service 里**手写的** `userId` 比对恰好覆盖了；而版本历史/版本详情压根没有这层手写校验，旧代码下任意用户甚至匿名都能读到他人全部版本内容（即 ISSUE-009 描述的现象）。本次切面在**控制器层**统一兜住了这一类"漏写"，ISSUE-007/008/009 仍需在 Service 层补防御，二者不重复。
+
 ## [1.38.5] - 2026-10-09
 
 ### 修复 P0 安全-可用性缺陷 ISSUE-005：限流体系从未挂载，且挂载后因 Redis 版本差异仍会静默失效

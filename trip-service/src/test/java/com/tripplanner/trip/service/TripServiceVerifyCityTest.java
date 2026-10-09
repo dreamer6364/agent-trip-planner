@@ -53,7 +53,7 @@ class TripServiceVerifyCityTest {
                 .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
         service = new TripService(
                 tripRepository, versionRepository,
-                null, null, null, null,
+                null, null, null,
                 new com.tripplanner.common.util.JsonUtils(mapper), mapper,
                 null, null,
                 authUserClient);

@@ -15,7 +15,6 @@ import com.tripplanner.trip.event.TripEventPublisher;
 import com.tripplanner.trip.repository.ActivityRepository;
 import com.tripplanner.trip.repository.TripRepository;
 import com.tripplanner.trip.repository.TripVersionRepository;
-import com.tripplanner.common.service.PermissionEvaluationService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -57,8 +56,6 @@ class TripServiceCreateDraftTest {
     @Mock
     private TripEventPublisher eventPublisher;
     @Mock
-    private PermissionEvaluationService permissionService;
-    @Mock
     private InlinePlanningService inlinePlanner;
     @Mock
     private PlanServiceClient planServiceClient;
@@ -74,7 +71,7 @@ class TripServiceCreateDraftTest {
                 .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
         service = new TripService(
                 tripRepository, versionRepository, activityRepository,
-                versionService, eventPublisher, permissionService,
+                versionService, eventPublisher,
                 new JsonUtils(mapper), mapper,
                 inlinePlanner, planServiceClient, authUserClient);
 

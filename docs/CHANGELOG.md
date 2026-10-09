@@ -11,6 +11,21 @@ TripForge 的所有重要变更都会记录在此文件中。
 
 ---
 
+## [1.38.6] - 2026-10-09
+
+### 安全修复（ISSUE-006，P0）：@RequirePermission 从未被消费 —— 补切面 + 资源属主真实校验，RBAC 从"装饰"变为可用
+
+- **新增切面 `RequirePermissionAspect`**（common-module，`com.tripplanner.common.aspect`）：全仓库此前没有任何 `@Aspect` 消费 `@RequirePermission`，注解里的 `resourceId` SpEL 从未解析。切面同时覆盖方法级（`@annotation`）与类级（`@within`），各服务 `scanBasePackages = "com.tripplanner"` 自动装载
+- **resourceId 解析**：按目标类的**真实方法**取参数名（CGLIB 代理下 `MethodSignature#getMethod()` 可能指向代理类、取不到参数名元数据，故用 `AopUtils.getMostSpecificMethod` 回退），再交给 `SpelUtils` 求值；支持 `#id`、`#request.tripId` 等写法
+- **全程 fail-closed**：取不到 `JwtAuthenticationToken`（匿名/身份头不可信）→ 拒绝；声明了 `resourceId` 但解析不出值 → 拒绝（而不是"跳过资源校验"）；评估不通过 → 抛 `AccessDeniedException`，由 `GlobalExceptionHandler` 转 403
+- **新增资源属主查询 SPI**：`ResourceAccessProvider` + `ResourceAccess`。common-module 不认识业务表，由 trip-service 的 `TripAccessProvider` 提供 `trips.user_id` / `is_public`，权限评估才有取数来源
+- **`PermissionEvaluationService` 重写为三段式**：角色权限 → 管理员放行 → 资源级校验。旧实现角色集一命中就 `return true`，资源分支永远走不到；且 `checkResourcePermission` 恒 `true`、`isAdmin` 恒 `false`
+- **`isAdmin` 接真实来源**：读认证对象中的 `ROLE_ADMIN`（网关从 JWT `roles` 声明透传 `X-User-Roles`，`GatewayHeaderAuthFilter` 加 `ROLE_` 前缀）。注：`users` 表**没有 role 字段**，原 issue 建议的"查用户表 role"不可行
+- **公开行程口径**：非属主仅允许"已公开 + 读动作"，写/删/分享仍限属主，与 `/api/trips/public`、`/shared/{token}` 保持一致
+- **清理死代码**：`TripService` 注入的 `permissionService` 从未被调用，已移除（同步更新 4 个测试的构造调用）
+- **装配健壮性**：用 `ObjectProvider` 而非 `List<ResourceAccessProvider>` 注入 —— 后者在"零实现"时判定依赖不满足直接抛异常，会让 auth-service / plan-service 这类无业务资源的服务起不来
+- **验证**：`mvn -o -pl common-module,trip-service -am test` **47 + 56 通过**（新增 `PermissionEvaluationServiceTest` 17 例、`RequirePermissionAspectTest` 9 例、`TripAccessProviderTest` 5 例）；真实 trip-service before/after 对照：B 用户访问 A 的私有行程**版本历史/版本详情由 200 泄露 → 403**，匿名访问同样 200 → 403，属主与公开只读路径 200 不变（详见 `docs/BUGFIX.md` 1.38.6 与 `issues/closed/ISSUE-006.md`）
+
 ## [1.38.5] - 2026-10-09
 
 ### 安全修复（ISSUE-005，P0）：网关限流真正挂载并生效 —— 三档令牌桶 + 自实现 Redis 限流器

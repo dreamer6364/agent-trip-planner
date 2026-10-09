@@ -54,7 +54,7 @@ class TripServiceAuthorNameTest {
                 .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
         service = new TripService(
                 tripRepository, versionRepository,
-                null, null, null, null,
+                null, null, null,
                 new JsonUtils(mapper), mapper,
                 null, null,
                 authUserClient);

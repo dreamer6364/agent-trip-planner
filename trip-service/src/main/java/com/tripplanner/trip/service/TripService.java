@@ -2,7 +2,6 @@ package com.tripplanner.trip.service;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.tripplanner.common.service.PermissionEvaluationService;
 import com.tripplanner.common.exception.BizException;
 import com.tripplanner.common.response.ApiResponse;
 import com.tripplanner.common.response.Meta;
@@ -51,7 +50,6 @@ public class TripService {
     private final ActivityRepository activityRepository;
     private final TripVersionService versionService;
     private final TripEventPublisher eventPublisher;
-    private final PermissionEvaluationService permissionService;
     private final JsonUtils jsonUtils;
     private final ObjectMapper objectMapper;
     private final InlinePlanningService inlinePlanner;

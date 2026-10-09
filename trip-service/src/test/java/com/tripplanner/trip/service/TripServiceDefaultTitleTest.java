@@ -4,7 +4,6 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import com.tripplanner.common.response.ApiResponse;
-import com.tripplanner.common.service.PermissionEvaluationService;
 import com.tripplanner.common.util.JsonUtils;
 import com.tripplanner.trip.client.AuthUserClient;
 import com.tripplanner.trip.client.PlanServiceClient;
@@ -56,8 +55,6 @@ class TripServiceDefaultTitleTest {
     @Mock
     private TripEventPublisher eventPublisher;
     @Mock
-    private PermissionEvaluationService permissionService;
-    @Mock
     private InlinePlanningService inlinePlanner;
     @Mock
     private PlanServiceClient planServiceClient;
@@ -75,7 +72,7 @@ class TripServiceDefaultTitleTest {
                 .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
         service = new TripService(
                 tripRepository, versionRepository, activityRepository,
-                versionService, eventPublisher, permissionService,
+                versionService, eventPublisher,
                 new JsonUtils(mapper), mapper,
                 inlinePlanner, planServiceClient, authUserClient);
 

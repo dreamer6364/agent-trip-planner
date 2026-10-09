@@ -9,7 +9,7 @@
 | 3 | ISSUE-003 | P0 | notification-service | WebSocket 握手不验签 + Origin 通配 + 订阅零鉴权，可订阅他人推送频道 | [已完成](../closed/ISSUE-003.md) |
 | 4 | ISSUE-004 | P0 | gateway | 网关 Actuator 完全开放，可枚举内部拓扑并动态注入恶意路由 | [已完成](../closed/ISSUE-004.md) |
 | 5 | ISSUE-005 | P0 | gateway | 限流体系从未挂载，RedisRateLimiter 与 KeyResolver 全部是死代码 | [已完成](../closed/ISSUE-005.md) |
-| 6 | ISSUE-006 | P0 | common-module / auth-service | 权限注解无切面消费 + 资源权限评估恒放行，RBAC 名存实亡 | [打开](prompts/ISSUE-006.md) |
+| 6 | ISSUE-006 | P0 | common-module / auth-service | 权限注解无切面消费 + 资源权限评估恒放行，RBAC 名存实亡 | [已完成](../closed/ISSUE-006.md) |
 | 7 | ISSUE-007 | P0 | trip-service | 换景点 / 备选景点接口零属主校验，任意用户可改写他人行程 | [打开](prompts/ISSUE-007.md) |
 | 8 | ISSUE-008 | P0 | trip-service | forkFromVersion 缺属主校验，任意用户可复制他人私有行程全部内容 | [打开](prompts/ISSUE-008.md) |
 | 9 | ISSUE-009 | P0 | trip-service | 版本历史 / 版本详情接口无属主校验，可读取他人行程全部版本内容 | [打开](prompts/ISSUE-009.md) |
