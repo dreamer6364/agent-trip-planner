@@ -6,6 +6,7 @@ import com.tripplanner.common.response.ApiResponse;
 import com.tripplanner.common.util.GeoUtils;
 import com.tripplanner.common.util.JsonUtils;
 import com.tripplanner.trip.client.PlanMapClient;
+import org.springframework.util.StringUtils;
 import com.tripplanner.trip.dto.request.GetAlternativesRequest;
 import com.tripplanner.trip.dto.request.ReplaceActivityRequest;
 import com.tripplanner.trip.dto.response.AlternativesResponse;
@@ -403,18 +404,67 @@ public class AlternativeService {
     }
 
     /**
-     * 获取景点备选项
+     * 新版本号 = max(当前版本, 库中最新版本) + 1
+     *
+     * <p>原来直接用 {@code currentVersion.getVersionNum() + 1}：一旦行程被回退到历史版本，
+     * 或并发替换写入了更大的版本号，current_version_id 就不再是最大号，新版本会撞号
+     * （ISSUE-007 附带修复）。</p>
      */
-    public AlternativesResponse getAlternatives(GetAlternativesRequest request) {
+    int nextVersionNum(TripVersion currentVersion, TripVersion latestVersion) {
+        int currentNum = currentVersion != null && currentVersion.getVersionNum() != null
+                ? currentVersion.getVersionNum() : 0;
+        int latestNum = latestVersion != null && latestVersion.getVersionNum() != null
+                ? latestVersion.getVersionNum() : 0;
+        return Math.max(currentNum, latestNum) + 1;
+    }
+
+    /**
+     * 加载行程并做属主校验（ISSUE-007）
+     *
+     * <p>此前这两个接口只校验"行程是否存在"，任何拿到 tripId 的登录用户都能读取
+     * 他人行程的活动明细，甚至改写活动、插入新版本并把 current_version_id 指过去。
+     * 与 TripService#updateTrip / #deleteTrip 的口径保持一致。</p>
+     *
+     * @param requireOwnership true=写操作（必须本人，公开行程也不允许被他人改写）；
+     *                         false=读操作（本人或已公开，与 TripService#getTripById 一致）
+     */
+    private Trip loadOwnedTrip(String tripId, String userId, boolean requireOwnership) {
+        Trip trip = tripRepository.selectById(tripId);
+        if (trip == null) {
+            log.warn("行程不存在: {}", tripId);
+            throw BizException.notFound("行程", tripId);
+        }
+        // 匿名一律拒绝：网关要求所有 /api/** 携带 JWT，这里再兜一层，
+        // 与 TripService#getTripById 的口径一致（公开行程走 /api/trips/public 与分享链接）
+        if (!StringUtils.hasText(userId)) {
+            log.warn("匿名访问被拒绝: tripId={}", tripId);
+            throw BizException.forbidden("该操作需要登录");
+        }
+        if (userId.equals(trip.getUserId())) {
+            return trip;
+        }
+        if (requireOwnership) {
+            log.warn("越权改写被拒绝: tripId={}, owner={}, requester={}", tripId, trip.getUserId(), userId);
+            throw BizException.forbidden("无权修改该行程");
+        }
+        if (!Boolean.TRUE.equals(trip.getIsPublic())) {
+            log.warn("越权读取被拒绝: tripId={}, owner={}, requester={}", tripId, trip.getUserId(), userId);
+            throw BizException.forbidden("无权访问该行程");
+        }
+        return trip;
+    }
+
+    /**
+     * 获取景点备选项
+     *
+     * @param userId 当前登录用户，用于属主校验（ISSUE-007）
+     */
+    public AlternativesResponse getAlternatives(GetAlternativesRequest request, String userId) {
         log.info("获取景点备选项: tripId={}, activityId={}, activityName={}", 
                 request.getTripId(), request.getActivityId(), request.getActivityName());
 
-        // 1. 验证行程存在
-        Trip trip = tripRepository.selectById(request.getTripId());
-        if (trip == null) {
-            log.warn("行程不存在: {}", request.getTripId());
-            throw BizException.notFound("行程", request.getTripId());
-        }
+        // 1. 验证行程存在 + 属主校验（读：本人或公开行程）
+        Trip trip = loadOwnedTrip(request.getTripId(), userId, false);
 
         // 2. 获取当前版本和活动列表（从 TripVersion JSON）
         TripVersion currentVersion = trip.getCurrentVersionId() != null 
@@ -472,17 +522,16 @@ public class AlternativeService {
 
     /**
      * 替换景点
+     *
+     * @param userId 当前登录用户，用于属主校验（ISSUE-007）
      */
     @Transactional(rollbackFor = Exception.class)
-    public Map<String, Object> replaceActivity(ReplaceActivityRequest request) {
+    public Map<String, Object> replaceActivity(ReplaceActivityRequest request, String userId) {
         log.info("替换景点: tripId={}, activityId={}, activityName={}, seq={}", 
                 request.getTripId(), request.getActivityId(), request.getActivityName(), request.getSeq());
 
-        // 1. 验证行程存在
-        Trip trip = tripRepository.selectById(request.getTripId());
-        if (trip == null) {
-            throw BizException.notFound("行程", request.getTripId());
-        }
+        // 1. 验证行程存在 + 属主校验（写：必须本人，公开行程也不允许改写）
+        Trip trip = loadOwnedTrip(request.getTripId(), userId, true);
 
         // 2. 获取当前版本
         TripVersion currentVersion = versionRepository.findById(trip.getCurrentVersionId());
@@ -595,7 +644,8 @@ public class AlternativeService {
         TripVersion newVersion = new TripVersion();
         newVersion.setId(UUID.randomUUID().toString().replace("-", ""));
         newVersion.setTripId(request.getTripId());
-        newVersion.setVersionNum(currentVersion.getVersionNum() + 1);
+        newVersion.setVersionNum(nextVersionNum(currentVersion,
+                versionRepository.findLatestByTripId(request.getTripId())));
         newVersion.setParentVersionId(currentVersion.getId());
         newVersion.setActivities(jsonUtils.toJson(activities));
         newVersion.setRoutes(jsonUtils.toJson(newRoutes));

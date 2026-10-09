@@ -38,3 +38,4 @@
 | [ISSUE-004](ISSUE-004.md) | P0 | gateway | 2026-10-09 | 1.38.4 | `mvn -o -pl gateway -am test` 15/15 通过（新增 ActuatorSecurityTest 10 例）；网关对照 拓扑枚举 200 → 401/403/404、路由注入 201 → 401 |
 | [ISSUE-005](ISSUE-005.md) | P0 | gateway | 2026-10-09 | 1.38.5 | `mvn -o -pl gateway -am test` 39/39 通过（新增 24 例）；真实压测对照 三档 429=0/0/0 → 240/219/168 |
 | [ISSUE-006](ISSUE-006.md) | P0 | common-module / auth-service | 2026-10-09 | 1.38.6 | `mvn -o -pl common-module,trip-service -am test` 47 + 56 通过（新增 31 例）；真实服务对照 B 用户读 A 私有行程版本历史 200 泄露 → 403，属主与公开只读路径不变 |
+| [ISSUE-007](ISSUE-007.md) | P0 | trip-service | 2026-10-09 | 1.38.7 | 新增 `AlternativeServiceOwnershipTest` 9/9；真实服务对照 B 用户读备选项/换景点 200 → 403、匿名 200 → 403，属主与公开只读路径不变 |

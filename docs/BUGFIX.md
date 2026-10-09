@@ -11,6 +11,30 @@ TripForge 的所有 Bug 修复都会记录在此文件中。
 
 ---
 
+## [1.38.7] - 2026-10-09
+
+### 修复 P0 安全-越权缺陷 ISSUE-007：换景点 / 备选景点接口零属主校验，任意用户可读取并改写他人行程
+
+- **问题描述**：`AlternativeController` 的两个接口既没有 `@AuthenticationPrincipal` 也没有 userId 参数，`AlternativeService` 全文没有任何属主判断，只查 `trip` 是否存在。对比 `TripService.updateTrip` / `deleteTrip` / `saveActivities` 都有属主校验，唯独这两个漏了。
+- **根因**：这两个接口是后加的"增强功能"，走了独立的 `AlternativeService`（1046 行），没有复用 `TripService` 里已有的校验口径；而控制器层在 ISSUE-006 之前也没有任何切面兜底，于是形成了完全开放的读写口子。
+- **影响**：用户 A 只要拿到 B 的 tripId，即可 ① 读取 B 行程的全部活动明细（`/{id}/alternatives`）；② 改写 B 的活动、插入新版本并把 `trip.current_version_id` 指向自己造的版本（`/{id}/replace`）。修复前实测：B 对 A 的私有行程连续调用 replace，版本号一路涨到 v7，行程内容被彻底改写。
+- **修复方案**：
+  1. `AlternativeService` 新增 `loadOwnedTrip(tripId, userId, requireOwnership)`：查不到行程 → 404；userId 为空 → 403；写操作要求严格属主，读操作允许「本人或已公开」。
+  2. 控制器补 `@AuthenticationPrincipal JwtAuthenticationToken auth` 并传 `auth.getUserId()`；加 `@RequirePermission(value="trip:read"/"trip:write", resourceId="#tripId")`，由 ISSUE-006 的切面在入口先拦一层，Service 层属主校验作为第二道防线。
+  3. 新版本号取 `max(当前版本, 库中最新版本) + 1`，抽出 `nextVersionNum(...)` 便于单测。
+- **验证**：
+  - `mvn -o -pl trip-service -am test` 新增 `AlternativeServiceOwnershipTest` **9/9 通过**。
+  - 真实 trip-service before/after 对照（`logs/issue007/`）：
+
+    | 探针 | 修复前 | 修复后 |
+    |---|---|---|
+    | B 读 A 私有行程备选项 | **200 泄露活动明细** | **403** |
+    | B 改 A 私有行程换景点 | **200 改写成功（v2…v7）** | **403** |
+    | B 读 A 公开行程备选项 | 200 | 200 |
+    | B 改 A 公开行程 | 404（无版本） | **403** |
+    | A 读/改自己的私有行程 | 200 / 200 | **200 / 200** |
+    | 匿名读 / 匿名改 | **200 / 200** | **403 / 403** |
+
 ## [1.38.6] - 2026-10-09
 
 ### 修复 P0 安全-授权缺陷 ISSUE-006：@RequirePermission 没有任何切面消费，资源权限评估恒放行，RBAC 名存实亡

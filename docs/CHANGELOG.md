@@ -11,6 +11,16 @@ TripForge 的所有重要变更都会记录在此文件中。
 
 ---
 
+## [1.38.7] - 2026-10-09
+
+### 安全修复（ISSUE-007，P0）：换景点 / 备选景点接口补属主校验 —— 他人行程不再可读可改
+
+- **`AlternativeService` 新增 `loadOwnedTrip`（ISSUE-007）**：`getAlternatives` / `replaceActivity` 此前只查"行程是否存在"，任何拿到 tripId 的登录用户都能读取他人行程的活动明细，或改写活动并插入新版本、把 `current_version_id` 指向自己造的版本。与 `TripService#updateTrip` / `#deleteTrip` 对齐口径
+- **读 / 写分级**：读操作允许「本人 或 已公开」（与 `TripService#getTripById` 一致）；写操作**必须本人** —— 公开只意味着可读，不意味着可写。匿名（userId 为空）一律拒绝
+- **控制器层加 `@RequirePermission`**：`POST /{tripId}/alternatives` 声明 `trip:read`、`POST /{tripId}/replace` 声明 `trip:write`，`resourceId = "#tripId"`，由 ISSUE-006 的切面在入口拦一层；Service 层属主校验作为第二道防线
+- **版本号不再撞号**：新增版本取 `max(当前版本, 库中最新版本) + 1`。行程回退到历史版本或并发替换后，`current_version_id` 未必是最大号，原来直接 `+1` 会写入重复版本号
+- **验证**：`mvn -o -pl trip-service -am test` 新增 `AlternativeServiceOwnershipTest` **9/9**；真实 trip-service before/after 对照：B 用户读他人私有行程备选项 **200 泄露 → 403**、换景点 **200 改写成功（版本一路涨到 v7）→ 403**、匿名读写 **200 → 403**；属主路径与公开只读路径完全不变（详见 `docs/BUGFIX.md` 1.38.7 与 `issues/closed/ISSUE-007.md`）
+
 ## [1.38.6] - 2026-10-09
 
 ### 安全修复（ISSUE-006，P0）：@RequirePermission 从未被消费 —— 补切面 + 资源属主真实校验，RBAC 从"装饰"变为可用
