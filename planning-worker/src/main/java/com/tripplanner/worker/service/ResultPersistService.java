@@ -25,6 +25,10 @@ public class ResultPersistService {
     @Value("${trip-service.url:http://localhost:8082}")
     private String tripServiceUrl;
 
+    /** ISSUE-010：/api/internal/** 已改为令牌鉴权，内部调用必须携带 */
+    @Value("${gateway.internal-token:}")
+    private String internalToken;
+
     private final WebClient webClient;
     private final JsonUtils jsonUtils;
 
@@ -76,6 +80,7 @@ public class ResultPersistService {
             Map<String, Object> response = webClient.post()
                     .uri(tripServiceUrl + "/api/internal/trips/{tripId}/versions", tripId)
                     .contentType(MediaType.APPLICATION_JSON)
+                    .header("X-Internal-Token", internalToken)
                     .bodyValue(versionData)
                     .retrieve()
                     .bodyToMono(Map.class)
@@ -106,6 +111,7 @@ public class ResultPersistService {
             webClient.patch()
                     .uri(tripServiceUrl + "/api/internal/planning-tasks/{taskId}/status", taskId)
                     .contentType(MediaType.APPLICATION_JSON)
+                    .header("X-Internal-Token", internalToken)
                     .bodyValue(update)
                     .retrieve()
                     .toBodilessEntity()
@@ -199,6 +205,7 @@ public class ResultPersistService {
         try {
             Map<String, Object> response = webClient.get()
                     .uri(tripServiceUrl + "/api/internal/trips/{tripId}", tripId)
+                    .header("X-Internal-Token", internalToken)
                     .retrieve()
                     .bodyToMono(Map.class)
                     .block();

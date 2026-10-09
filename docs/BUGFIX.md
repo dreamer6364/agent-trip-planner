@@ -11,6 +11,33 @@ TripForge 的所有 Bug 修复都会记录在此文件中。
 
 ---
 
+## [1.38.10] - 2026-10-09
+
+### 修复 P0 安全-越权缺陷 ISSUE-010：/api/internal/** 全放行且 InternalController 无任何鉴权
+
+- **问题描述**：`trip-service` 的 `SecurityConfig` 把 `/api/internal/**` 整体 `permitAll()`，而 `InternalController` 的 `getTrip` / `getVersionDetail` / `createVersion` 均无 `@AuthenticationPrincipal`、无 token 校验，直接按 tripId 读写，包括修改 `current_version_id` 与 `status`。同时网关把 `/api/internal/**` 与 `/api/trips/**` 放在同一条路由上对外暴露。
+- **根因**：内部接口被默认视为"只有服务间能访问"，于是既没走 `anyRequest().authenticated()`，控制器里也没补任何校验；而网关的路由表里它又和普通业务接口并列，公网可达 —— 两处都假设对方做了防护。
+- **影响**：任何能直达 trip-service:8082 的来源（容器内网、端口泄露、或从公网经网关带合法 JWT）都能覆盖他人行程的当前版本与状态。修复前实测：无令牌 POST 即成功插入新版本，行程内容被替换为"攻击者插入的景点"，`current_version_id` 与 `status` 一并被改写。
+- **修复方案**：
+  1. 新增 `InternalServiceAuthFilter`（common-module）：只作用于 `/api/internal/**`；令牌缺失/不匹配/服务端未配置 → 401 且不进入后续链路（fail-closed）；通过 → 授予 `ROLE_INTERNAL`。与 `GatewayHeaderAuthFilter` 分工：后者管"是否信任 X-User-\* 身份头"，本过滤器管"是否有权调内部接口"——内部服务调用不带用户身份头，不能复用。
+  2. `SecurityConfig`：`/api/internal/**` 改为 `hasRole("INTERNAL")`。
+  3. planning-worker 的 4 处内部调用补 `X-Internal-Token` 头（取值 `gateway.internal-token`）。
+  4. 网关 `RouteConfig` 新增 `internal-deny` 路由（必须排在 trip-service 之前，路由按定义顺序匹配），对 `/api/internal/**` 直接 404。
+- **未采纳的 issue 建议**：建议第 3 点"createVersion 校验 taskId"暂未实现 —— `planning_tasks` 表归属 plan-service（见 ISSUE-013），trip-service 侧没有可校验的任务来源，强行实现需要跨服务查询或新增任务表，超出本 issue 范围。令牌鉴权已把攻击面收敛到"持有内部令牌的来源"。
+- **验证**：
+  - 新增 `InternalServiceAuthFilterTest` **6/6**、`InternalRouteDenyTest` **3/3** 通过。
+  - 真实 trip-service before/after 对照（`logs/issue010/`）：
+
+    | 探针 | 修复前 | 修复后 |
+    |---|---|---|
+    | 无令牌 `GET /api/internal/trips/{id}` | **200 泄露 rawInput/时间/状态** | **401** |
+    | 无令牌 `GET versions/latest` | **200** | **401** |
+    | 无令牌 `GET versions/{versionId}` | **200 泄露 activities/routes/stats** | **401** |
+    | 无令牌 `POST versions` | **200 建版成功并改写行程** | **401** |
+    | 错误令牌 `GET trips/{id}` | **200** | **401** |
+    | 正确令牌（worker 正常路径） | 200 | **200** |
+    | 普通业务接口 `GET /api/trips/{id}` | 200 | **200** |
+
 ## [1.38.9] - 2026-10-09
 
 ### 修复 P0 安全-越权缺陷 ISSUE-009：版本历史 / 版本详情接口无属主校验，可读取他人行程全部版本内容

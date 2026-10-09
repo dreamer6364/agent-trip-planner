@@ -11,6 +11,16 @@ TripForge 的所有重要变更都会记录在此文件中。
 
 ---
 
+## [1.38.10] - 2026-10-09
+
+### 安全修复（ISSUE-010，P0）：/api/internal/** 由 permitAll 改为内部令牌鉴权，网关侧同步拒绝转发
+
+- **新增 `InternalServiceAuthFilter`（common-module）**：只作用于 `/api/internal/**`，校验 `X-Internal-Token`（定长比较、不打印明文），缺失/不匹配/**服务端未配置**一律 401 且不进入后续链路；通过则授予 `ROLE_INTERNAL`
+- **`trip-service` SecurityConfig**：`/api/internal/**` 由 `permitAll()` 改为 `hasRole("INTERNAL")`。此前 `InternalController` 自身也零鉴权，任何能直达 trip-service 的来源都能按 tripId 读写任意行程、覆盖 `current_version_id` 与 `status`
+- **planning-worker 内部调用补令牌**：`ResultPersistService`（3 处）与 `TripServiceClient`（1 处）的请求头加 `X-Internal-Token`，取值 `gateway.internal-token`；未配置时该值为空、调用会被拒（fail-closed），部署须注入 `GATEWAY_INTERNAL_TOKEN`
+- **网关侧拒绝转发**：`RouteConfig` 新增 `internal-deny` 路由（排在 trip-service 之前），对 `/api/internal/**` 直接 404。此前它与 `/api/trips/**` 同路由，任何带合法 JWT 的用户都能从公网打进来
+- **验证**：新增 `InternalServiceAuthFilterTest` 6/6 + `InternalRouteDenyTest` 3/3；真实 trip-service before/after 对照：无令牌读行程/版本与 POST 建版 **200（含成功插入"攻击者插入的景点"版本并改写 current_version_id）→ 401**，错误令牌 200 → 401，正确令牌 200 不受影响（详见 `docs/BUGFIX.md` 1.38.10 与 `issues/closed/ISSUE-010.md`）
+
 ## [1.38.9] - 2026-10-09
 
 ### 安全修复（ISSUE-009，P0）：版本历史 / 版本详情补属主校验，并把可见性口径收敛到一处

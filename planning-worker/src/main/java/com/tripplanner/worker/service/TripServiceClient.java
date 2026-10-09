@@ -24,6 +24,10 @@ public class TripServiceClient {
     @Value("${trip-service.url:http://localhost:8082}")
     private String tripServiceUrl;
 
+    /** ISSUE-010：/api/internal/** 已改为令牌鉴权，内部调用必须携带 */
+    @Value("${gateway.internal-token:}")
+    private String internalToken;
+
     private final WebClient webClient;
 
     /**
@@ -41,6 +45,7 @@ public class TripServiceClient {
         try {
             Map<String, Object> response = webClient.get()
                     .uri(tripServiceUrl + "/api/internal/trips/{tripId}/versions/{versionId}", tripId, versionId)
+                    .header("X-Internal-Token", internalToken)
                     .retrieve()
                     .bodyToMono(Map.class)
                     .timeout(Duration.ofSeconds(15))

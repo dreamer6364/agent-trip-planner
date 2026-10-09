@@ -47,8 +47,16 @@ public class RouteConfig {
                                            @Qualifier("defaultRateLimiter") RateLimiter defaultRateLimiter,
                                            @Qualifier("ipKeyResolver") KeyResolver ipKeyResolver) {
         return builder.routes()
+                // ISSUE-010：/api/internal/** 是服务间专用接口（worker 直连 trip-service 调用），
+                // 此前与 /api/trips/** 同路由对外暴露 —— 任何带合法 JWT 的用户都能打进来。
+                // 这里显式拒绝，且必须排在 trip-service 路由之前（路由按定义顺序匹配）
+                .route("internal-deny", r -> r
+                        .path("/api/internal/**")
+                        .filters(f -> f.setStatus(HttpStatus.NOT_FOUND))
+                        .uri("no://op")
+                )
                 .route("trip-service", r -> r
-                        .path("/api/trips/**", "/api/internal/**")
+                        .path("/api/trips/**")
                         .filters(f -> f.addRequestHeader("X-Gateway-Service", "trip")
                                 .addRequestHeader("X-Internal-Token", internalToken)
                                 .requestRateLimiter(c -> c.setRateLimiter(apiRateLimiter)
