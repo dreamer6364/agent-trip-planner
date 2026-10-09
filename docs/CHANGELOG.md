@@ -11,6 +11,16 @@ TripForge 的所有重要变更都会记录在此文件中。
 
 ---
 
+## [1.38.3] - 2026-10-08
+
+### 安全修复（ISSUE-003，P0）：WebSocket 握手强制 RSA 验签 + Origin 白名单 + STOMP 订阅鉴权
+
+- **握手验签**：新增 `JwtConfig`（RSA 公钥 + 强校验 `JwtDecoder`，强制 exp，与 auth-service 1.38.2 同口径），`JwtHandshakeInterceptor.beforeHandshake` 删除手写 base64 payload 解析（原注释「不验证签名，仅作演示」），改为 `jwtDecoder.decode()`；验签失败 / 缺 sub 一律 401 fail-closed，通过后仅把 userId 写入 WebSocket 会话属性（不存令牌）
+- **Origin 白名单**：`setAllowedOriginPatterns` 由硬编码 `"*"` 改为读 `websocket.allowed-origins`（trim / 去尾斜杠 / 去重，**显式拒绝并记录 error 日志拦截 `*` 通配**，留空退化为仅同源）；`application.yml` 默认登记 3000 / 5173 / 8086 六个来源，支持 `WEBSOCKET_ALLOWED_ORIGINS` 覆盖
+- **订阅鉴权真正生效**：`configureClientInboundChannel` 的 `registration.interceptors()`（无参取值器，等于没注册）改为 `registration.interceptors(jwtHandshakeInterceptor)`；CONNECT 要求已验签身份、SUBSCRIBE 按目的地白名单放行（`/user/queue/**`、`/user/topic/**`、本会话 `/user/{sessionId}/**`、`/topic/system`），拒绝跨会话私有队列与任意业务 topic；SEND fail-closed 拒绝
+- **踩坑修正**：初版在 `preSend` 写 `accessor.setUser(...)` 触发 `IllegalStateException: Already immutable` —— Spring 6.0.13 的 `StompSubProtocolHandler` 在入站拦截器链之前已 `setImmutable()`（项目未注册 `ImmutableMessageChannelInterceptor`）；改为只读会话属性取身份，不改写消息头
+- **验证**：`mvn -o -pl notification-service -am test` **17/17**（新增 `JwtHandshakeInterceptorTest`）＋ common-module 21/21；真实链路脚本对照：修复前握手 3/6、订阅 3/7（伪造令牌 / 恶意 Origin / 越权订阅全部放行）→ 修复后 **6/6、7/7** 全拒绝；全 8 模块 `compile` BUILD SUCCESS（详见 `docs/BUGFIX.md` 1.38.3 与 `issues/closed/ISSUE-003.md`）
+
 ## [1.38.1] - 2026-10-08
 
 ### 安全增强（ISSUE-001，P0）：网关身份头注入链修复 —— 入口清洗 + JwtDecoder 验签 + 下游内部令牌校验

@@ -34,3 +34,4 @@
 |------|--------|------|----------|------|------|
 | [ISSUE-001](ISSUE-001.md) | P0 | gateway / common-module | 2026-10-08 | 1.38.1 | `mvn -o -pl gateway,common-module -am test` 26/26 通过 |
 | [ISSUE-002](ISSUE-002.md) | P0 | auth-service | 2026-10-08 | 1.38.2 | `mvn -o -pl auth-service -am test` 19/19 通过（含修复前 3/3 失败取证） |
+| [ISSUE-003](ISSUE-003.md) | P0 | notification-service | 2026-10-08 | 1.38.3 | `mvn -o -pl notification-service -am test` 17/17 通过；真实链路对照 修复前 3/6 + 3/7 → 修复后 6/6 + 7/7 |

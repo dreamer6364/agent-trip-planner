@@ -82,6 +82,22 @@
             <scope>runtime</scope>
         </dependency>
 
+        <!-- Spring Security OAuth2 (ISSUE-003：WebSocket 握手 JwtDecoder 验签依赖 oauth2-jose / resource-server) -->
+        <dependency>
+            <groupId>org.springframework.security</groupId>
+            <artifactId>spring-security-oauth2-resource-server</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.security</groupId>
+            <artifactId>spring-security-oauth2-jose</artifactId>
+        </dependency>
+
+        <!-- Nimbus JOSE JWT (JWK support) -->
+        <dependency>
+            <groupId>com.nimbusds</groupId>
+            <artifactId>nimbus-jose-jwt</artifactId>
+        </dependency>
+
         <!-- 公共模块 -->
         <dependency>
             <groupId>com.tripplanner</groupId>

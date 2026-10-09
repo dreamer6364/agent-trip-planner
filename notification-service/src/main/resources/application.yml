@@ -65,7 +65,9 @@ mybatis-plus:
 # WebSocket 配置
 websocket:
   path: /ws/notify
-  allowed-origins: "*"
+  # 允许的浏览器来源白名单（逗号分隔，禁止使用 *；留空则仅放行同源）
+  # 覆盖：前端 vite dev(:3000/5173)、网关静态资源(:8086)、本机 127.0.0.1 等价写法
+  allowed-origins: ${WEBSOCKET_ALLOWED_ORIGINS:http://localhost:3000,http://127.0.0.1:3000,http://localhost:5173,http://127.0.0.1:5173,http://localhost:8086,http://127.0.0.1:8086}
   heartbeat: 30000  # 毫秒
 
 # JWT 配置 (用于握手验证)

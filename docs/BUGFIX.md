@@ -11,6 +11,41 @@ TripForge 的所有 Bug 修复都会记录在此文件中。
 
 ---
 
+## [1.38.3] - 2026-10-08
+
+### 修复 P0 越权漏洞 ISSUE-003：WebSocket 握手不验签 + Origin 通配 + 订阅零鉴权，可订阅他人推送频道
+
+- **问题描述**：notification-service 的 STOMP 端点 `/ws/notify` 三条防线同时缺失 —— ① 握手阶段 base64 解 payload 取 `sub` 即认定身份（自述「不验证签名，仅作演示」），任何人可自造 JWT 冒充任意用户；② `setAllowedOriginPatterns("*")`，恶意页面可发起跨站 WebSocket；③ `configureClientInboundChannel` 里 `registration.interceptors()` 是无参取值器调用，等于没有注册任何入站拦截器，`preSend` 从未被调用，订阅零鉴权。三者叠加：攻击者用伪造令牌建连后可直接订阅 `/user/{他人sessionId}/queue/progress`，接收受害者行程与规划进度的私有推送。
+- **根因**：
+  1. `JwtHandshakeInterceptor.validateAndExtractUserId()` 手写 `token.split("\\.")` 后 `Base64.getUrlDecoder()` 解 `parts[1]`，**签名段被丢弃**；`application.yml` 已配置 `jwt.public-key`，但服务**从未加载公钥，也不存在任何 `JwtDecoder` bean**（`grep -rn "JwtDecoder" notification-service` 修复前为 0 命中）；
+  2. `WebSocketConfig.registerStompEndpoints()` 硬编码 `.setAllowedOriginPatterns("*")`（`application.yml` 的 `websocket.allowed-origins` 配置项从未被读取）；
+  3. `configureClientInboundChannel()` 的 `registration.interceptors();` 是**取值器而非注册方法**，返回已有拦截器数组后丢弃，`JwtHandshakeInterceptor` 实现的 `ChannelInterceptor` 分支完全是死代码；
+  4. `preSend()` 对 SUBSCRIBE 只 `log.debug` 目的地，**不做任何授权判断**；
+  5. 握手成功后未向会话绑定任何可与 STOMP 帧关联的身份，即使后续补鉴权也无凭据可用。
+- **修复方案**：
+  1. **握手强验签**：新增 `notification-service/.../config/JwtConfig.java`，按 `jwt.public-key`（默认 `classpath:keys/public_key.pem`）读取 RSA 公钥，构造与 auth-service ISSUE-002 同口径的强校验 `JwtDecoder`（`NimbusJwtDecoder.withPublicKey` + `JwtValidators.createDefault()` 保留 60s clock skew + 自定义 validator **强制 exp**）；`pom.xml` 引入 `spring-security-oauth2-jose` 与 `nimbus-jose-jwt`。`beforeHandshake` 改为 `jwtDecoder.decode()`，异常与缺 `sub` 一律 401 fail-closed，日志只打 `e.getMessage()`、不含令牌内容；验签通过后**仅把 userId（不存令牌本体）写入 WebSocket 会话属性**，避免会话属性泄露凭据。
+  2. **Origin 白名单**：`setAllowedOriginPatterns` 改为读取 `websocket.allowed-origins`；新增 `parseAllowedOrigins()` —— trim、去尾部斜杠、去重，**显式拒绝并 `log.error` 告警 `*` 通配条目**（保留此项是为了防止后续有人把它改回 `*` 却不自知），留空则退化为 Spring 的「仅同源」行为。`application.yml` 默认值登记前端 dev（3000 / 5173）与网关静态资源（8086）共 6 个来源（含 `127.0.0.1` 等价写法），支持 `WEBSOCKET_ALLOWED_ORIGINS` 环境变量覆盖。
+  3. **入站拦截器真正注册**：`configureClientInboundChannel` 改为 `registration.interceptors(jwtHandshakeInterceptor)`，CONNECT / SUBSCRIBE / SEND 三段鉴权生效：
+     - CONNECT：会话必须有握手阶段写入的**已验签**身份，否则拒绝（且不再接受 STOMP CONNECT 帧内令牌，防止连接建立后切换身份）；
+     - SUBSCRIBE：放行 `/user/queue/**`、`/user/topic/**`（Spring 按会话路由，天然私有）、与本会话 sessionId 一致的 `/user/{sessionId}/**`、公共广播白名单 `/topic/system`；**拒绝**跨会话 `/user/{他人sessionId}/**`、裸 `/queue/**`、任意业务 `/topic/**`（如 `/topic/tasks/{他人taskId}`）；
+     - SEND：本服务无任何 `@MessageMapping` 入口，fail-closed 直接拒绝。
+  4. **关键实现修正（踩坑记录）**：初版在 `preSend` 里调用 `accessor.setUser(new StompPrincipal(userId))`，运行时抛 `IllegalStateException: Already immutable`。原因经反汇编 `spring-websocket-6.0.13` 的 `StompSubProtocolHandler` 确认：项目未注册 Spring Security 的 `ImmutableMessageChannelInterceptor`，消息在进入入站拦截器链之前已被 `setImmutable()`。改为**只读**身份（优先握手写入的会话属性，回退 Principal），不再改写消息头。
+- **涉及文件**：修改 `notification-service/src/main/java/com/tripplanner/notification/config/JwtHandshakeInterceptor.java`、`WebSocketConfig.java`、`notification-service/src/main/resources/application.yml`、`notification-service/pom.xml`；新增 `notification-service/src/main/java/com/tripplanner/notification/config/JwtConfig.java`、测试 `notification-service/src/test/java/com/tripplanner/notification/config/JwtHandshakeInterceptorTest.java`（17 例）。
+- **验证方式与结果（2026-10-08）**：
+
+| 验证项 | 结果 |
+|--------|------|
+| `mvn -o -pl notification-service -am test` | BUILD SUCCESS：notification-service **17/17**、common-module **21/21** ✅ |
+| 单元测试覆盖（`JwtHandshakeInterceptorTest`） | 握手验签 8 例（TC-01~08：合法 Query/Header 放行；alg=none 伪造、篡改 payload、攻击者自签、过期、缺 exp、畸形输入全部拒绝）+ 订阅鉴权 9 例（TC-09~17：本人队列/公共广播放行；未认证、他人会话私有队列、裸 `/queue/**`、任意 topic、CONNECT 无身份、SEND 全部拒绝；目的地白名单逐条校验；immutable 消息形态下鉴权不抛异常）✅ |
+| 修复前复现（HEAD `3b1f39f` 源码打包的对照实例，端口 8097；证据日志 `logs/issue003/before-wsauth.log`） | 握手 **3/6**：alg=none 伪造令牌 → **101**、篡改 payload 保留真签名 → **101**、恶意 Origin → **101**；STOMP **3/7**：他人会话私有队列 / `/topic/tasks/{他人taskId}` / 裸 `/queue/progress` / SEND **均无 ERROR（全部放行）** ❌ 漏洞成立 |
+| 修复后同脚本对照（端口 8095） | 握手 **6/6**：伪造令牌 401、篡改 payload 401、无令牌 401、恶意 Origin **403**、白名单 Origin 101 ✅；STOMP **7/7**：越权订阅与 SEND 全部返回 ERROR FRAME ✅ |
+| 服务端日志佐证 | `IllegalStateException: Already immutable` **0 条**（初版有，修复后归零）；拒绝动作均落 WARN 日志（`订阅被拒绝: userId=… sessionId=… destination=…`、`STOMP SEND 被拒绝`），日志不打令牌内容 ✅ |
+| 回归 | `mvn -o compile -DskipTests` **8/8 模块 BUILD SUCCESS**（parent / common / auth / trip / plan / worker / notification / gateway）✅ |
+| 改动面 | 仅 notification-service 3 个主类（1 新增）+ `application.yml` + `pom.xml` + 1 个新测试；未触碰 gateway / auth / trip / plan / worker 任何文件 ✅ |
+
+- **说明**：验证实例 `/actuator/health` 返回 503，因本机未起 MySQL / Redis（`health.show-details=always` 下 DB / Redis 指示器 DOWN），与本次改动无关；WebSocket 握手与订阅链路不依赖这两个组件，独立验证通过。
+- **关联记录**：`issues/closed/ISSUE-003.md`
+
 ## [1.38.2] - 2026-10-08
 
 ### 修复 P0 认证绕过漏洞 ISSUE-002：auth-service 自身 JWT 校验完全不验签，任意伪造令牌可接管任意账号
