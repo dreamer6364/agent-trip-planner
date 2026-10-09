@@ -11,6 +11,32 @@ TripForge 的所有 Bug 修复都会记录在此文件中。
 
 ---
 
+## [1.38.13] - 2026-10-09
+
+### 修复 P0 数据-阻塞缺陷 ISSUE-013：planning_tasks 缺 updated_at / retry_count / version 三列
+
+- **问题描述**：`PlanTask` 实体声明了 `retry_count`、`updated_at`（`FieldFill.INSERT_UPDATE`）、
+  `@Version version`，`01_schema.sql` 的 `planning_tasks` 只有 started_at / completed_at / created_at；
+  本机真实库 `trip_planner` 同样缺这三列。
+- **影响**：`MetaObjectHandler.insertFill/updateFill` 会写 `updated_at`，`updateById` 直接
+  `Unknown column` —— 任务进度推不动、重试与死信逻辑失效，规划流程卡在 pending。
+  `04_migration` 声称修复 drift 却没补这三列，迁移不完整。
+- **修复方案**：
+  1. `01_schema.sql` 与 `04_migration` 第 1 节的建表语句补齐三列（`retry_count` / `updated_at` / `version`）；
+  2. 04 新增第 3 节：用 `tp_add_column_if_absent` 给**存量库**幂等补列
+     （`CREATE TABLE IF NOT EXISTS` 对已存在的表不补列，必须单独 ALTER）；
+  3. `PlanTaskService.createTask` 显式 `setVersion(0L)` —— `version` 不在自动填充列表里，不设就是 NULL；
+  4. `incrementRetryAndReset` 对 `retry_count == null` 的存量行兜底，不再 NPE；
+  5. 看门狗超时口径从 `created_at` 改为 `COALESCE(updated_at, created_at)`。
+- **验证**：
+  - 修复前：按旧列清单建表后跑同一条 INSERT → `ERROR 1054 (42S22): Unknown column 'retry_count' in 'field list'`；
+  - 修复后：`mysql -D trip_planner < 04_migration_20260926.sql` 执行成功，三列补齐（均为 NOT NULL）；
+    模拟 MP 的 insert + updateById 全链路跑通（`progress=42 / version=1 / updated_at` 正常刷新），验证数据已清理；
+  - `mvn -o -pl plan-service -am test` 12/12 通过（新增 `InitSqlPlanningTasksColumnsTest` 3 例 +
+    `PlanTaskSchemaFieldsTest` 4 例）；全模块 compile BUILD SUCCESS。
+- **注意**：`@Version` 目前是惰性的 —— 全仓库未注册 `OptimisticLockerInnerInterceptor`，
+  乐观锁不会真的生效。本次只补列不启用拦截器（启用后并发进度上报会互相覆盖失败，属另一议题）。
+
 ## [1.38.12] - 2026-10-09
 
 ### 修复 P0 部署-阻塞缺陷 ISSUE-012：init-sql 04 迁移与 01_schema 直接冲突，全新环境数据库初始化必然失败

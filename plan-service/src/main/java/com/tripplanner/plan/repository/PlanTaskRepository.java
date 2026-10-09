@@ -57,14 +57,16 @@ public interface PlanTaskRepository extends BaseMapper<PlanTask> {
     /**
      * 查询卡在 running 且已超过阈值的任务（ISSUE-011 超时补偿）
      *
-     * <p>planning_tasks 没有 updated_at 列（见 ISSUE-013），因此以 created_at 作为起点判断；
-     * pending 也一并纳入：消息丢失时任务连 running 都进不去。</p>
+     * <p>判定起点用 {@code COALESCE(updated_at, created_at)}：ISSUE-013 补上 updated_at 之后，
+     * 仍在推进的任务每次 updateProgress 都会刷新它，不会被误判为卡死；真正卡住的任务
+     * updated_at 停在最后一次进展上，才会被扫到。pending 也一并纳入：消息丢失时任务
+     * 连 running 都进不去，而它的 updated_at 等于 created_at。</p>
      */
     @Select("""
         SELECT * FROM planning_tasks
         WHERE status IN ('pending', 'running')
-          AND created_at < DATE_SUB(NOW(), INTERVAL #{timeoutMinutes} MINUTE)
-        ORDER BY created_at ASC
+          AND COALESCE(updated_at, created_at) < DATE_SUB(NOW(), INTERVAL #{timeoutMinutes} MINUTE)
+        ORDER BY COALESCE(updated_at, created_at) ASC
         LIMIT #{limit}
         """)
     List<PlanTask> findStuckTasks(@Param("timeoutMinutes") int timeoutMinutes, @Param("limit") int limit);

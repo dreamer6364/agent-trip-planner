@@ -11,6 +11,23 @@ TripForge 的所有重要变更都会记录在此文件中。
 
 ---
 
+## [1.38.13] - 2026-10-09
+
+### 数据修复（ISSUE-013，P0）：planning_tasks 补齐 updated_at / retry_count / version，任务状态更新不再报 Unknown column
+
+- **建表补三列**：`PlanTask` 实体声明了 `retry_count`、`updated_at`（FieldFill.INSERT_UPDATE）、
+  `@Version version`，而 01_schema.sql 里一列都没有 —— MetaObjectHandler 写 `updated_at` 时直接
+  `Unknown column`，5 处 `updateById` 全炸，任务进度推不动、重试与死信全废
+- **04 迁移新增存量补列**：`CREATE TABLE IF NOT EXISTS` 对已存在的表不补列，故用 ISSUE-012 的
+  幂等守卫 `tp_add_column_if_absent` 单独补三列（本机 trip_planner 库即为该场景，已实际执行）
+- **Java 侧给确定初值**：`createTask` 显式 `setVersion(0L)`（`version` 不在自动填充列表里，
+  不设就是 NULL）；`incrementRetryAndReset` 对 `retry_count` 为 NULL 的存量行不再 NPE
+- **超时扫描口径改进**：`planning_tasks` 有了 `updated_at` 后，看门狗改用
+  `COALESCE(updated_at, created_at)` 判定卡死 —— 仍在推进的任务不会被误判，pending 照样能扫到
+- **验证**：修复前用旧列清单建表复现 `ERROR 1054 Unknown column 'retry_count'`；修复后 04 迁移
+  在本机真实库补列成功（三列 NOT NULL），并模拟 MP 的 insert + updateById 全链路跑通；
+  新增 `InitSqlPlanningTasksColumnsTest` 3 例 + `PlanTaskSchemaFieldsTest` 4 例，plan-service 12/12 通过
+
 ## [1.38.12] - 2026-10-09
 
 ### 部署修复（ISSUE-012，P0）：init-sql 全新环境初始化不再必然失败，并加 CI 门禁

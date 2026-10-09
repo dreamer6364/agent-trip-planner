@@ -17,9 +17,10 @@ import java.util.List;
  * worker 进程被杀、Kafka 消息丢失、或下游长时间无响应时，任务会永远停在 running，
  * 前端进度条不动且没有任何恢复路径。这里做最后一道补偿。</p>
  *
- * <p>判定口径：状态为 pending / running 且 {@code created_at} 早于 {@code now - timeoutMinutes}。
- * 之所以用 created_at —— planning_tasks 表没有 updated_at 列（见 ISSUE-013），
- * 而 pending 任务连 started_at 都不会写。</p>
+ * <p>判定口径：状态为 pending / running，且 {@code COALESCE(updated_at, created_at)} 早于
+ * {@code now - timeoutMinutes}。ISSUE-013 补上 updated_at 后改用最后更新时间 —— 仍在推进的任务
+ * 每次 updateProgress 都会刷新它，不会被误判；pending 任务的 updated_at 等于 created_at，
+ * 因此"消息丢失、连 running 都进不去"的场景照样能扫到（这也是不能只看 started_at 的原因）。</p>
  *
  * @author TripForge Team
  * @since 1.38.11

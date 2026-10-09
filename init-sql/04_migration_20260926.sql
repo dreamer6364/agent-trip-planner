@@ -6,6 +6,8 @@
 --      => POST /api/auth/register failed with 500
 --   2) planning_tasks table was never created in this DB
 --      => plan-service task progress endpoints would 500
+--   3) planning_tasks 缺 retry_count / updated_at / version 三列（ISSUE-013），
+--      => MetaObjectHandler 写 updated_at 时 Unknown column，updateById 必炸
 --
 -- 幂等性说明（ISSUE-012）：
 --   本文件挂在 docker-entrypoint-initdb.d 下，全新环境会与 01_schema.sql
@@ -45,7 +47,7 @@ BEGIN
 END $$
 DELIMITER ;
 
--- ---- 1. 缺失的表：planning_tasks
+-- ---- 1. 缺失的表：planning_tasks（含 ISSUE-013 补的 retry_count / updated_at / version）
 CREATE TABLE IF NOT EXISTS `planning_tasks` (
     `id` CHAR(36) PRIMARY KEY DEFAULT (UUID()),
     `trip_id` CHAR(36) NOT NULL,
@@ -58,9 +60,12 @@ CREATE TABLE IF NOT EXISTS `planning_tasks` (
     `result_version_id` CHAR(36) NULL COMMENT '完成后生成的版本 ID',
     `error_message` TEXT NULL,
     `solver_stats` JSON NULL COMMENT '求解器统计：objective_value, iterations, solve_time_ms',
+    `retry_count` INT NOT NULL DEFAULT 0 COMMENT '重试次数，达到上限转 dead_letter',
     `started_at` TIMESTAMP(6) NULL,
     `completed_at` TIMESTAMP(6) NULL,
     `created_at` TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    `updated_at` TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
+    `version` BIGINT NOT NULL DEFAULT 0,
     INDEX `idx_trip_status` (`trip_id`, `status`),
     INDEX `idx_version` (`version_id`),
     INDEX `idx_status_created` (`status`, `created_at`),
@@ -84,6 +89,17 @@ CALL `tp_add_column_if_absent`('user_preferences', 'preferred_transport_modes',
     "`preferred_transport_modes` JSON DEFAULT ('[\"transit\", \"walk\"]') COMMENT '偏好交通方式顺序'");
 CALL `tp_add_column_if_absent`('user_preferences', 'version',
     "`version` BIGINT DEFAULT NULL COMMENT '乐观锁版本号'");
+
+-- ---- 3. planning_tasks: ISSUE-013 —— 实体声明了 retry_count / updated_at / @Version version，
+--         而早期版本的建表语句（含本文件第 1 节）没有这三列。MetaObjectHandler 的
+--         insertFill/updateFill 会写 updated_at，缺失时 updateById 直接 Unknown column，
+--         任务进度推不动、重试与死信全废。存量库（本机 trip_planner 同样缺列）在此补齐。
+CALL `tp_add_column_if_absent`('planning_tasks', 'retry_count',
+    "`retry_count` INT NOT NULL DEFAULT 0 COMMENT '重试次数，达到上限转 dead_letter'");
+CALL `tp_add_column_if_absent`('planning_tasks', 'updated_at',
+    "`updated_at` TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6)");
+CALL `tp_add_column_if_absent`('planning_tasks', 'version',
+    "`version` BIGINT NOT NULL DEFAULT 0");
 
 DROP PROCEDURE IF EXISTS `tp_add_column_if_absent`;
 

@@ -43,6 +43,9 @@ public class PlanTaskService {
         task.setStage("parse_input");
         task.setInputSnapshot(jsonUtils.toJson(input));
         task.setRetryCount(0);
+        // ISSUE-013：version 列 NOT NULL，且实体上带 @Version。显式给初值，
+        // 否则插入的是 NULL，后续按 version 做乐观锁 / 状态判断时会对不上。
+        task.setVersion(0L);
 
         taskRepository.insert(task);
         log.info("创建规划任务: taskId={}, tripId={}, type={}", task.getId(), tripId, taskType);
@@ -119,7 +122,8 @@ public class PlanTaskService {
     public void incrementRetryAndReset(String taskId) {
         PlanTask task = taskRepository.selectById(taskId);
         if (task != null) {
-            int newRetryCount = task.getRetryCount() + 1;
+            // ISSUE-013：存量行可能是在补列之前插入的，retry_count 未必有值，直接 +1 会 NPE
+            int newRetryCount = (task.getRetryCount() == null ? 0 : task.getRetryCount()) + 1;
             if (newRetryCount >= 3) {
                 task.setStatus("dead_letter");
                 task.setErrorMessage("超过最大重试次数");
