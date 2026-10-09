@@ -10,6 +10,9 @@ import org.springframework.security.config.annotation.web.reactive.EnableWebFlux
 import org.springframework.security.config.web.server.ServerHttpSecurity;
 import org.springframework.security.oauth2.jwt.NimbusReactiveJwtDecoder;
 import org.springframework.security.oauth2.jwt.ReactiveJwtDecoder;
+import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationConverter;
+import org.springframework.security.oauth2.server.resource.authentication.JwtGrantedAuthoritiesConverter;
+import org.springframework.security.oauth2.server.resource.authentication.ReactiveJwtAuthenticationConverterAdapter;
 import org.springframework.security.web.server.SecurityWebFilterChain;
 import reactor.core.publisher.Mono;
 
@@ -23,6 +26,9 @@ import java.security.interfaces.RSAPublicKey;
 @Configuration
 @EnableWebFluxSecurity
 public class SecurityConfig {
+
+    /** JWT 中承载角色的声明名（auth-service JwtTokenService 签发） */
+    private static final String ROLES_CLAIM = "roles";
 
     @Value("${jwt.public-key:}")
     private String publicKeyPem;
@@ -44,7 +50,11 @@ public class SecurityConfig {
                         .pathMatchers("/api/agent/**").permitAll()
                         .pathMatchers("/shared/**").permitAll()
                         .pathMatchers("/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html").permitAll()
-                        .pathMatchers("/actuator/**").permitAll()
+                        // 监控端点：仅健康检查保持匿名（start-all.ps1 与各服务的探活依赖它），
+                        // 其余（含 /actuator/gateway/routes 读写拓扑、动态注入路由）一律要求 ADMIN
+                        // —— ISSUE-004 之前 /actuator/** 整体 permitAll，可枚举内部拓扑并注入恶意路由
+                        .pathMatchers(HttpMethod.GET, "/actuator/health", "/actuator/health/**").permitAll()
+                        .pathMatchers("/actuator/**").hasRole("ADMIN")
 
                         // API 路由需要认证 (除上面已放行的)
                         .pathMatchers("/api/**").authenticated()
@@ -57,7 +67,11 @@ public class SecurityConfig {
                 )
 
                 .oauth2ResourceServer(oauth2 -> oauth2
-                        .jwt(jwt -> jwt.jwtDecoder(jwtDecoder))
+                        .jwt(jwt -> jwt
+                                .jwtDecoder(jwtDecoder)
+                                // 默认转换器只认 scope/scp 声明，本项目权限在 roles 声明里，
+                                // 不映射则 hasRole("ADMIN") 永远为 false（权限判断形同虚设）
+                                .jwtAuthenticationConverter(jwtAuthenticationConverter()))
                         .authenticationEntryPoint((exchange, ex) -> {
                             var response = exchange.getResponse();
                             response.setStatusCode(HttpStatus.UNAUTHORIZED);
@@ -73,6 +87,24 @@ public class SecurityConfig {
                 .formLogin(ServerHttpSecurity.FormLoginSpec::disable)
                 .httpBasic(ServerHttpSecurity.HttpBasicSpec::disable)
                 .build();
+    }
+
+    /**
+     * 把 JWT 的 {@code roles} 声明映射为 {@code ROLE_*} 权限（与下游服务 UserPrincipal 口径一致）。
+     *
+     * <p>Spring Security 默认的 {@link JwtGrantedAuthoritiesConverter} 只认 {@code scope} / {@code scp}
+     * 声明且前缀为 {@code SCOPE_}，本项目的角色写在 {@code roles} 声明中；不配置这个转换器，
+     * {@code hasRole("ADMIN")} 之类的判断会永远为 false。</p>
+     */
+    @Bean
+    public ReactiveJwtAuthenticationConverterAdapter jwtAuthenticationConverter() {
+        JwtGrantedAuthoritiesConverter authoritiesConverter = new JwtGrantedAuthoritiesConverter();
+        authoritiesConverter.setAuthoritiesClaimName(ROLES_CLAIM);
+        authoritiesConverter.setAuthorityPrefix("ROLE_");
+
+        JwtAuthenticationConverter converter = new JwtAuthenticationConverter();
+        converter.setJwtGrantedAuthoritiesConverter(authoritiesConverter);
+        return new ReactiveJwtAuthenticationConverterAdapter(converter);
     }
 
     @Bean

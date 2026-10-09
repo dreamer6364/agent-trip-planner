@@ -11,6 +11,37 @@ TripForge 的所有 Bug 修复都会记录在此文件中。
 
 ---
 
+## [1.38.4] - 2026-10-09
+
+### 修复 P0 配置漏洞 ISSUE-004：网关 Actuator 完全开放，可枚举内部拓扑并动态注入恶意路由
+
+- **问题描述**：`SecurityConfig` 对 `/actuator/**` 整体 `permitAll()`，而 `application.yml` 暴露了 `gateway` / `circuitbreakers` / `ratelimiters` 端点、`health.show-details: always`。任何人无需认证即可 `GET /actuator/gateway/routes` 拿到全部内部微服务拓扑与下游 URI，并能 `POST /actuator/gateway/routes/{id}` 注入一条把流量转发到攻击者服务器的路由，持续窃取经网关的 `Authorization` 头与个人数据。
+- **根因**：
+  1. `SecurityConfig.java:47` `.pathMatchers("/actuator/**").permitAll()` —— 监控端点整体免认证；
+  2. `management.endpoints.web.exposure.include` 含 `gateway`，且 `endpoint.gateway.enabled: true`，Spring Cloud Gateway 由此开放路由读写（`POST /actuator/gateway/routes/{id}`）与 `/actuator/gateway/refresh`；
+  3. `health.show-details: always` —— 匿名可见 MySQL / Redis / Kafka 等组件明细；
+  4. **隐含坑（修复时才发现）**：Spring Security 默认的 `JwtGrantedAuthoritiesConverter` 只认 `scope` / `scp` 声明且前缀为 `SCOPE_`，本项目角色写在 `roles` 声明里。即使把规则改成 `hasRole("ADMIN")`，不配置转换器的话**所有人的 ADMIN 判断都会返回 false**（要么全拒、要么写 `permitAll` 兜底），权限判断形同虚设。
+- **修复方案**：
+  1. **收敛为白名单 + 最小放行**：`/actuator/health`（含 `/actuator/health/**`）保持匿名 —— `start-all.ps1` 的 `Test-HttpUp` 与探活依赖它；其余 `/actuator/**` 一律 `.hasRole("ADMIN")`。
+  2. **补全角色映射**：新增 `jwtAuthenticationConverter()` bean —— `JwtGrantedAuthoritiesConverter` 设 `authoritiesClaimName=roles` / `authorityPrefix=ROLE_` 后经 `JwtAuthenticationConverter` → `ReactiveJwtAuthenticationConverterAdapter` 装配，使 `hasRole("ADMIN")` 真正生效（与下游 `UserPrincipal` 的 `ROLE_*` 口径一致）。
+  3. **端点侧同步收紧**：`exposure.include` 去掉 `gateway` / `circuitbreakers` / `ratelimiters`；三者再显式 `enabled: false`，防止被环境变量重新 include 后复活。
+  4. **health 明细**：`show-details` 由 `always` 改为 `when_authorized`，匿名只返回 `{"status":"UP"}`。
+- **涉及文件**：修改 `gateway/src/main/java/com/tripplanner/gateway/config/SecurityConfig.java`、`gateway/src/main/resources/application.yml`；新增测试 `gateway/src/test/java/com/tripplanner/gateway/config/ActuatorSecurityTest.java`（10 例）。
+- **验证方式与结果（2026-10-09）**：
+
+| 验证项 | 结果 |
+|--------|------|
+| `mvn -o -pl gateway -am test` | BUILD SUCCESS：gateway **15/15**（新增 `ActuatorSecurityTest` **10** + 既有 `JwtAuthenticationFilterTest` **5**）、common-module **21/21** ✅ |
+| 修复前复现（HEAD `85ada89` 源码打包的对照实例，端口 8096；日志 `logs/issue004/before.log`） | 匿名 / USER / ADMIN 访问 `/actuator/gateway/routes` 全部 **200**，响应含 `route_id`、`Predicates` 与各路由过滤器（**连 `X-Internal-Token` 明文值都一并回显**）；`POST /actuator/gateway/routes/evil` 匿名 **201**（路由注入成功）；`POST /actuator/gateway/refresh` 匿名 200；`GET /actuator/health` 匿名返回 `components`（含 diskSpace、discoveryComposite 等明细） ❌ 漏洞成立 |
+| 修复后同脚本对照（端口 8096，日志 `logs/issue004/after.log`） | `gateway/routes` 匿名 **401** / USER **403** / ADMIN **404**（端点已禁用）；路由注入 POST **401**、refresh **401**、`/actuator/info` 匿名 **401**；`/actuator/metrics` USER **403**、ADMIN **200**（证明 `roles → ROLE_*` 映射生效）；`/actuator/health` 匿名 **200** 且仅 `{"status":"UP"}`，无 `components` ✅ |
+| 业务链路回归（同实例冒烟） | `GET /`（SPA 静态资源）匿名 **200**；`GET /api/trips` 匿名 **401**、带 USER 令牌 **200**；`GET /ws/notify` 匿名 **401** —— 与修复前行为一致 ✅ |
+| 回归 | `mvn -o -pl gateway -am package` BUILD SUCCESS；改动仅限 gateway 2 个文件 + 1 个新测试，未触碰其它服务 ✅ |
+
+- **说明**：
+  - `metrics` / `prometheus` 保留暴露但需 ADMIN 认证（仓库内无 Prometheus 抓取方，不产生回归；如需匿名抓取，应改用独立 `management.server.port` 并对内网限制来源，而不是把 `/actuator/**` 整体放开）。
+  - 验证实例需 `-Djwt.public-key=<PEM>` 启动：`*.pem` 已被 `.gitignore` 排除，从 HEAD 拉起的工作树不含密钥文件，这不是本次改动引入的问题（生产由 `JWT_PUBLIC_KEY` 注入）。
+- **关联记录**：`issues/closed/ISSUE-004.md`
+
 ## [1.38.3] - 2026-10-08
 
 ### 修复 P0 越权漏洞 ISSUE-003：WebSocket 握手不验签 + Origin 通配 + 订阅零鉴权，可订阅他人推送频道

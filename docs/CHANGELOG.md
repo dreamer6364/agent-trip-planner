@@ -11,6 +11,16 @@ TripForge 的所有重要变更都会记录在此文件中。
 
 ---
 
+## [1.38.4] - 2026-10-09
+
+### 安全修复（ISSUE-004，P0）：网关 Actuator 收敛为「仅 health 匿名 + 其余 ADMIN」，并关闭 gateway 路由读写端点
+
+- **访问控制**：`SecurityConfig` 的 `.pathMatchers("/actuator/**").permitAll()` 改为 —— `/actuator/health`（含子路径）保持匿名（`start-all.ps1` 探活依赖），其余全部 `.hasRole("ADMIN")`
+- **补上角色映射（关键点）**：新增 `jwtAuthenticationConverter()`，`JwtGrantedAuthoritiesConverter` 设 `roles` 声明 + `ROLE_` 前缀后经 `ReactiveJwtAuthenticationConverterAdapter` 装配；默认转换器只认 `scope/scp`，不配置则 `hasRole("ADMIN")` 恒为 false
+- **端点侧收紧**：`management.endpoints.web.exposure.include` 移除 `gateway` / `circuitbreakers` / `ratelimiters`，三者再显式 `enabled: false`（防止被环境变量重新 include 复活）；`health.show-details` 由 `always` 改为 `when_authorized`
+- **影响**：匿名不再能 `GET /actuator/gateway/routes` 枚举内部拓扑（此前响应还回显 `X-Internal-Token` 明文），也不能 `POST /actuator/gateway/routes/{id}` 注入转发到外网的路由；`metrics` / `prometheus` 仍可用但需 ADMIN
+- **验证**：`mvn -o -pl gateway -am test` **15/15**（新增 `ActuatorSecurityTest` 10 例）；真实网关 before/after 对照：拓扑枚举 200 → 401/403/404、路由注入 201 → 401、health 明细 `components` → 仅 `{"status":"UP"}`；业务链路无回归（详见 `docs/BUGFIX.md` 1.38.4 与 `issues/closed/ISSUE-004.md`）
+
 ## [1.38.3] - 2026-10-08
 
 ### 安全修复（ISSUE-003，P0）：WebSocket 握手强制 RSA 验签 + Origin 白名单 + STOMP 订阅鉴权

@@ -7,7 +7,7 @@
 | 1 | ISSUE-001 | P0 | gateway / common-module | 网关身份头注入链：客户端 X-User-Id 未清洗 + 自身不验签，可冒充任意用户 | [已完成](../closed/ISSUE-001.md) |
 | 2 | ISSUE-002 | P0 | auth-service | auth-service 自身 JWT 校验完全不验签，任意伪造令牌可接管任意账号 | [已完成](../closed/ISSUE-002.md) |
 | 3 | ISSUE-003 | P0 | notification-service | WebSocket 握手不验签 + Origin 通配 + 订阅零鉴权，可订阅他人推送频道 | [已完成](../closed/ISSUE-003.md) |
-| 4 | ISSUE-004 | P0 | gateway | 网关 Actuator 完全开放，可枚举内部拓扑并动态注入恶意路由 | [打开](prompts/ISSUE-004.md) |
+| 4 | ISSUE-004 | P0 | gateway | 网关 Actuator 完全开放，可枚举内部拓扑并动态注入恶意路由 | [已完成](../closed/ISSUE-004.md) |
 | 5 | ISSUE-005 | P0 | gateway | 限流体系从未挂载，RedisRateLimiter 与 KeyResolver 全部是死代码 | [打开](prompts/ISSUE-005.md) |
 | 6 | ISSUE-006 | P0 | common-module / auth-service | 权限注解无切面消费 + 资源权限评估恒放行，RBAC 名存实亡 | [打开](prompts/ISSUE-006.md) |
 | 7 | ISSUE-007 | P0 | trip-service | 换景点 / 备选景点接口零属主校验，任意用户可改写他人行程 | [打开](prompts/ISSUE-007.md) |

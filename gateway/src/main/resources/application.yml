@@ -153,16 +153,20 @@ management:
   endpoints:
     web:
       exposure:
-        include: health,info,metrics,prometheus,gateway,circuitbreakers,ratelimiters
+        # ISSUE-004：移出 gateway / circuitbreakers / ratelimiters
+        # —— gateway 端点会暴露内部拓扑（下游 localhost:8081~8085）并允许 POST 动态注入路由
+        include: health,info,metrics,prometheus
   endpoint:
+    # 显式关闭，避免被环境变量重新 include 后复活
     gateway:
-      enabled: true
-    health:
-      show-details: always
+      enabled: false
     circuitbreakers:
-      enabled: true
+      enabled: false
     ratelimiters:
-      enabled: true
+      enabled: false
+    health:
+      # 匿名访问只返回 {"status":"UP"}，组件明细（MySQL/Redis/Kafka）需授权后才可见
+      show-details: when_authorized
   prometheus:
     metrics:
       export:
