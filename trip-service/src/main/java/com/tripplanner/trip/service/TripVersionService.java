@@ -1,6 +1,7 @@
 package com.tripplanner.trip.service;
 
 import com.tripplanner.common.exception.BizException;
+import com.tripplanner.common.security.AccessGuards;
 import com.tripplanner.common.util.JsonUtils;
 import com.tripplanner.trip.dto.request.CreateVersionRequest;
 import com.tripplanner.trip.dto.request.RollbackVersionRequest;
@@ -228,8 +229,11 @@ public class TripVersionService {
 
     /**
      * 获取版本历史
+     *
+     * @param userId 当前登录用户（ISSUE-009：原来只有 tripId，等于把他人全部版本 JSON 敞开）
      */
-    public List<TripVersion> getVersionHistory(String tripId, int page, int size) {
+    public List<TripVersion> getVersionHistory(String userId, String tripId, int page, int size) {
+        requireReadableTrip(userId, tripId);
         int safePage = Math.max(1, page);
         int safeSize = Math.max(1, size);
         int offset = (safePage - 1) * safeSize;
@@ -256,13 +260,31 @@ public class TripVersionService {
 
     /**
      * 按版本号获取指定版本
+     *
+     * @param userId 当前登录用户（ISSUE-009）
      */
-    public TripVersion getVersionByNum(String tripId, int versionNum) {
+    public TripVersion getVersionByNum(String userId, String tripId, int versionNum) {
+        requireReadableTrip(userId, tripId);
         TripVersion version = versionRepository.findByTripIdAndVersionNum(tripId, versionNum);
         if (version == null) {
             throw BizException.notFound("版本", "v" + versionNum);
         }
         return version;
+    }
+
+    /**
+     * 版本读操作的统一可见性判定（ISSUE-009）
+     *
+     * <p>与 {@code TripService#getTripById} 同一口径：本人，或行程已公开；匿名一律拒绝。
+     * 放在这里而不是各 controller 各写一遍，是为了避免"新接口忘了判断"再次演变成越权。</p>
+     */
+    private void requireReadableTrip(String userId, String tripId) {
+        Trip trip = tripRepository.selectById(tripId);
+        if (trip == null) {
+            throw BizException.notFound("行程", tripId);
+        }
+        AccessGuards.requireReadable("行程", tripId, trip.getUserId(),
+                Boolean.TRUE.equals(trip.getIsPublic()), userId);
     }
 
     /**

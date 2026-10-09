@@ -3,10 +3,10 @@ package com.tripplanner.trip.service;
 import com.tripplanner.common.exception.BizException;
 import com.tripplanner.common.model.ActivityAlternative;
 import com.tripplanner.common.response.ApiResponse;
+import com.tripplanner.common.security.AccessGuards;
 import com.tripplanner.common.util.GeoUtils;
 import com.tripplanner.common.util.JsonUtils;
 import com.tripplanner.trip.client.PlanMapClient;
-import org.springframework.util.StringUtils;
 import com.tripplanner.trip.dto.request.GetAlternativesRequest;
 import com.tripplanner.trip.dto.request.ReplaceActivityRequest;
 import com.tripplanner.trip.dto.response.AlternativesResponse;
@@ -434,22 +434,12 @@ public class AlternativeService {
             log.warn("行程不存在: {}", tripId);
             throw BizException.notFound("行程", tripId);
         }
-        // 匿名一律拒绝：网关要求所有 /api/** 携带 JWT，这里再兜一层，
-        // 与 TripService#getTripById 的口径一致（公开行程走 /api/trips/public 与分享链接）
-        if (!StringUtils.hasText(userId)) {
-            log.warn("匿名访问被拒绝: tripId={}", tripId);
-            throw BizException.forbidden("该操作需要登录");
-        }
-        if (userId.equals(trip.getUserId())) {
-            return trip;
-        }
+        // 与 TripVersionService 共用同一份可见性口径（ISSUE-009 收敛）
         if (requireOwnership) {
-            log.warn("越权改写被拒绝: tripId={}, owner={}, requester={}", tripId, trip.getUserId(), userId);
-            throw BizException.forbidden("无权修改该行程");
-        }
-        if (!Boolean.TRUE.equals(trip.getIsPublic())) {
-            log.warn("越权读取被拒绝: tripId={}, owner={}, requester={}", tripId, trip.getUserId(), userId);
-            throw BizException.forbidden("无权访问该行程");
+            AccessGuards.requireOwnership("行程", tripId, trip.getUserId(), userId);
+        } else {
+            AccessGuards.requireReadable("行程", tripId, trip.getUserId(),
+                    Boolean.TRUE.equals(trip.getIsPublic()), userId);
         }
         return trip;
     }

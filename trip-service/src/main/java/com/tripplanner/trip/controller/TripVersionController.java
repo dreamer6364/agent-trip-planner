@@ -40,7 +40,7 @@ public class TripVersionController {
             @RequestParam(defaultValue = "1") int page,
             @RequestParam(defaultValue = "20") int size
     ) {
-        List<TripVersionResponse> versions = versionService.getVersionHistory(id, page, size)
+        List<TripVersionResponse> versions = versionService.getVersionHistory(auth.getUserId(), id, page, size)
                 .stream()
                 .map(versionService::toResponse)
                 .toList();
@@ -61,7 +61,7 @@ public class TripVersionController {
             @PathVariable String id,
             @PathVariable int versionNum
     ) {
-        TripVersionResponse version = versionService.toResponse(versionService.getVersionByNum(id, versionNum));
+        TripVersionResponse version = versionService.toResponse(versionService.getVersionByNum(auth.getUserId(), id, versionNum));
         return ResponseEntity.ok(ApiResponse.success(version));
     }
 
@@ -88,7 +88,7 @@ public class TripVersionController {
             @PathVariable int versionNum,
             @RequestBody RollbackVersionRequest request
     ) {
-        String versionId = versionService.getVersionByNum(id, versionNum).getId();
+        String versionId = versionService.getVersionByNum(auth.getUserId(), id, versionNum).getId();
         TripVersionResponse version = versionService.toResponse(
                 versionService.rollbackToVersion(auth.getUserId(), id, versionId, request)
         );
@@ -111,7 +111,7 @@ public class TripVersionController {
             @PathVariable int versionNum,
             @RequestParam(required = false) String title
     ) {
-        String versionId = versionService.getVersionByNum(id, versionNum).getId();
+        String versionId = versionService.getVersionByNum(auth.getUserId(), id, versionNum).getId();
         var newTrip = versionService.forkFromVersion(auth.getUserId(), id, versionId, title);
         return ResponseEntity.status(201).body(ApiResponse.success(Map.of(
                 "newTripId", newTrip.getId(),

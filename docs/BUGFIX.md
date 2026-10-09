@@ -11,6 +11,30 @@ TripForge 的所有 Bug 修复都会记录在此文件中。
 
 ---
 
+## [1.38.9] - 2026-10-09
+
+### 修复 P0 安全-越权缺陷 ISSUE-009：版本历史 / 版本详情接口无属主校验，可读取他人行程全部版本内容
+
+- **问题描述**：`TripVersionService#getVersionHistory` 与 `#getVersionByNum` 入参只有 tripId，没有 userId；`TripVersionRepository` 的 SQL 也只带 trip_id 不带 user_id。而 `GET /api/trips/{id}`（`TripService.getTrip`）明明做了"本人或公开"校验，版本接口完全绕过它 —— 只要知道 tripId，就能拿到 activities / routes / stats 全量 JSON，读取他人行程的完整版本历史。
+- **根因**：**每个 Service 各写一遍属主校验**，没有统一口径。`TripService` 写了、`AlternativeService` 没写（ISSUE-007）、`forkFromVersion` 没写（ISSUE-008）、版本查询没写（本 issue）—— 漏写一处就是一个越权口子。
+- **修复方案**：
+  1. 新增 `AccessGuards`（common-module）：`requireReadable`（本人或已公开，匿名拒绝）与 `requireOwnership`（必须本人）。所有资源读写入口调用同一份实现，异常文案带资源类型便于定位。
+  2. `getVersionHistory(userId, tripId, page, size)` / `getVersionByNum(userId, tripId, versionNum)` 增加 userId 入参，先查 trip 再走 `AccessGuards.requireReadable`。
+  3. `TripVersionController` 三处调用同步传 `auth.getUserId()`。
+  4. `AlternativeService#loadOwnedTrip` 改为委托 `AccessGuards`（行为不变，消除重复实现）。
+- **关于"修复前 HTTP 入口已是 403"**：与 ISSUE-008 同理，本 issue 在 ISSUE-006（切面）之后验证，`@RequirePermission("trip:read", resourceId="#id")` 已把非属主请求挡在 Service 之前。本次修的是 Service 层结构性缺口，证据由单元测试给出。
+- **验证**：
+  - 新增 `AccessGuardsTest` **8/8**、`TripVersionServiceVisibilityTest` **7/7** 通过。
+  - 真实 trip-service 回归（`logs/issue009/`）：
+
+    | 探针 | 结果 |
+    |---|---|
+    | B 读 A 私有行程版本历史 / 版本详情 | **403 / 403** |
+    | B 读 A 公开行程版本历史 / 版本详情 | 200 / 200 |
+    | A 读自己的版本历史 / 版本详情 / 行程详情 | 200 / 200 / 200 |
+    | A 回滚（验证签名改动未破坏链路） | **201** |
+    | 匿名读版本历史 | **403** |
+
 ## [1.38.8] - 2026-10-09
 
 ### 修复 P0 安全-越权缺陷 ISSUE-008：forkFromVersion 缺属主校验，任意用户可复制他人私有行程

@@ -11,6 +11,15 @@ TripForge 的所有重要变更都会记录在此文件中。
 
 ---
 
+## [1.38.9] - 2026-10-09
+
+### 安全修复（ISSUE-009，P0）：版本历史 / 版本详情补属主校验，并把可见性口径收敛到一处
+
+- **新增 `AccessGuards`（common-module）**：把"本人或已公开可读 / 仅本人可写 / 匿名一律拒绝"的判定收敛成 `requireReadable` 与 `requireOwnership` 两个静态方法。此前每个 Service 各写一遍属主校验，`TripService.getTrip` 判了而 `TripVersionService` 没判 —— 漏写即越权，这是 ISSUE-007/008/009 共同的根因
+- **`getVersionHistory` / `getVersionByNum` 增加 userId 入参并校验**：原来入参只有 tripId、SQL 也只带 trip_id，绕过 `TripService.getTrip` 的"本人或公开"判定，知道 tripId 就能拿到 activities / routes / stats 全量 JSON
+- **`AlternativeService` 改用同一份口径**：`loadOwnedTrip` 内部改为委托 `AccessGuards`，行为不变但不再各写一遍
+- **验证**：新增 `AccessGuardsTest` 8/8 + `TripVersionServiceVisibilityTest` 7/7；真实 trip-service 回归：B 读他人私有行程版本历史/详情 403、B 读公开行程 200、属主读与回滚（201）完全正常、匿名 403（详见 `docs/BUGFIX.md` 1.38.9 与 `issues/closed/ISSUE-009.md`）
+
 ## [1.38.8] - 2026-10-09
 
 ### 安全修复（ISSUE-008，P0）：forkFromVersion 补属主校验，并恢复被误伤的"克隆公开行程"

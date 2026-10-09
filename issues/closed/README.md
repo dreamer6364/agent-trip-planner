@@ -40,3 +40,4 @@
 | [ISSUE-006](ISSUE-006.md) | P0 | common-module / auth-service | 2026-10-09 | 1.38.6 | `mvn -o -pl common-module,trip-service -am test` 47 + 56 通过（新增 31 例）；真实服务对照 B 用户读 A 私有行程版本历史 200 泄露 → 403，属主与公开只读路径不变 |
 | [ISSUE-007](ISSUE-007.md) | P0 | trip-service | 2026-10-09 | 1.38.7 | 新增 `AlternativeServiceOwnershipTest` 9/9；真实服务对照 B 用户读备选项/换景点 200 → 403、匿名 200 → 403，属主与公开只读路径不变 |
 | [ISSUE-008](ISSUE-008.md) | P0 | trip-service | 2026-10-09 | 1.38.8 | 新增 `TripVersionServiceForkOwnershipTest` 6/6；真实服务对照 B fork 公开行程 403（误伤）→ 201 恢复，私有行程仍 403 |
+| [ISSUE-009](ISSUE-009.md) | P0 | trip-service | 2026-10-09 | 1.38.9 | 新增 `AccessGuardsTest` 8/8 + `TripVersionServiceVisibilityTest` 7/7；真实服务回归 B 读他人版本历史 403、公开行程 200、属主回滚 201 |
