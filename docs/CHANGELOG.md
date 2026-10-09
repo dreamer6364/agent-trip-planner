@@ -11,6 +11,23 @@ TripForge 的所有重要变更都会记录在此文件中。
 
 ---
 
+## [1.38.14] - 2026-10-09
+
+### 功能正确性修复（ISSUE-014，P0）：LLM 规划结果落库前校验 + 降级，不再把空行程当成"规划完成"
+
+- **校验 success 标志**：`InputParsingClient` 超时/异常返回 `{success:false, activities:[]}` 也会
+  被原样落库并发布 COMPLETED 100% —— 用户看到"规划完成"却是空白行程。现在先看 success 再看结果是否为空
+- **新增降级求解**：LLM 不可用时退回启发式求解器重排已地理编码的景点；两边都无结果才判定失败。
+  新增 `LlmPlanningException(retryable)` —— LLM 超时属暂时性故障，显式可重试，不再靠
+  `getMessage().contains("timeout")` 判断
+- **新增 `ItinerarySanitizer`**：同天同名去重；21:00 收尾硬约束（超时压缩、压不进或 21:00 后开始则剔除）；
+  每天午/晚餐保底；按时间重排 seq
+- **修正餐次奖励匹配**：`HeuristicSolver` 原来只匹配 `breakfast/lunch/dinner` 三个英文子串，
+  中文餐次名（"午餐"）恒走 -300 惩罚 —— "排餐次有罪"。现中英文都认，名称无线索时按时间窗兜底
+- **stats.method** 由写死的 `llm-direct` 改为实际使用的求解方式（便于统计降级比例）
+- **验证**：新增 `ItinerarySanitizerTest` 11 例 + `PlanningJobConsumerLlmFailureTest` 3 例，
+  planning-worker 20/20、common-module 61/61 通过
+
 ## [1.38.13] - 2026-10-09
 
 ### 数据修复（ISSUE-013，P0）：planning_tasks 补齐 updated_at / retry_count / version，任务状态更新不再报 Unknown column

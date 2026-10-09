@@ -11,6 +11,28 @@ TripForge 的所有 Bug 修复都会记录在此文件中。
 
 ---
 
+## [1.38.14] - 2026-10-09
+
+### 修复 P0 功能-正确性缺陷 ISSUE-014：LLM 规划结果零校验直接落库（空行程 / 超 21:00 / 无餐次 全部标记成功）
+
+- **问题描述**：`PlanningJobConsumer` 不检查 `itineraryResult.get("success")`，而
+  `InputParsingClient.planItinerary` 超时/异常时返回 `{success:false, activities:[]}`，
+  消费侧照旧 `persistResult` + 发布 `COMPLETED 100%`；全程没有 21:00 闭园约束；
+  `HeuristicSolver` 的餐次奖励只匹配 `name.contains("lunch")` 等英文子串，而生成的餐次名是"午餐"。
+- **影响**：用户看到"规划完成"却是空白行程；行程排到 23:00、景点重复、餐次缺失；餐次在求解中被系统性惩罚。
+- **修复方案**：
+  1. 落库前验 success + 结果非空，并新增 `ItinerarySanitizer` 做四项修补
+     （同天同名去重 / 21:00 截断或剔除 / 每天午晚餐保底 / 按时间重排 seq）；
+  2. LLM 不可用或结果被筛空时降级到启发式求解，仍为空才抛 `LlmPlanningException`（可重试）；
+  3. `HeuristicSolver` 的餐次匹配补中文与"店名按时间窗兜底"；
+  4. `stats.method` 反映真实求解路径（`llm-direct` / `heuristic-fallback`）。
+- **验证**：新增 `ItinerarySanitizerTest` 11 例（去重/跨天同名保留/21:00 压缩与剔除/多天补餐/
+  已有中文餐次不重复补/seq 重排/餐次种类识别）+ `PlanningJobConsumerLlmFailureTest` 3 例
+  （success=false 走降级落库；两边都空则不落库、发 FAILED、可重试不 ack；21:00 筛空后同样降级）；
+  planning-worker 20/20、common-module 61/61 通过，全模块 compile BUILD SUCCESS。
+  本机无 LLM，端到端不可测，证据为走完整 `handlePlanningJob` 流程的 mock 级单测。
+- **注意**：餐次保底目前只保证午/晚两餐，早餐未强制（行程常从 09:00 之后开始，插一个 07:00 的早餐反而突兀）。
+
 ## [1.38.13] - 2026-10-09
 
 ### 修复 P0 数据-阻塞缺陷 ISSUE-013：planning_tasks 缺 updated_at / retry_count / version 三列

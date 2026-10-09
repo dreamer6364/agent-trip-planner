@@ -4,8 +4,10 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.tripplanner.common.util.JsonUtils;
 import com.tripplanner.common.model.ParsedInput;
 import com.tripplanner.worker.dto.SolverResult;
+import com.tripplanner.worker.exception.LlmPlanningException;
 import com.tripplanner.worker.service.GeocodeClient;
 import com.tripplanner.worker.service.InputParsingClient;
+import com.tripplanner.worker.service.ItinerarySanitizer;
 import com.tripplanner.worker.service.PlanningOrchestrator;
 import com.tripplanner.worker.service.ProgressPublisher;
 import com.tripplanner.worker.service.ResultPersistService;
@@ -42,6 +44,7 @@ public class PlanningJobConsumer {
     private final ProgressPublisher progressPublisher;
     private final HeuristicSolver heuristicSolver;
     private final IncrementalReplanner incrementalReplanner;
+    private final ItinerarySanitizer itinerarySanitizer;
     private final ObjectMapper objectMapper;
     private final JsonUtils jsonUtils;
 
@@ -109,10 +112,37 @@ public class PlanningJobConsumer {
             Map<String, Object> itineraryResult = inputParsingClient.planItinerary(itineraryRequest);
 
             // 8. 将LLM规划结果转换为ActivityVar列表
+            //    ISSUE-014：此前不看 success —— InputParsingClient 超时/异常返回的
+            //    {success:false, activities:[]} 也会被当成一次成功的规划原样落库，
+            //    用户看到"规划完成"却是空白行程。
             progressPublisher.publishProgress(taskId, tripId, 70, "CONVERT", "转换规划结果");
             @SuppressWarnings("unchecked")
             List<Map<String, Object>> llmActivities = (List<Map<String, Object>>) itineraryResult.getOrDefault("activities", List.of());
-            List<ActivityVar> scheduledActivities = convertLlmActivities(llmActivities, geocodedActivities, timeStart);
+            boolean llmSuccess = Boolean.TRUE.equals(itineraryResult.get("success")) && !llmActivities.isEmpty();
+
+            List<ActivityVar> scheduledActivities = new java.util.ArrayList<>();
+            String plannerMethod = "llm-direct";
+            if (llmSuccess) {
+                scheduledActivities = itinerarySanitizer.sanitize(
+                        llmActivities, convertLlmActivities(llmActivities, geocodedActivities, timeStart));
+            } else {
+                log.warn("LLM 行程规划未返回可用结果: taskId={}, success={}, activities={}",
+                        taskId, itineraryResult.get("success"), llmActivities.size());
+            }
+
+            // 8.2 降级：LLM 不可用（超时/解析失败/结果被筛空）时退回启发式求解，
+            //     而不是把空行程当成"规划完成"糊弄过去
+            if (scheduledActivities.isEmpty()) {
+                progressPublisher.publishProgress(taskId, tripId, 75, "FALLBACK_SOLVE", "AI 结果不可用，改用启发式求解");
+                scheduledActivities = solveWithHeuristic(problem, geocodedActivities, travelMatrix, taskId, tripId);
+                plannerMethod = "heuristic-fallback";
+            }
+
+            // 8.3 仍然为空 -> 明确失败，交给重试/死信，绝不落库空行程
+            if (scheduledActivities.isEmpty()) {
+                throw new LlmPlanningException(
+                        "行程规划结果为空：LLM 未返回可用行程且启发式降级无结果 (taskId=" + taskId + ")", true);
+            }
 
             // 8.5 VERIFY_CITY: 校验推荐景点是否在目标城市范围内
             progressPublisher.publishProgress(taskId, tripId, 85, "VERIFY_CITY", "校验景点城市归属");
@@ -123,7 +153,7 @@ public class PlanningJobConsumer {
             Map<String, Object> stats = Map.of(
                     "algorithm", "LLM-ITINERARY",
                     "totalActivities", scheduledActivities.size(),
-                    "method", "llm-direct"
+                    "method", plannerMethod
             );
             String resultVersionId = persistService.persistResult(
                     tripId, versionId, taskId, scheduledActivities, stats
@@ -469,6 +499,37 @@ public class PlanningJobConsumer {
         return result;
     }
 
+    /**
+     * 降级求解：LLM 没给出可用结果时，用启发式求解器把已地理编码的景点排一遍
+     *
+     * <p>ISSUE-014：此前没有这条退路 —— LLM 一超时，落库的就是空行程，
+     * 前端照样显示"规划完成 100%"。</p>
+     */
+    private List<ActivityVar> solveWithHeuristic(PlanningProblem problem,
+                                                 List<ActivityVar> geocodedActivities,
+                                                 TravelMatrix travelMatrix,
+                                                 String taskId, String tripId) {
+        try {
+            PlanningProblem fallback = problem.toBuilder()
+                    .activities(geocodedActivities)
+                    .travelMatrix(travelMatrix)
+                    .build();
+            SolverResult result = orchestrator.solveWithHeuristic(fallback);
+            if (result == null || !result.isSuccess() || result.getScheduled() == null) {
+                log.warn("启发式降级求解失败: taskId={}, msg={}", taskId, result == null ? "null" : result.getErrorMessage());
+                return List.of();
+            }
+            List<ActivityVar> scheduled = result.getScheduled().stream()
+                    .filter(a -> a != null && !a.isTransit())
+                    .toList();
+            log.info("启发式降级求解完成: taskId={}, tripId={}, activities={}", taskId, tripId, scheduled.size());
+            return scheduled;
+        } catch (Exception e) {
+            log.error("启发式降级求解异常: taskId={}, error={}", taskId, e.getMessage(), e);
+            return List.of();
+        }
+    }
+
     private int parseTimeToMinutes(String timeStr, java.time.LocalDateTime tripStart) {
         if (timeStr == null || timeStr.isEmpty()) return 0;
         try {
@@ -482,6 +543,10 @@ public class PlanningJobConsumer {
     }
 
     private boolean isRetryable(Exception e) {
+        // ISSUE-014：LLM 超时 / 返回失败通常是暂时性的，显式标记为可重试
+        if (e instanceof LlmPlanningException lpe) {
+            return lpe.isRetryable();
+        }
         String msg = e.getMessage();
         if (msg == null) return true;
         // 网络错误、超时、临时资源不足可重试

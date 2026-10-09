@@ -365,10 +365,23 @@ public class HeuristicSolver {
         
         // Meal time window bonus
         if ("meal".equals(act.getType())) {
-            String name = act.getName().toLowerCase();
-            if (name.contains("breakfast") && start >= 7 * 60 && start <= 9 * 60) delta += 200;
-            else if (name.contains("lunch") && start >= 11 * 60 + 30 && start <= 13 * 60) delta += 200;
-            else if (name.contains("dinner") && start >= 17 * 60 && start <= 19 * 60) delta += 200;
+            // ISSUE-014：生成的餐次名是中文（"午餐"/"晚餐"），原来只匹配 breakfast/lunch/dinner
+            // 三个英文子串 —— 中文名永远匹配不上，餐次恒走 -300 惩罚分支，等于"排餐次有罪"。
+            // 名称里没有线索时（有些餐次名是店名，如"老北京炸酱面"）再按所处时间窗判定。
+            String name = act.getName() == null ? "" : act.getName();
+            String lower = name.toLowerCase();
+            boolean breakfast = lower.contains("breakfast") || name.contains("早餐") || name.contains("早饭");
+            boolean lunch = lower.contains("lunch") || name.contains("午餐") || name.contains("午饭") || name.contains("中餐");
+            boolean dinner = lower.contains("dinner") || lower.contains("supper")
+                    || name.contains("晚餐") || name.contains("晚饭");
+
+            if (breakfast && start >= 7 * 60 && start <= 9 * 60) delta += 200;
+            else if (lunch && start >= 11 * 60 + 30 && start <= 13 * 60) delta += 200;
+            else if (dinner && start >= 17 * 60 && start <= 19 * 60) delta += 200;
+            else if (!breakfast && !lunch && !dinner
+                    && ((start >= 7 * 60 && start <= 9 * 60)
+                     || (start >= 11 * 60 + 30 && start <= 13 * 60)
+                     || (start >= 17 * 60 && start <= 19 * 60))) delta += 200;
             else delta -= 300;
         }
         
