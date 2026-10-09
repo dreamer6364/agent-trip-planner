@@ -22,7 +22,7 @@ class PlanningJobConsumerMultiDayTest {
     private final PlanningJobConsumer consumer = new PlanningJobConsumer(
             null, null, null, null, null, null, null,
             new com.tripplanner.worker.service.ItinerarySanitizer(),
-            null, null);
+            null, null, null);
 
     private static final LocalDateTime TRIP_START = LocalDateTime.of(2026, 5, 1, 9, 0);
 
@@ -45,7 +45,7 @@ class PlanningJobConsumerMultiDayTest {
                 act(2, "长城", "09:00", "12:00"),
                 act(3, "颐和园", "10:00", "12:00"));
 
-        List<ActivityVar> vars = consumer.convertLlmActivities(llmActivities, List.of(), TRIP_START);
+        List<ActivityVar> vars = consumer.convertLlmActivities(llmActivities, List.of(), TRIP_START, "TR1");
 
         assertThat(vars).hasSize(3);
         // 第 1 天 09:00 = 行程起点 -> 0 分钟；11:00 -> 120 分钟
@@ -64,7 +64,7 @@ class PlanningJobConsumerMultiDayTest {
     void shouldLandOnCorrectCalendarDay() {
         List<Map<String, Object>> llmActivities = List.of(act(3, "颐和园", "10:00", "12:00"));
 
-        List<ActivityVar> vars = consumer.convertLlmActivities(llmActivities, List.of(), TRIP_START);
+        List<ActivityVar> vars = consumer.convertLlmActivities(llmActivities, List.of(), TRIP_START, "TR1");
         int minutes = vars.get(0).getEarliestMin();
 
         assertThat(TRIP_START.plusMinutes(minutes)).isEqualTo(LocalDateTime.of(2026, 5, 3, 10, 0));
@@ -77,7 +77,7 @@ class PlanningJobConsumerMultiDayTest {
                 Map.of("name", "故宫", "type", "visit", "startTime", "10:00", "endTime", "12:00"),
                 Map.of("day", "x", "name", "天坛", "type", "visit", "startTime", "14:00", "endTime", "16:00"));
 
-        List<ActivityVar> vars = consumer.convertLlmActivities(llmActivities, List.of(), TRIP_START);
+        List<ActivityVar> vars = consumer.convertLlmActivities(llmActivities, List.of(), TRIP_START, "TR1");
 
         assertThat(vars.get(0).getEarliestMin()).isEqualTo(60);   // 10:00 - 09:00
         assertThat(vars.get(1).getEarliestMin()).isEqualTo(300);  // 14:00 - 09:00
@@ -88,7 +88,7 @@ class PlanningJobConsumerMultiDayTest {
     void shouldHandleCrossMidnight() {
         List<Map<String, Object>> llmActivities = List.of(act(1, "夜市", "23:30", "00:30"));
 
-        List<ActivityVar> vars = consumer.convertLlmActivities(llmActivities, List.of(), TRIP_START);
+        List<ActivityVar> vars = consumer.convertLlmActivities(llmActivities, List.of(), TRIP_START, "TR1");
 
         assertThat(vars.get(0).getLatestMin()).isGreaterThan(vars.get(0).getEarliestMin());
         assertThat(vars.get(0).getLatestMin() - vars.get(0).getEarliestMin()).isEqualTo(60);

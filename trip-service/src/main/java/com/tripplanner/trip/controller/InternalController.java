@@ -100,6 +100,20 @@ public class InternalController {
             String targetVersionId = (String) body.get("targetVersionId");
             List<Map<String, Object>> activityMaps = (List<Map<String, Object>>) body.get("activities");
 
+            // ISSUE-016：幂等兜底 —— 同一个规划任务（Kafka 重投 / worker 侧 Redis 守卫失效时）
+            // 只允许产出一个版本。重投命中已有版本就原样返回，不再 INSERT。
+            String taskId = taskIdOf(body);
+            if (taskId != null && targetVersionId == null) {
+                TripVersion existing = versionRepository.findLatestByTaskId(tripId, taskId);
+                if (existing != null) {
+                    log.warn("内部API: 任务 {} 已有版本 {}（幂等跳过，未新建）", taskId, existing.getId());
+                    return ResponseEntity.ok(Map.of(
+                            "versionId", existing.getId(),
+                            "versionNum", existing.getVersionNum(),
+                            "idempotent", true));
+                }
+            }
+
             // 反馈重规划：原地更新 createVersionFromFeedback 预建的目标版本（避免重复建版）
             if (targetVersionId != null && !targetVersionId.isBlank()) {
                 TripVersion target = versionRepository.findById(targetVersionId);
@@ -172,6 +186,21 @@ public class InternalController {
             log.error("内部API: 创建版本失败 tripId={}", tripId, e);
             return ResponseEntity.internalServerError().body(Map.of("error", e.getMessage()));
         }
+    }
+
+    /** 从 solverMeta 里取 worker 写入的规划任务 ID（ISSUE-016） */
+    @SuppressWarnings("unchecked")
+    private static String taskIdOf(Map<String, Object> body) {
+        Object solverMeta = body.get("solverMeta");
+        if (!(solverMeta instanceof Map<?, ?> meta)) {
+            return null;
+        }
+        Object v = meta.get("taskId");
+        if (v == null) {
+            return null;
+        }
+        String s = String.valueOf(v);
+        return s.isBlank() ? null : s;
     }
 
     /** 活动列表 → activity 行（版本级重建时先清后插） */

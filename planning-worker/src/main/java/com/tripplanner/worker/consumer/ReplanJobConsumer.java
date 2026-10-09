@@ -3,6 +3,7 @@ package com.tripplanner.worker.consumer;
 import com.tripplanner.common.util.JsonUtils;
 import com.tripplanner.worker.dto.SolverResult;
 import com.tripplanner.worker.service.GeocodeClient;
+import com.tripplanner.worker.service.PlanningIdempotencyService;
 import com.tripplanner.worker.service.PlanningOrchestrator;
 import com.tripplanner.worker.service.ProgressPublisher;
 import com.tripplanner.worker.service.ResultPersistService;
@@ -34,6 +35,8 @@ public class ReplanJobConsumer {
     private final ProgressPublisher progressPublisher;
     private final IncrementalReplanner incrementalReplanner;
     private final JsonUtils jsonUtils;
+    /** ISSUE-016：Kafka 重投去重（重规划同样会在 ack 前崩溃后重投） */
+    private final PlanningIdempotencyService idempotency;
 
     @KafkaListener(topics = "planning.replan.jobs", groupId = "${kafka.consumer.group.replan:planning-replan-group}", containerFactory = "kafkaListenerContainerFactory")
     public void handleReplanJob(Map<String, Object> job, Acknowledgment ack) {
@@ -45,6 +48,19 @@ public class ReplanJobConsumer {
         Object changes = job.get("changes");
 
         log.info("收到重规划任务: taskId={}, tripId={}, baseVersionId={}", taskId, tripId, baseVersionId);
+
+        // 0. ISSUE-016：幂等守卫（与 PlanningJobConsumer 同一套语义）
+        PlanningIdempotencyService.Claim claim = idempotency.tryClaim(taskId);
+        if (claim.status() == PlanningIdempotencyService.Status.DUPLICATE) {
+            log.info("重复投递，跳过（该任务已完成，已有版本 {}）: taskId={}", claim.versionId(), taskId);
+            ack.acknowledge();
+            return;
+        }
+        if (claim.status() == PlanningIdempotencyService.Status.IN_FLIGHT) {
+            log.warn("任务正在被其他消费者处理，跳过本次投递: taskId={}", taskId);
+            ack.acknowledge();
+            return;
+        }
 
         try {
             // 1. 发布进度
@@ -106,6 +122,9 @@ public class ReplanJobConsumer {
                 );
             }
 
+            // ISSUE-016：记下"这条任务已经产出过版本"，重投时直接跳过
+            idempotency.markDone(taskId, resultVersionId);
+
             // 8. 发布完成事件
             publishCompletedEvent(taskId, tripId, versionId, resultVersionId, result.getStats());
 
@@ -117,6 +136,8 @@ public class ReplanJobConsumer {
 
         } catch (Exception e) {
             log.error("重规划任务失败: taskId={}, error={}", taskId, e.getMessage(), e);
+            // ISSUE-016：释放租约，保证可重试的错误能被真正重试
+            idempotency.release(taskId, claim.token());
             publishFailedEvent(taskId, tripId, versionId, e.getMessage(), true);
             
             if (isRetryable(e)) {

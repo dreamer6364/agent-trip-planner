@@ -8,9 +8,11 @@ import com.tripplanner.worker.exception.LlmPlanningException;
 import com.tripplanner.worker.service.GeocodeClient;
 import com.tripplanner.worker.service.InputParsingClient;
 import com.tripplanner.worker.service.ItinerarySanitizer;
+import com.tripplanner.worker.service.PlanningIdempotencyService;
 import com.tripplanner.worker.service.PlanningOrchestrator;
 import com.tripplanner.worker.service.ProgressPublisher;
 import com.tripplanner.worker.service.ResultPersistService;
+import com.tripplanner.worker.util.ActivityIds;
 import com.tripplanner.worker.solver.HeuristicSolver;
 import com.tripplanner.worker.solver.IncrementalReplanner;
 import com.tripplanner.worker.solver.model.ActivityVar;
@@ -25,7 +27,6 @@ import org.springframework.stereotype.Component;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
-import java.util.UUID;
 import java.util.stream.Collectors;
 
 /**
@@ -47,6 +48,8 @@ public class PlanningJobConsumer {
     private final ItinerarySanitizer itinerarySanitizer;
     private final ObjectMapper objectMapper;
     private final JsonUtils jsonUtils;
+    /** ISSUE-016：Kafka 重投去重，避免同一任务产出多份行程版本 */
+    private final PlanningIdempotencyService idempotency;
 
     @KafkaListener(topics = "planning.jobs", groupId = "${kafka.consumer.group.planning:planning-worker-group}", containerFactory = "kafkaListenerContainerFactory")
     public void handlePlanningJob(Map<String, Object> job, Acknowledgment ack) {
@@ -55,6 +58,20 @@ public class PlanningJobConsumer {
         String versionId = (String) job.get("versionId");
         
         log.info("收到规划任务: taskId={}, tripId={}, versionId={}", taskId, tripId, versionId);
+
+        // 0. ISSUE-016：幂等守卫。Kafka 是 MANUAL_IMMEDIATE，落库后、ack 前崩溃或重平衡
+        //    会重投同一条消息；不去重就会为同一任务再造一份内容相同、ID 全异的版本。
+        PlanningIdempotencyService.Claim claim = idempotency.tryClaim(taskId);
+        if (claim.status() == PlanningIdempotencyService.Status.DUPLICATE) {
+            log.info("重复投递，跳过（该任务已完成，已有版本 {}）: taskId={}", claim.versionId(), taskId);
+            ack.acknowledge();
+            return;
+        }
+        if (claim.status() == PlanningIdempotencyService.Status.IN_FLIGHT) {
+            log.warn("任务正在被其他消费者处理，跳过本次投递: taskId={}（租约到期或看门狗超时后可重新领取）", taskId);
+            ack.acknowledge();
+            return;
+        }
 
         try {
             // 1. 发布进度: 开始
@@ -128,8 +145,9 @@ public class PlanningJobConsumer {
             List<ActivityVar> scheduledActivities = new java.util.ArrayList<>();
             String plannerMethod = "llm-direct";
             if (llmSuccess) {
-                scheduledActivities = itinerarySanitizer.sanitize(llmActivities,
-                        convertLlmActivities(llmActivities, geocodedActivities, tripStartDt), tripStartAbsMin);
+                scheduledActivities = itinerarySanitizer.sanitize(tripId, llmActivities,
+                        convertLlmActivities(llmActivities, geocodedActivities, tripStartDt, tripId),
+                        tripStartAbsMin);
             } else {
                 log.warn("LLM 行程规划未返回可用结果: taskId={}, success={}, activities={}",
                         taskId, itineraryResult.get("success"), llmActivities.size());
@@ -139,7 +157,7 @@ public class PlanningJobConsumer {
             //     而不是把空行程当成"规划完成"糊弄过去
             if (scheduledActivities.isEmpty()) {
                 progressPublisher.publishProgress(taskId, tripId, 75, "FALLBACK_SOLVE", "AI 结果不可用，改用启发式求解");
-                scheduledActivities = itinerarySanitizer.sanitizeByDay(
+                scheduledActivities = itinerarySanitizer.sanitizeByDay(tripId,
                         solveWithHeuristic(problem, geocodedActivities, travelMatrix, taskId, tripId), tripStartAbsMin);
                 plannerMethod = "heuristic-fallback";
             }
@@ -164,6 +182,8 @@ public class PlanningJobConsumer {
             String resultVersionId = persistService.persistResult(
                     tripId, versionId, taskId, scheduledActivities, stats
             );
+            // ISSUE-016：记下"这条任务已经产出过版本"，重投时直接跳过
+            idempotency.markDone(taskId, resultVersionId);
 
             // 10. 完成
             publishCompletedEvent(taskId, tripId, versionId, resultVersionId, stats);
@@ -175,7 +195,10 @@ public class PlanningJobConsumer {
             ack.acknowledge();
         } catch (Exception e) {
             log.error("规划任务失败: taskId={}, error={}", taskId, e.getMessage(), e);
-            
+
+            // ISSUE-016：释放本次租约，否则 Kafka 重投时会被自己的 RUNNING 标记挡掉，重试形同虚设
+            idempotency.release(taskId, claim.token());
+
             // 发布失败事件
             publishFailedEvent(taskId, tripId, versionId, e.getMessage(), true);
             
@@ -277,7 +300,8 @@ public class PlanningJobConsumer {
             int duration = place.get("preferredDurationMin") != null ? ((Number) place.get("preferredDurationMin")).intValue() : getDefaultDuration(type);
 
             ActivityVar act = ActivityVar.builder()
-                    .id(UUID.randomUUID().toString().replace("-", ""))
+                    // ISSUE-016：内容寻址 ID（原来每次 randomUUID，重投后同一景点 ID 全异）
+                    .id(ActivityIds.deterministic(tripId, 1, 0, name))
                     .seq(seq++)
                     .name(name)
                     .type(type)
@@ -299,7 +323,7 @@ public class PlanningJobConsumer {
             int duration = meal.get("durationMin") != null ? ((Number) meal.get("durationMin")).intValue() : 90;
 
             ActivityVar act = ActivityVar.builder()
-                    .id(UUID.randomUUID().toString().replace("-", ""))
+                    .id(ActivityIds.deterministic(tripId, 1, getMealWindowStart(type), type + "餐"))
                     .seq(seq++)
                     .name(type + "餐")
                     .type("meal")
@@ -445,7 +469,8 @@ public class PlanningJobConsumer {
     @SuppressWarnings("unchecked")
     List<ActivityVar> convertLlmActivities(List<Map<String, Object>> llmActivities,
                                            List<ActivityVar> geocodedActivities,
-                                           java.time.LocalDateTime tripStart) {
+                                           java.time.LocalDateTime tripStart,
+                                           String tripId) {
         List<ActivityVar> result = new java.util.ArrayList<>();
         int seq = 0;
 
@@ -486,7 +511,8 @@ public class PlanningJobConsumer {
             boolean isTransit = "transit".equals(type);
 
             ActivityVar act = ActivityVar.builder()
-                    .id(java.util.UUID.randomUUID().toString().replace("-", ""))
+                    // ISSUE-016：内容寻址 ID，重复消费产出同一批 ID（原来每次都 randomUUID）
+                    .id(ActivityIds.deterministic(tripId, day, startMin, name))
                     .seq(seq++)
                     .name(name)
                     .type(isMeal ? "meal" : isTransit ? "transit" : "visit")

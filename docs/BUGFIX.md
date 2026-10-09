@@ -11,6 +11,28 @@ TripForge 的所有 Bug 修复都会记录在此文件中。
 
 ---
 
+## [1.38.16] - 2026-10-09
+
+### 修复 P0 数据-一致性缺陷 ISSUE-016：Kafka 重复消费无幂等，同一任务产生多份行程版本
+
+- **问题描述**：消费者 `AckMode.MANUAL_IMMEDIATE`，落库后、ack 前崩溃或重平衡会重投同一条
+  消息；全链路没有 taskId 去重，落库是纯 INSERT（`version_num = max+1`），
+  活动 ID 又是每次 `UUID.randomUUID()`。
+- **影响**：同一 trip 出现多个内容相同、ID 全异的版本，重复版本持续累积；随机 ID 也让
+  "两次结果是否同一份"无从判断，版本 diff 与增量重规划的对位关系失效。
+- **修复方案**：三层防御 —— ① worker 侧新增 `PlanningIdempotencyService`（Redis
+  `SET NX` 租约 + `DONE:{versionId}` 完成标记，命中即跳过并 ack；失败释放自己的租约；
+  Redis 不可用 fail-open）；② 活动 ID 改为内容寻址 `SHA-256(tripId|day|startMin|name)`；
+  ③ `ResultPersistService` 把 taskId 写进 `solverMeta`，trip-service `createVersion`
+  按 `JSON_EXTRACT(solver_meta,'$.taskId')` 查已有版本并原样返回（数据库级兜底，无新增列）。
+- **验证**：新增 `PlanningIdempotencyServiceTest` 9 例、`PlanningJobConsumerIdempotencyTest`
+  5 例、`InternalControllerIdempotencyTest` 4 例；planning-worker 40/40、common-module 61/61、
+  trip-service 82/82，全模块 compile BUILD SUCCESS；真实 MySQL 上验证"按 taskId 命中已有版本"
+  与 `solver_meta` 为 NULL 时查询不报错（验证数据已清理）。
+- **注意**：① IN_FLIGHT 分支目前是"跳过 + ack"，原持有者真挂了要等 15 分钟租约到期或
+  看门狗兜底，不会立即重跑；② `InternalController.updateTaskStatus` 仍是空实现（只打日志），
+  任务状态回写实际没落库，建议单开 issue。
+
 ## [1.38.15] - 2026-10-09
 
 ### 修复 P0 功能-正确性缺陷 ISSUE-015：多天行程时间全部塌缩到第 1 天

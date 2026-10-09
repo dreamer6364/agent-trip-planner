@@ -67,12 +67,15 @@ public class ResultPersistService {
             versionData.put("routes", buildRoutes(activities));
             versionData.put("conflicts", List.of());
             versionData.put("stats", buildStats(activities));
+            // ISSUE-016：带上 taskId —— trip-service 的 createVersion 据此查找"这个任务
+            // 是否已经产出过版本"，作为 Redis 幂等守卫之外的最后一道数据库级兜底
             versionData.put("solverMeta", Map.of(
                     "solveTimeMs", solverStats.getOrDefault("solveTimeMs", 0),
                     "iterations", solverStats.getOrDefault("iterations", 0),
                     "objectiveValue", solverStats.getOrDefault("objectiveValue", 0),
                     "solverStatus", solverStats.getOrDefault("status", "COMPLETED"),
-                    "algorithm", solverStats.getOrDefault("algorithm", "LLM")
+                    "algorithm", solverStats.getOrDefault("algorithm", "LLM"),
+                    "taskId", taskId == null ? "" : taskId
             ));
             versionData.put("status", "completed");
 

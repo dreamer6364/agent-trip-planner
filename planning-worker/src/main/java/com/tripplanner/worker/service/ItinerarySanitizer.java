@@ -1,6 +1,7 @@
 package com.tripplanner.worker.service;
 
 import com.tripplanner.worker.solver.model.ActivityVar;
+import com.tripplanner.worker.util.ActivityIds;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
@@ -11,7 +12,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
-import java.util.UUID;
 
 /**
  * LLM 行程结果的落库前校验与修补（ISSUE-014）
@@ -57,14 +57,12 @@ public class ItinerarySanitizer {
     }
 
     /**
-     * @param llmActivities      LLM 返回的原始活动（用于取 day 字段）
-     * @param converted          由 {@code llmActivities} 转换得到的活动变量（两者一一对应）
-     * @param tripStartMinOfDay  行程起点在当天中的分钟数（如 09:00 → 540）。
-     *                           落库用的是"相对行程起点的分钟数"，而 21:00 约束与补餐次
-     *                           必须按"当天中的时刻"判断，故内部先折算成绝对分钟再折算回去。
-     * @return 去重 / 截断 / 补餐次并重排 seq 之后的列表
+     * @param tripId 行程 ID —— ISSUE-016：补出来的餐次 ID 也要内容寻址，
+     *               重复消费时产出的 ID 才能与上一次完全一致
+     * @see #sanitize(List, List, int)
      */
-    public List<ActivityVar> sanitize(List<Map<String, Object>> llmActivities,
+    public List<ActivityVar> sanitize(String tripId,
+                                      List<Map<String, Object>> llmActivities,
                                       List<ActivityVar> converted,
                                       int tripStartMinOfDay) {
         if (converted == null || converted.isEmpty()) {
@@ -76,10 +74,24 @@ public class ItinerarySanitizer {
                 .toList();
         List<DayAct> deduped = dedupeSameDaySameName(acts);
         List<DayAct> inTime = clampToDayEnd(deduped);
-        List<DayAct> withMeals = ensureDailyMeals(inTime);
+        List<DayAct> withMeals = ensureDailyMeals(inTime, tripId);
         return reindex(withMeals).stream()
                 .map(act -> shift(act, -tripStartMinOfDay))
                 .toList();
+    }
+
+    /**
+     * @param llmActivities      LLM 返回的原始活动（用于取 day 字段）
+     * @param converted          由 {@code llmActivities} 转换得到的活动变量（两者一一对应）
+     * @param tripStartMinOfDay  行程起点在当天中的分钟数（如 09:00 → 540）。
+     *                           落库用的是"相对行程起点的分钟数"，而 21:00 约束与补餐次
+     *                           必须按"当天中的时刻"判断，故内部先折算成绝对分钟再折算回去。
+     * @return 去重 / 截断 / 补餐次并重排 seq 之后的列表
+     */
+    public List<ActivityVar> sanitize(List<Map<String, Object>> llmActivities,
+                                      List<ActivityVar> converted,
+                                      int tripStartMinOfDay) {
+        return sanitize("", llmActivities, converted, tripStartMinOfDay);
     }
 
     /**
@@ -87,6 +99,11 @@ public class ItinerarySanitizer {
      * {@code day = 1 + (minutes + tripStartMinOfDay) / 1440}
      */
     public List<ActivityVar> sanitizeByDay(List<ActivityVar> converted, int tripStartMinOfDay) {
+        return sanitizeByDay("", converted, tripStartMinOfDay);
+    }
+
+    /** @see #sanitizeByDay(List, int) */
+    public List<ActivityVar> sanitizeByDay(String tripId, List<ActivityVar> converted, int tripStartMinOfDay) {
         if (converted == null || converted.isEmpty()) {
             return List.of();
         }
@@ -94,7 +111,7 @@ public class ItinerarySanitizer {
                 .map(a -> Map.<String, Object>of("day",
                         1 + (Math.max(0, a.getEarliestMin() + tripStartMinOfDay) / MINUTES_PER_DAY)))
                 .toList();
-        return sanitize(raw, converted, tripStartMinOfDay);
+        return sanitize(tripId, raw, converted, tripStartMinOfDay);
     }
 
     private static ActivityVar shift(ActivityVar act, int offsetMinutes) {
@@ -168,7 +185,7 @@ public class ItinerarySanitizer {
 
     // ------------------------------------------------------------- 3. 餐次保底
 
-    private List<DayAct> ensureDailyMeals(List<DayAct> acts) {
+    private List<DayAct> ensureDailyMeals(List<DayAct> acts, String tripId) {
         if (acts.isEmpty()) {
             return acts;
         }
@@ -189,11 +206,11 @@ public class ItinerarySanitizer {
         for (Integer day : days) {
             int dayBase = dayBaseOf(acts, day);
             if (!present.contains(day + "#lunch")) {
-                result.add(new DayAct(day, buildMeal("午餐", "lunch", dayBase + LUNCH_START, LUNCH_DURATION)));
+                result.add(new DayAct(day, buildMeal(tripId, day, "午餐", dayBase + LUNCH_START, LUNCH_DURATION)));
                 log.info("补齐缺失的午餐: day={}", day);
             }
             if (!present.contains(day + "#dinner")) {
-                result.add(new DayAct(day, buildMeal("晚餐", "dinner", dayBase + DINNER_START, DINNER_DURATION)));
+                result.add(new DayAct(day, buildMeal(tripId, day, "晚餐", dayBase + DINNER_START, DINNER_DURATION)));
                 log.info("补齐缺失的晚餐: day={}", day);
             }
         }
@@ -214,9 +231,10 @@ public class ItinerarySanitizer {
         return min - minuteOfDay(min);
     }
 
-    private ActivityVar buildMeal(String name, String mealType, int startMin, int durationMin) {
+    private ActivityVar buildMeal(String tripId, int day, String name, int startMin, int durationMin) {
         return ActivityVar.builder()
-                .id(UUID.randomUUID().toString().replace("-", ""))
+                // ISSUE-016：内容寻址 ID（原来 randomUUID，重复消费后同一餐次 ID 全异）
+                .id(ActivityIds.deterministic(tripId, day, startMin, name))
                 .name(name)
                 .type("meal")
                 .priority("must")

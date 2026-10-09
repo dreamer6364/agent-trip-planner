@@ -50,6 +50,25 @@ public interface TripVersionRepository extends BaseMapper<TripVersion> {
     TripVersion findById(@Param("versionId") String versionId);
 
     /**
+     * 按规划任务 ID 查找该任务已产出的版本（ISSUE-016 幂等兜底）
+     *
+     * <p>Kafka 重投时 worker 侧的 Redis 守卫可能已经过期或 Redis 不可用，
+     * 这里用 {@code solver_meta.$.taskId} 在数据库层面兜住最后一关：
+     * 同一个 taskId 只应对应一个版本。</p>
+     *
+     * <p>无索引、按 trip_id 扫描该行程的全部版本（量级很小），可接受。
+     * solver_meta 是 JSON 列，NULL 时 JSON_EXTRACT 返回 NULL，不会报错。</p>
+     */
+    @Select("""
+        SELECT * FROM trip_versions
+        WHERE trip_id = #{tripId}
+          AND JSON_UNQUOTE(JSON_EXTRACT(solver_meta, '$.taskId')) = #{taskId}
+        ORDER BY version_num DESC
+        LIMIT 1
+        """)
+    TripVersion findLatestByTaskId(@Param("tripId") String tripId, @Param("taskId") String taskId);
+
+    /**
      * 查询版本树 (父版本及其子版本)
      */
     @Select("SELECT * FROM trip_versions WHERE trip_id = #{tripId} AND (id = #{versionId} OR parent_version_id = #{versionId}) ORDER BY version_num")

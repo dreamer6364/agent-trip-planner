@@ -7,6 +7,7 @@ import com.tripplanner.worker.exception.LlmPlanningException;
 import com.tripplanner.worker.service.GeocodeClient;
 import com.tripplanner.worker.service.InputParsingClient;
 import com.tripplanner.worker.service.ItinerarySanitizer;
+import com.tripplanner.worker.service.PlanningIdempotencyService;
 import com.tripplanner.worker.service.PlanningOrchestrator;
 import com.tripplanner.worker.service.ProgressPublisher;
 import com.tripplanner.worker.service.ResultPersistService;
@@ -64,6 +65,8 @@ class PlanningJobConsumerLlmFailureTest {
     private IncrementalReplanner replanner;
     @Mock
     private Acknowledgment ack;
+    @Mock
+    private PlanningIdempotencyService idempotency;
 
     private PlanningJobConsumer consumer;
 
@@ -76,8 +79,10 @@ class PlanningJobConsumerLlmFailureTest {
         consumer = new PlanningJobConsumer(
                 orchestrator, geocodeClient, inputParsingClient, persistService, progressPublisher,
                 heuristicSolver, replanner, new ItinerarySanitizer(),
-                new ObjectMapper(), new JsonUtils(new ObjectMapper()));
+                new ObjectMapper(), new JsonUtils(new ObjectMapper()), idempotency);
 
+        // 默认首次投递（领取成功）
+        given(idempotency.tryClaim(anyString())).willReturn(claim(PlanningIdempotencyService.Status.ACQUIRED, null));
         given(inputParsingClient.parseInput(anyString(), anyString(), anyString(), anyString()))
                 .willReturn(Map.of(
                         "city", "北京",
@@ -89,6 +94,10 @@ class PlanningJobConsumerLlmFailureTest {
                 .willReturn(TravelMatrix.builder().size(1).build());
         given(persistService.persistResult(anyString(), anyString(), anyString(), any(), any()))
                 .willReturn("V2");
+    }
+
+    private static PlanningIdempotencyService.Claim claim(PlanningIdempotencyService.Status status, String versionId) {
+        return new PlanningIdempotencyService.Claim(status, "tok", versionId);
     }
 
     private static Map<String, Object> job() {
@@ -122,6 +131,8 @@ class PlanningJobConsumerLlmFailureTest {
         verify(progressPublisher).publishProgress("T1", "TR1", 75, "FALLBACK_SOLVE", "AI 结果不可用，改用启发式求解");
         verify(progressPublisher).publishProgress("T1", "TR1", 100, "COMPLETED", "规划完成");
         verify(ack).acknowledge();
+        // ISSUE-016：成功后写入完成标记，重投时据此跳过
+        verify(idempotency).markDone("T1", "V2");
     }
 
     @Test
@@ -139,6 +150,8 @@ class PlanningJobConsumerLlmFailureTest {
         verify(persistService, never()).persistResult(anyString(), anyString(), anyString(), any(), any());
         verify(progressPublisher).publishFailedEvent(eq("T1"), eq("TR1"), eq("V1"), anyString(), eq(true));
         verify(ack, never()).acknowledge();
+        // ISSUE-016：失败必须释放租约，否则 Kafka 重投会被自己的 RUNNING 标记挡掉
+        verify(idempotency).release(eq("T1"), anyString());
     }
 
     @Test

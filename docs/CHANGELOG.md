@@ -11,6 +11,22 @@ TripForge 的所有重要变更都会记录在此文件中。
 
 ---
 
+## [1.38.16] - 2026-10-09
+
+### 修复（ISSUE-016，P0）
+
+- **planning-worker**：新增 `PlanningIdempotencyService`，以 taskId 为幂等键在 Redis 上打
+  "运行租约 + 完成标记"。Kafka `MANUAL_IMMEDIATE` 下的重投（崩溃/重平衡）命中 `DONE:*`
+  即跳过并 ack（连 LLM 都不再调用）；失败时释放自己的租约，保证可重试错误能真正重试。
+  `PlanningJobConsumer` 与 `ReplanJobConsumer` 均接入；Redis 不可用 fail-open。
+- **planning-worker**：活动 ID 改为内容寻址（新增 `ActivityIds`，
+  `SHA-256(tripId|day|startMin|name)`），替换 `convertLlmActivities` /
+  `buildActivitiesFromParsed` / `ItinerarySanitizer.buildMeal` 三处 `randomUUID`，
+  重复消费产出逐字节一致的活动。
+- **trip-service**：`InternalController.createVersion` 按 `solver_meta.$.taskId` 幂等 ——
+  同一任务已有版本时返回原版本（带 `idempotent=true`）而不 INSERT，作为 Redis 守卫之外的
+  数据库级兜底；无新增列、无需迁移。
+
 ## [1.38.15] - 2026-10-09
 
 ### 功能正确性修复（ISSUE-015，P0）：多天行程不再塌缩到第 1 天
