@@ -11,6 +11,32 @@ TripForge 的所有 Bug 修复都会记录在此文件中。
 
 ---
 
+## [1.38.18] - 2026-10-09
+
+### 修复 P1 功能-阻塞缺陷 ISSUE-018：ActivityRepository.insertBatch / deleteByVersionId 无 SQL 绑定
+
+- **问题描述**：两个方法既没有 `@Insert`/`@Delete` 注解，项目里也没有任何 mapper XML
+  （`trip-service/src/main/resources` 下只有 `application.yml`），而 MyBatis-Plus 的
+  `BaseMapper` 不含 `insertBatch`。MyBatis 是懒解析的 —— 启动期不报错，
+  只在真正调用时抛 `BindingException: Invalid bound statement`。
+- **影响**：`forkFromVersion → copyActivities → insertBatch` 是分支行程的唯一写入路径，
+  调用 `POST /api/trips/{id}/versions/{n}/fork` 必现 500，分支功能整体不可用。
+- **修复方案**：`insertBatch` 显式写成一条多值 `INSERT`（`<script><foreach>`），列清单按
+  `Activity` 实体与 `activities` 表逐列对齐，`created_at` 交给列的默认值；
+  `deleteByVersionId` 补 `@Delete`。顺带把 `activities.slogan` 补进 01_schema 与 04 幂等迁移
+  （实体有该字段而建表脚本没有，缺列时任何批量写入都会 Unknown column），
+  并新增 `MapperSqlBindingGuardTest` 作为该类缺陷的永久回归闸门。
+- **验证**：用修复前的 `ActivityRepository.java`（git HEAD 版本）跑同一组用例 → 3 例
+  2 失败 1 报错（`hasStatement` 为 false）；修复后 3/3 通过。全新库按 init-sql 建库后
+  真实执行 3 行批量插入 + 按版本删除 → inserted=3、created_at 自动填充、删除后 0 行。
+  新增 `ActivityRepositorySqlBindingTest` 3 例 + `TripVersionServiceForkActivitiesTest` 3 例；
+  trip-service 89/89、common 61/61，8 模块 compile BUILD SUCCESS。
+- **注意**：04 迁移已在存量库 `trip_planner` 上实际执行（`slogan` 已存在故跳过，幂等验证通过）；
+  `MapperSqlBindingGuardTest` 只覆盖 trip-service 的 repository 包，其余模块未纳入扫描。
+  `poi_location` 三方类型不一致（schema POINT / 实体 String / 线上 varchar）留给 ISSUE-037。
+
+---
+
 ## [1.38.17] - 2026-10-09
 
 ### 修复 P0 前端-资源泄漏缺陷 ISSUE-017：PlanningPage 卸载后产生永不停止的 2 秒轮询

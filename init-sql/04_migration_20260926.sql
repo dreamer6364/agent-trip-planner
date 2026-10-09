@@ -101,6 +101,12 @@ CALL `tp_add_column_if_absent`('planning_tasks', 'updated_at',
 CALL `tp_add_column_if_absent`('planning_tasks', 'version',
     "`version` BIGINT NOT NULL DEFAULT 0");
 
+-- ---- 4. activities: ISSUE-018 / ISSUE-037 —— 实体有 slogan 字段而早期建表语句没有，
+--         MyBatis-Plus 生成的 insert 与 ActivityRepository.insertBatch 都会带上该列，
+--         缺列时活动项无法落库（分支、规划结果保存均受影响）。类型与线上一致用 VARCHAR(500)。
+CALL `tp_add_column_if_absent`('activities', 'slogan',
+    "`slogan` VARCHAR(500) NULL COMMENT '活动个性化签名（由 SloganService 生成）'");
+
 DROP PROCEDURE IF EXISTS `tp_add_column_if_absent`;
 
 SELECT 'Schema migration 20260926 applied (idempotent).' AS message;

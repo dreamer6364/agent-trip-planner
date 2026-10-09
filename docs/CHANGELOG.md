@@ -11,6 +11,28 @@ TripForge 的所有重要变更都会记录在此文件中。
 
 ---
 
+## [1.38.18] - 2026-10-09
+
+### 修复（ISSUE-018，P1，分支行程整体不可用）
+
+- **trip-service / ActivityRepository**：`insertBatch` / `deleteByVersionId` 补齐 SQL 绑定。
+  这两个方法此前既无 `@Insert`/`@Delete` 注解、项目里也没有任何 mapper XML（resources 下
+  只有 `application.yml`），而 MyBatis-Plus 的 `BaseMapper` 不含 `insertBatch`；MyBatis 懒解析
+  让它在启动期完全静默，只在 `forkFromVersion → copyActivities` 调用时抛
+  `BindingException: Invalid bound statement` → **POST /api/trips/{id}/versions/{n}/fork 必现 500**。
+  - `insertBatch` 写成一条多值 `INSERT`（`<script><foreach>`），列清单与 `Activity` 实体、
+    `activities` 表逐列对齐；`created_at` 交给列的默认值 `CURRENT_TIMESTAMP(6)`
+  - `deleteByVersionId` 补 `@Delete`
+- **init-sql**：`activities` 补 `slogan VARCHAR(500)` 列（01_schema + 04 幂等迁移第 4 节）。
+  实体有该字段而建表脚本没有，缺列时任何批量写入都会 `Unknown column 'slogan'`（与 ISSUE-037 同源）
+- **回归闸门**：新增 `MapperSqlBindingGuardTest`，扫描 repository 包下所有 `@Mapper` 接口并逐个
+  断言方法已注入语句 —— 把"写了方法却没 SQL"这类启动期隐身缺陷永久钉死
+- **验证**：修复前同一组用例 3 例全失败/报错、修复后通过；全新库按 init-sql 建库后真实执行
+  3 行批量插入与按版本删除（created_at 自动填充、删除后 0 行）；新增
+  `ActivityRepositorySqlBindingTest` 3 例 + `TripVersionServiceForkActivitiesTest` 3 例
+  （换 id / 换 versionId / 顺序不变 / 空列表不批插）；trip-service 89/89、common 61/61，
+  8 模块 compile BUILD SUCCESS
+
 ## [1.38.17] - 2026-10-09
 
 ### 修复（ISSUE-017，P0，前端资源泄漏）

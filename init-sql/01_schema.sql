@@ -104,6 +104,9 @@ CREATE TABLE IF NOT EXISTS `activities` (
     `transport_mode` VARCHAR(20) NULL COMMENT '到达该地点的交通方式',
     `travel_duration_min` INT NULL COMMENT '从上一地点的在途时长（分钟）',
     `notes` TEXT NULL,
+    -- ISSUE-018/ISSUE-037: Activity 实体有 slogan 字段，MyBatis-Plus 生成的 INSERT 必然带上该列，
+    -- 早期版本的建表语句却没有定义 -> 全新建库后活动项落库直接 Unknown column 'slogan'。
+    `slogan` VARCHAR(500) NULL COMMENT '活动个性化签名（由 SloganService 生成）',
     `created_at` TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
     INDEX `idx_version_seq` (`version_id`, `seq`),
     INDEX `idx_scheduled_time` (`scheduled_start`, `scheduled_end`),
