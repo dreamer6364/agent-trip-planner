@@ -11,6 +11,39 @@ TripForge 的所有 Bug 修复都会记录在此文件中。
 
 ---
 
+## [1.38.5] - 2026-10-09
+
+### 修复 P0 安全-可用性缺陷 ISSUE-005：限流体系从未挂载，且挂载后因 Redis 版本差异仍会静默失效
+
+- **问题描述**：`RateLimiterConfig` 里三档限流器（default/auth/api）与三个 KeyResolver 定义完整，但 `RouteConfig` 的 5 条路由一条都没挂 `requestRateLimiter`（`application.yml` 的 `default-filters` 只对 YAML 路由生效，Java DSL 路由必须逐条挂）。于是 `application.yml` 精心配置的 auth 10/s 从未产生过一个 429：对 `/api/auth/login` 连打 1000 次也不会被拦 —— 叠加 ISSUE-024（登录无失败计数）构成无节制的密码爆破面；`/api/agent/**` 不限流意味着 AI 规划接口可被无限调用造成成本放大。
+- **根因**：
+  1. **过滤器未挂载**：`RouteConfig` 每条路由只有 `.filters(f -> f.addRequestHeader(...))`，没有任何限流过滤器；限流器 bean 无人消费，等同于死代码。
+  2. **（挂载后暴露的第二层根因）SCG 自带 `RedisRateLimiter` 在 Redis 3.x 上必然失效且静默放行**：
+     - 内置脚本 `META-INF/scripts/request_rate_limiter.lua` 首行 `redis.replicate_commands()` —— 该函数 Redis 3.2 才有，3.0.x 直接报 `attempt to call field 'replicate_commands' (a nil value)`；
+     - `RedisRateLimiter.isAllowed()` 固定把 `now` 传成**空串**，脚本只能回退 `redis.call('TIME')`，而 Redis 3.0 禁止脚本调用非确定性命令 —— `Write commands not allowed after non deterministic commands`；
+     - 关键在于**失败方式**：SCG 对脚本异常是内部 `onErrorResume` 成 `allowed=true, remaining=-1`，异常不冒泡、不打印 WARN。表现就是「路由已挂、配置齐全、`X-RateLimit-*` 头也在，但永远不拒绝」，压测 429=0 且日志安静 —— 本次排查中最难定位的一环（只能靠 `X-RateLimit-Remaining=-1` 这个哨兵值反推）。
+- **修复方案**：
+  1. **逐条挂载**：`RouteConfig` 5 条路由按敏感度分档 —— auth-service → auth 档 + `authKeyResolver`（直指密码爆破面）；trip / plan（含 `/api/agent/**`）→ api 档 + `userKeyResolver`（登录用户走 user 维度，未登录回退 IP，抑制 AI 接口成本放大）；notification 与 `/ws/**` → 默认档 + `ipKeyResolver`。拒绝码统一 429。
+  2. **自实现限流器**：新增 `RedisTokenBucketRateLimiter` + `scripts/token_bucket.lua`（去掉 `replicate_commands()`，时间戳由应用侧作为入参传入，脚本内不再调用 TIME），彻底摆脱 Redis 版本耦合。
+  3. **让失败可见**：限流器内部**不吞异常**，交给 `ResilientRateLimiter` 统一 fail-open + 降频 WARN（30s 一条，含限流器名与 routeId）。限流是"尽力而为"的防护，Redis 挂掉应放行而不是把全站打成 5xx；但"放行"必须伴随告警，不能像原来那样无声无息。
+- **涉及文件**：修改 `gateway/.../config/RateLimiterConfig.java`、`gateway/.../config/RouteConfig.java`、`gateway/.../config/ResilientRateLimiter.java`；新增 `gateway/.../config/RedisTokenBucketRateLimiter.java`、`gateway/src/main/resources/scripts/token_bucket.lua`；新增测试 `RedisTokenBucketRateLimiterTest`（7 例）、`RateLimiterMountTest`（7 例）、`RateLimiterConfigTest`（10 例）。
+- **验证方式与结果（2026-10-09）**：
+
+| 验证项 | 结果 |
+|--------|------|
+| `mvn -o -pl gateway -am test` | BUILD SUCCESS：gateway **39/39**（`ActuatorSecurityTest` 10 + `RateLimiterConfigTest` 10 + `RateLimiterMountTest` 7 + `RedisTokenBucketRateLimiterTest` 7 + `JwtAuthenticationFilterTest` 5）、common-module **21/21** ✅ |
+| 修复前复现（HEAD `564f090` 源码打包的对照实例，端口 8096；日志 `logs/issue005/before.log`） | 并发 20 × 260 次：`POST /api/auth/login` **429=0**、`GET /api/trips/1` **429=0**、`GET /api/notifications/unread` **429=0** ❌ 无限流 |
+| 修复后同脚本对照（端口 8096，日志 `logs/issue005/after.log`） | `auth`（10/s，桶 20）**429=240** / 放行 20；`api`（50/s，桶 100）**429=219**；`default`（100/s，桶 200）**429=168** —— 与令牌桶容量吻合 ✅ 限流生效 |
+| 降级告警 | 修复后日志中「限流器不可用」告警 **0** 条（说明脚本在 Redis 3.0.504 上正常执行）✅ |
+| 根因复核（Redis 直连探针） | `redis_version:3.0.504`；上游脚本 `EVAL` → `attempt to call field 'replicate_commands'`；去掉该行后 `now` 有值时 `[1,19]` 正常、`now` 为空串时 `Write commands not allowed after non deterministic commands` —— 两处根因均实测复现 ✅ |
+| 回归 | 全模块 `mvn -o -DskipTests compile` BUILD SUCCESS；改动仅限 gateway，未触碰其它服务 ✅ |
+
+- **说明 / 环境注意**：
+  - 本机 Redis 为 **3.0.504**（Windows 版），`docker-compose.yml` 用的是 `redis:7-alpine`。上游脚本在 7.x 上本可正常工作，但自实现版本对 3.0 / 7.x 都成立，消除了"环境不一致导致防护静默失效"这一类隐患。
+  - 本机验证需显式 `-Dspring.redis.host=127.0.0.1`：Java 解析 `localhost` 会优先走 IPv6 `::1`，而该 Redis 只监听 IPv4，否则表现为 `Unable to connect to localhost/<unresolved>:6379`（与本次改动无关的环境问题）。
+  - 时间源取应用侧时钟而非 Redis 时钟（省一次 TIME 往返）；多节点部署若存在明显时钟偏移，令牌补充速率会有偏差 —— 令牌桶为近似计数语义，可接受；若将来要求严格对齐，可改为先取 Redis `TIME` 再执行脚本。
+- **关联记录**：`issues/closed/ISSUE-005.md`
+
 ## [1.38.4] - 2026-10-09
 
 ### 修复 P0 配置漏洞 ISSUE-004：网关 Actuator 完全开放，可枚举内部拓扑并动态注入恶意路由

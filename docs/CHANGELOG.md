@@ -11,6 +11,16 @@ TripForge 的所有重要变更都会记录在此文件中。
 
 ---
 
+## [1.38.5] - 2026-10-09
+
+### 安全修复（ISSUE-005，P0）：网关限流真正挂载并生效 —— 三档令牌桶 + 自实现 Redis 限流器
+
+- **路由挂载**：`RouteConfig` 5 条路由逐条挂 `requestRateLimiter`（`default-filters` 只对 YAML 路由生效，Java DSL 必须逐条挂）—— auth-service 用 auth 档（10/s，authKeyResolver）、trip/plan（含 `/api/agent/**`）用 api 档（50/s，userKeyResolver）、notification 与 `/ws/**` 用默认档（100/s，ipKeyResolver）
+- **不再使用 SCG 自带 `RedisRateLimiter`**：新增 `RedisTokenBucketRateLimiter` + `scripts/token_bucket.lua`。原因是该组件在 Redis 3.x 上有**两处硬性不兼容且失败方式为静默放行**：① 内置脚本首行 `redis.replicate_commands()` 是 Redis 3.2+ 才有的函数；② `isAllowed()` 固定把 `now` 传空串，脚本只能回退 `redis.call('TIME')`，而 Redis 3.0 禁止脚本调用非确定性命令（"Write commands not allowed after non deterministic commands"）。两者叠加 → 限流永远 fail-open，日志零告警
+- **时间戳由应用侧传入**：脚本内不再调用 TIME，每请求仍只一次 Redis 往返；代价是多节点时钟偏移会影响补充速率（令牌桶为近似语义，秒级偏差可接受）
+- **失败不再静默**：底层异常不在限流器内部吞掉，统一交给 `ResilientRateLimiter` 做 fail-open 并**降频告警**（30s 一条）；限流属"尽力而为"防护，Redis 故障应放行而非拒绝全部流量，但必须可见
+- **验证**：`mvn -o -pl gateway -am test` **39/39**（新增 `RedisTokenBucketRateLimiterTest` 7 例 + `RateLimiterMountTest` 7 例 + `RateLimiterConfigTest` 10 例）；真实网关 before/after 对照（并发 20 × 260 次）：修复前三档 **429=0**，修复后 **429=240 / 219 / 168**（详见 `docs/BUGFIX.md` 1.38.5 与 `issues/closed/ISSUE-005.md`）
+
 ## [1.38.4] - 2026-10-09
 
 ### 安全修复（ISSUE-004，P0）：网关 Actuator 收敛为「仅 health 匿名 + 其余 ADMIN」，并关闭 gateway 路由读写端点
