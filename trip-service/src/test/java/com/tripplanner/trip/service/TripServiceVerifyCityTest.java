@@ -56,7 +56,7 @@ class TripServiceVerifyCityTest {
                 null, null, null,
                 new com.tripplanner.common.util.JsonUtils(mapper), mapper,
                 null, null,
-                authUserClient);
+                authUserClient, null);
     }
 
     @SuppressWarnings("unchecked")

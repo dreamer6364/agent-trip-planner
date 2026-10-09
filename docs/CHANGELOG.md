@@ -11,6 +11,31 @@ TripForge 的所有重要变更都会记录在此文件中。
 
 ---
 
+## [1.38.19] - 2026-10-09
+
+### 修复（ISSUE-019，P1）：分享链接的过期时间与访问密码真正生效
+
+- **TripService**：`getByShareToken(token)` 改为 `(token, password)`，统一走
+  `TripShareService.validateShareAccess` —— 此前它直接查库、只校验 `isPublic`，
+  而唯一实现了过期/密码校验的 `validateShareAccess` **全仓没有任何调用点**
+  （`git grep validateShareAccess <HEAD>` 只有它自己的声明一行）。校验通过后才累加浏览量，
+  失败则原样抛出（404 过期 / 401 密码），不再先写 `<code>viewCount</code>` 再返回
+- **TripShareService**：
+  - `validateShareAccess` 依次校验「未公开/已软删除/已归档 → 404」、「过期 → 404」、
+    「密码缺失或错误 → 401」；过期判定先于密码
+  - `getExpiresAt` 的**静默吞异常**修掉：原写法在 `preferences` 为 null 时必 NPE，异常被
+    `catch (Exception ignored)` 吞掉 → 过期时间"永远读不到"。现在抽出 `shareConfigOf`，
+     null / 非 JSON / 非对象一律返回 null 并打 WARN
+  - 密码改用**恒定时间比较**（`MessageDigest.isEqual`），替换首个不同字节即返回的 `String#equals`
+  - `createShare` 的 `expiresAt` 显式序列化为 **ISO 字符串**，不再依赖 ObjectMapper 是否注册
+    `JavaTimeModule`；`expireDays <= 0` 直接拒绝
+  - 过期时间解析失败按**已过期**（fail-closed）处理：病灶就是"过期从不生效"，宁可误杀格式异常的老链接
+- **TripController**：`/api/trips/shared/{token}` 支持 `?password=` 与 `X-Share-Password` 两种传法
+- **验证**：新增 `TripShareServiceAccessPolicyTest` 13 例（过期/未过期/到期+正确密码仍拒绝/
+  密码缺失 401/错误 401/中文密码放行/preferences 为 null 不再崩/软删除归档 404/createShare 落盘
+  ISO 过期时间且与 Response 一致）+ `TripServiceShareTokenDelegationTest` 5 例；
+  trip-service **107/107**、common 61/61，8 模块 compile BUILD SUCCESS
+
 ## [1.38.18] - 2026-10-09
 
 ### 修复（ISSUE-018，P1，分支行程整体不可用）

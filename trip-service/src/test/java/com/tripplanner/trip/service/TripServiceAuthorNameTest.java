@@ -57,7 +57,7 @@ class TripServiceAuthorNameTest {
                 null, null, null,
                 new JsonUtils(mapper), mapper,
                 null, null,
-                authUserClient);
+                authUserClient, null);
     }
 
     private Trip publicTrip(String id, String userId) {

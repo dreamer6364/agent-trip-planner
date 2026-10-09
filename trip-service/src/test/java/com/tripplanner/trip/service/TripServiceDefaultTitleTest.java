@@ -74,7 +74,7 @@ class TripServiceDefaultTitleTest {
                 tripRepository, versionRepository, activityRepository,
                 versionService, eventPublisher,
                 new JsonUtils(mapper), mapper,
-                inlinePlanner, planServiceClient, authUserClient);
+                inlinePlanner, planServiceClient, authUserClient, null);
 
         TripVersion initial = new TripVersion();
         initial.setId("v1");

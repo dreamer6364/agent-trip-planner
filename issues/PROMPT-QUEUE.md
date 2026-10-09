@@ -22,7 +22,7 @@
 | 16 | ~~ISSUE-016~~ | P0 | planning-worker / trip-service | Kafka 重复消费无幂等，同一任务产生多份行程版本 | ✅ 已修复 1.38.16（[归档](../closed/ISSUE-016.md)） |
 | 17 | ~~ISSUE-017~~ | P0 | frontend-new | PlanningPage WebSocket onclose 未解绑，组件卸载后产生永不停止的 2 秒轮询 | ✅ 已修复 1.38.17（[归档](../closed/ISSUE-017.md)） |
 | 18 | ~~ISSUE-018~~ | P1 | trip-service / init-sql | ActivityRepository.insertBatch / deleteByVersionId 无 SQL 绑定，分支行程接口必现 500 | ✅ 已修复 1.38.18（[归档](../closed/ISSUE-018.md)） |
-| 19 | ISSUE-019 | P1 | trip-service | 分享链接的过期时间与访问密码从未生效 | [打开](prompts/ISSUE-019.md) |
+| 19 | ~~ISSUE-019~~ | P1 | trip-service | 分享链接的过期时间与访问密码从未生效 | ✅ 已修复 1.38.19（[归档](../closed/ISSUE-019.md)） |
 | 20 | ISSUE-020 | P1 | plan-service / trip-service | plan-service 规划彻底失败时，行程仍被标记为 completed（空行程） | [打开](prompts/ISSUE-020.md) |
 | 21 | ISSUE-021 | P1 | trip-service | listTrips 的 status 过滤在分页之后做内存过滤，分页错乱且总数错误 | [打开](prompts/ISSUE-021.md) |
 | 22 | ISSUE-022 | P1 | trip-service | 分页 size 无上限且 offset 存在整数溢出，免登录接口可触发 OOM | [打开](prompts/ISSUE-022.md) |

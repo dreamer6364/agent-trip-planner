@@ -11,6 +11,35 @@ TripForge 的所有 Bug 修复都会记录在此文件中。
 
 ---
 
+## [1.38.19] - 2026-10-09
+
+### 修复 P1 功能-正确性缺陷 ISSUE-019：分享链接的过期时间与访问密码从未生效
+
+- **问题描述**：`TripService#getByShareToken` 只校验 `trip 存在 && isPublic`，
+  不校验 `expiresAt`、不校验 `password`、也不校验 `status == deleted`；唯一的过期实现
+  `TripShareService#validateShareAccess` **全仓无调用点**；`getExpiresAt` 在 `preferences`
+  为 null 时必 NPE，异常被 `catch (Exception ignored)` 静默吞掉，永远返回 null。
+- **影响**：`createShare` 写入的过期时间与密码在访问路径上完全不校验 ——
+  `POST /api/trips/{id}/share body {"expireDays":1,"password":"123"}` 生成的链接到期后
+  `GET /api/trips/shared/{token}` 仍返回完整行程，密码保护形同虚设。
+- **修复方案**：
+  - 访问入口改为 `getByShareToken(token, password)` 并委托 `validateShareAccess`：
+    未公开/已软删除/已归档 → 404，过期 → 404，密码缺失或错误 → 401（校验通过才累加浏览量）
+  - 抽出 `shareConfigOf` 统一取配置并打 WARN，替掉吞 NPE 的旧写法
+  - 密码改用恒定时间比较（`MessageDigest.isEqual`）
+  - `createShare` 的 `expiresAt` 显式落 ISO 字符串，`expireDays <= 0` 直接拒绝；
+    过期时间解析失败按已过期（fail-closed）处理
+  - Controller 支持 `?password=` 与 `X-Share-Password` 两种传法
+- **静态证据**：修复前 `git grep validateShareAccess <HEAD>` 只命中该方法自己的声明一行，
+  确认实现存在但无人调用。
+- **验证**：新增 `TripShareServiceAccessPolicyTest` 13 例 +
+  `TripServiceShareTokenDelegationTest` 5 例；trip-service 107/107、common 61/61，
+  8 模块 compile BUILD SUCCESS。
+- **注意**：分享密码目前仍**明文**存于 `preferences`（已在代码中以 TODO 标注），
+  下一步建议改 BCrypt 存储；端到端 HTTP 的 401/404 未实测，仅由单测 + 全局异常处理链路静态确认。
+
+---
+
 ## [1.38.18] - 2026-10-09
 
 ### 修复 P1 功能-阻塞缺陷 ISSUE-018：ActivityRepository.insertBatch / deleteByVersionId 无 SQL 绑定

@@ -55,6 +55,7 @@ public class TripService {
     private final InlinePlanningService inlinePlanner;
     private final PlanServiceClient planServiceClient;
     private final AuthUserClient authUserClient;
+    private final TripShareService tripShareService;
 
     /**
      * 创建行程 (AI Agent 规划)
@@ -807,14 +808,19 @@ public class TripService {
 
     /**
      * 通过分享 Token 访问
+     *
+     * <p>ISSUE-019：此前这里只校验 {@code trip 存在 && isPublic}，expireDays 生成的过期时间、
+     * 写入的分享密码、以及软删除状态<b>一个都不校验</b> —— 链接一经生成永久可访问，
+     * 密码保护形同虚设。现在统一走 {@link TripShareService#validateShareAccess}
+     * （过期 → 404，密码缺失/错误 → 401），校验通过后才累加浏览量。</p>
+     *
+     * @param password 分享密码，未设密的链接传 null
      */
-    public TripResponse getByShareToken(String token) {
-        Trip trip = tripRepository.findByShareToken(token);
-        if (trip == null || !Boolean.TRUE.equals(trip.getIsPublic())) {
-            throw BizException.notFound("分享链接无效或已过期");
-        }
+    public TripResponse getByShareToken(String token, String password) {
+        Trip trip = tripShareService.validateShareAccess(token, password);
 
-        trip.setViewCount(trip.getViewCount() + 1);
+        Integer viewCount = trip.getViewCount();
+        trip.setViewCount((viewCount == null ? 0 : viewCount) + 1);
         tripRepository.updateById(trip);
 
         return toResponseWithLatestVersion(trip);

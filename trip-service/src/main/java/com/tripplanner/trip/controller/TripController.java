@@ -135,9 +135,15 @@ public class TripController {
     @Operation(summary = "通过分享链接访问行程 (无需登录)")
     @GetMapping("/shared/{token}")
     public ResponseEntity<ApiResponse<TripResponse>> getByShareToken(
-            @Parameter(description = "分享 Token") @PathVariable String token
+            @Parameter(description = "分享 Token") @PathVariable String token,
+            @Parameter(description = "分享密码（链接设了密码时必填）")
+            @RequestParam(required = false) String password,
+            @Parameter(description = "分享密码，也可通过请求头传递")
+            @RequestHeader(value = "X-Share-Password", required = false) String passwordHeader
     ) {
-        TripResponse trip = tripService.getByShareToken(token);
+        // query 参数优先，退回头：避免密码随 URL 进网关/浏览器历史时也留一条可用通道
+        TripResponse trip = tripService.getByShareToken(token,
+                password != null && !password.isBlank() ? password : passwordHeader);
         return ResponseEntity.ok(ApiResponse.success(trip));
     }
 }
