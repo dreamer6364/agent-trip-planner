@@ -11,6 +11,29 @@ TripForge 的所有 Bug 修复都会记录在此文件中。
 
 ---
 
+## [1.38.8] - 2026-10-09
+
+### 修复 P0 安全-越权缺陷 ISSUE-008：forkFromVersion 缺属主校验，任意用户可复制他人私有行程
+
+- **问题描述**：`TripVersionService#forkFromVersion` 只校验 trip 与 version 是否存在，没有比对 `originalTrip.getUserId()` 与入参 userId。同文件的 `createVersionFromFeedback`（:69）与 `rollbackToVersion`（:118）都做了属主校验，唯独这个漏了。新行程会完整拷贝 rawInput / parsedInput / activities / routes / stats 并落到调用者名下。
+- **根因**：fork 是后加的功能分支，实现时复制了"取 trip → 取 version → 建新行程"的主流程，却漏抄了同文件另外两个方法都有的属主校验行；而当时控制器层也没有任何切面兜底。
+- **附带缺口**：`sourceVersion` 没有校验是否属于该 trip。controller 路径 `POST /{id}/versions/{versionNum}/fork` 通过 `getVersionByNum(tripId, num)` 取版本，天然属于该 trip，所以 HTTP 入口暂时安全；但任何直接调 Service 的路径（内部调用、未来新增入口）都能用"自己的 tripId + 他人版本 id"套取内容，属主校验会被绕过。
+- **修复方案**：
+  1. `forkFromVersion` 开头补属主校验：`userId` 为空、或既非属主又非公开 → `BizException.forbidden`。
+  2. 补版本归属校验：`!tripId.equals(sourceVersion.getTripId())` → `notFound`。
+  3. `TripVersionController#forkVersion` 的 `@RequirePermission` 由 `trip:write` 改为 `trip:read`。
+- **关于"修复前 HTTP 入口已经是 403"**：本 issue 在 ISSUE-006（切面）之后验证，控制器层切面已按 `trip:write` 把非属主请求全部挡下，因此真实链路里看不到"200 泄露"。本次修的是 **Service 层的结构性缺口**（切面只覆盖标了注解的入口），证据由单元测试给出；同时顺带修好了切面造成的**功能误伤** —— 公开行程本应可被克隆，却被 `trip:write` 一并拒掉。
+- **验证**：
+  - 新增 `TripVersionServiceForkOwnershipTest` **6/6 通过**（属主放行 / 他人私有拒绝 / 公开放行 / 跨行程版本拒绝 / 匿名拒绝 / 行程不存在 404）。
+  - 真实 trip-service before/after 对照（`logs/issue008/`）：
+
+    | 探针 | 修复前 | 修复后 |
+    |---|---|---|
+    | B fork A 的私有行程 | 403（切面拦） | **403** |
+    | B fork A 的**公开**行程 | **403（功能被误伤）** | **201 恢复** |
+    | A fork 自己的私有行程 | 201 | **201** |
+    | 匿名 fork | 403 | **403** |
+
 ## [1.38.7] - 2026-10-09
 
 ### 修复 P0 安全-越权缺陷 ISSUE-007：换景点 / 备选景点接口零属主校验，任意用户可读取并改写他人行程

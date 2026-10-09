@@ -11,6 +11,15 @@ TripForge 的所有重要变更都会记录在此文件中。
 
 ---
 
+## [1.38.8] - 2026-10-09
+
+### 安全修复（ISSUE-008，P0）：forkFromVersion 补属主校验，并恢复被误伤的"克隆公开行程"
+
+- **`TripVersionService#forkFromVersion` 补属主校验**：同文件的 `createVersionFromFeedback` / `rollbackToVersion` 都做了校验，唯独这个漏了 —— 传入他人私有 tripId 即可把整份行程（rawInput / parsedInput / activities / routes / stats）复制到自己名下。口径为「本人 或 已公开」，匿名拒绝
+- **新增版本归属校验**：`sourceVersion.getTripId()` 必须等于入参 tripId，否则可用"自己的 tripId + 他人行程的 versionId"套取任意版本内容、绕过属主校验
+- **fork 的权限声明由 `trip:write` 改为 `trip:read`**：fork 不修改原行程任何字段，只是读其内容生成一份属于调用者的新行程，语义上是"读"。改回 `trip:read` 后，**公开行程可被他人 fork（克隆）**，私有行程仍拒绝 —— 此前 ISSUE-006 切面按 `trip:write` 判定，把这个功能一起误伤了
+- **验证**：新增 `TripVersionServiceForkOwnershipTest` **6/6**；真实 trip-service before/after 对照：B fork A 的私有行程 403 → 403（保持）、B fork A 的**公开**行程 **403（误伤）→ 201（恢复）**、属主 fork 201 → 201、匿名 403 → 403（详见 `docs/BUGFIX.md` 1.38.8 与 `issues/closed/ISSUE-008.md`）
+
 ## [1.38.7] - 2026-10-09
 
 ### 安全修复（ISSUE-007，P0）：换景点 / 备选景点接口补属主校验 —— 他人行程不再可读可改

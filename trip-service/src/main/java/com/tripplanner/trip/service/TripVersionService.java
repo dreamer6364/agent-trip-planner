@@ -160,8 +160,26 @@ public class TripVersionService {
             throw BizException.notFound("行程", tripId);
         }
 
+        // ISSUE-008：同文件的 createVersionFromFeedback / rollbackToVersion 都做了属主校验，
+        // 唯独这里漏了 —— 任意用户传入他人私有 tripId 即可把整份行程（rawInput / parsedInput /
+        // activities / routes / stats）复制到自己名下，是"读 + 写"双重越权。
+        // 口径与 TripService#getTripById 一致：本人，或行程已公开。
+        if (userId == null
+                || (!userId.equals(originalTrip.getUserId()) && !Boolean.TRUE.equals(originalTrip.getIsPublic()))) {
+            log.warn("越权分支被拒绝: tripId={}, owner={}, requester={}", tripId, originalTrip.getUserId(), userId);
+            throw BizException.forbidden("无权访问该行程");
+        }
+
         TripVersion sourceVersion = versionRepository.findById(versionId);
         if (sourceVersion == null) {
+            throw BizException.notFound("版本", versionId);
+        }
+
+        // 版本必须属于该行程：否则可用"自己/公开行程的 tripId + 他人行程的 versionId"
+        // 套取任意版本内容，属主校验会被绕过
+        if (!tripId.equals(sourceVersion.getTripId())) {
+            log.warn("版本与行程不匹配，拒绝分支: tripId={}, versionId={}, versionTripId={}",
+                    tripId, versionId, sourceVersion.getTripId());
             throw BizException.notFound("版本", versionId);
         }
 

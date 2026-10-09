@@ -95,9 +95,16 @@ public class TripVersionController {
         return ResponseEntity.ok(ApiResponse.success(version));
     }
 
+    /**
+     * 基于历史版本分支新建行程
+     *
+     * <p>权限声明为 {@code trip:read} 而非 {@code trip:write}：fork 不修改原行程的任何字段，
+     * 只是读取其内容生成一份属于调用者的新行程，语义上是"读"。因此公开行程允许被他人 fork
+     * （克隆公开行程），与 Service 层"属主或已公开"的口径一致（ISSUE-008）。</p>
+     */
     @Operation(summary = "基于历史版本分支新建行程")
     @PostMapping("/{id}/versions/{versionNum}/fork")
-    @RequirePermission(value = "trip:write", resourceId = "#id")
+    @RequirePermission(value = "trip:read", resourceId = "#id")
     public ResponseEntity<ApiResponse<Map<String, String>>> forkVersion(
             @AuthenticationPrincipal JwtAuthenticationToken auth,
             @PathVariable String id,

@@ -11,7 +11,7 @@
 | 5 | ISSUE-005 | P0 | gateway | 限流体系从未挂载，RedisRateLimiter 与 KeyResolver 全部是死代码 | [已完成](../closed/ISSUE-005.md) |
 | 6 | ISSUE-006 | P0 | common-module / auth-service | 权限注解无切面消费 + 资源权限评估恒放行，RBAC 名存实亡 | [已完成](../closed/ISSUE-006.md) |
 | 7 | ISSUE-007 | P0 | trip-service | 换景点 / 备选景点接口零属主校验，任意用户可改写他人行程 | [已完成](../closed/ISSUE-007.md) |
-| 8 | ISSUE-008 | P0 | trip-service | forkFromVersion 缺属主校验，任意用户可复制他人私有行程全部内容 | [打开](prompts/ISSUE-008.md) |
+| 8 | ISSUE-008 | P0 | trip-service | forkFromVersion 缺属主校验，任意用户可复制他人私有行程全部内容 | [已完成](../closed/ISSUE-008.md) |
 | 9 | ISSUE-009 | P0 | trip-service | 版本历史 / 版本详情接口无属主校验，可读取他人行程全部版本内容 | [打开](prompts/ISSUE-009.md) |
 | 10 | ISSUE-010 | P0 | trip-service | /api/internal/** 全放行且 InternalController 无任何鉴权 | [打开](prompts/ISSUE-010.md) |
 | 11 | ISSUE-011 | P0 | planning-worker | 规划完成/失败事件只打日志从不发 Kafka，任务永久卡在 RUNNING | [打开](prompts/ISSUE-011.md) |
