@@ -11,6 +11,31 @@ TripForge 的所有重要变更都会记录在此文件中。
 
 ---
 
+## [1.38.26] - 2026-10-10
+
+### 安全修复（ISSUE-026，P1）：登出真的能让会话下线 + refresh token 轮换与重放检测
+
+- **Access Token 吊销名单**：新增 `common-module` `TokenBlacklistKeys`（键名与 TTL 契约）
+  与 auth-service `TokenBlacklistService`。`logout` / 改密时把当前令牌的 `jti` 记进名单，
+  TTL = 令牌剩余有效期 + 120s clock skew，到期自动消失，无需清理任务。
+  `JwtTokenService.validateToken` 在验签之后补一次名单查询 —— 无状态 JWT 想提前失效
+  只能靠这一步，签名和 exp 都拦不住"用户已经登出"这件事。
+- **三处接收端同步生效**：auth-service 自身过滤器、gateway
+  （新增 `RevocationAwareReactiveJwtDecoder` 装饰在验签解码器外层）、
+  notification-service（WebSocket 握手也会查名单，否则 HTTP 封了推送照发）。
+- **独立 Redis 连接**：名单是"auth 写、gateway / notification 读"的共享数据，而三个服务
+  现有的 `spring.data.redis.database` 分别 0 / 5 / 4，复用主连接就是"登出了却查不到"。
+  改为 database 可配（默认 0，`TOKEN_BLACKLIST_REDIS_DB`）的专用连接工厂。
+- **Refresh Token 轮换 + 重放检测**：`/api/auth/refresh` 不再原样回传同一个 token，
+  而是作废旧 token 并签发新的；旧 token 留下"墓碑"，二次使用即判定泄露并
+  **吊销该用户全部设备的会话**（家族吊销）。
+- **反向索引取代 KEYS 全表扫描**：新增 `auth:refresh:idx:{token} → userId|deviceId`，
+  刷新一次 GET 定位；撤销全部设备改为遍历设备集合，不再 `KEYS refresh_token:*:device`。
+- **改密路径的空实现补上**：`revokeRefreshToken("", null)` 换成
+  `revokeAllRefreshTokens(userId)`，并吊销当前 access token。
+- 技术债：名单依赖 Redis，Redis 不可用时**fail-open**（放行 + ERROR 日志）——
+  名单是安全增益而非凭据本身，宁可短暂回到修复前状态，也不让全站已登录用户集体 401。
+
 ## [1.38.25] - 2026-10-10
 
 ### 安全修复（ISSUE-025，P1）：JWT 接收端开始真正校验 iss / aud

@@ -23,6 +23,14 @@ public class TokenException extends BizException {
         return new TokenException("REFRESH_TOKEN_REVOKED", "刷新令牌已失效，请重新登录");
     }
 
+    /**
+     * Refresh Token 重放（ISSUE-026）：同一张已轮换掉的旧 token 被二次使用。
+     * 系统侧已吊销该用户全部会话，前端应强制重新登录而不是静默重试。
+     */
+    public static TokenException refreshTokenReplayDetected() {
+        return new TokenException("REFRESH_TOKEN_REPLAY", "刷新令牌已被使用过，已吊销全部会话，请重新登录");
+    }
+
     public static TokenException invalidToken(String message) {
         return new TokenException("INVALID_TOKEN", message);
     }

@@ -10,6 +10,7 @@ import com.tripplanner.auth.dto.response.LoginResponse;
 import com.tripplanner.auth.dto.response.UserProfileResponse;
 import com.tripplanner.auth.service.JwtTokenService;
 import com.tripplanner.auth.service.UserService;
+import com.tripplanner.auth.util.BearerTokenResolver;
 import com.tripplanner.auth.util.ClientIpResolver;
 import com.tripplanner.common.response.ApiResponse;
 import io.swagger.v3.oas.annotations.Operation;
@@ -77,19 +78,19 @@ public class AuthController {
             HttpServletRequest httpRequest
     ) {
         String deviceId = request.getDeviceId() != null ? request.getDeviceId() : httpRequest.getHeader("X-Device-Id");
-        String accessToken = jwtTokenService.refreshAccessToken(request.getRefreshToken(), deviceId);
+        // ISSUE-026：刷新 = 轮换。旧 refresh token 当场作废并返回一张新的，
+        // 旧的那张再被使用会命中重放检测，进而吊销该用户全部会话
+        JwtTokenService.TokenPair tokens = jwtTokenService.rotateTokens(request.getRefreshToken(), deviceId);
 
-        // 这里简化：实际需要解析 refresh token 获取用户信息
-        // 暂时返回基本结构
         return ResponseEntity.ok(ApiResponse.success(LoginResponse.builder()
-                .accessToken(accessToken)
-                .refreshToken(request.getRefreshToken())
+                .accessToken(tokens.accessToken())
+                .refreshToken(tokens.refreshToken())
                 .tokenType("Bearer")
-                .expiresIn(jwtConfig.getAccessTokenExpiryMinutes() * 60)
+                .expiresIn(tokens.expiresIn())
                 .build()));
     }
 
-    @Operation(summary = "用户登出 (撤销 Refresh Token)")
+    @Operation(summary = "用户登出 (撤销 Refresh Token + 吊销当前 Access Token)")
     @PostMapping("/logout")
     public ResponseEntity<ApiResponse<Void>> logout(
             @AuthenticationPrincipal com.tripplanner.auth.security.JwtAuthenticationToken auth,
@@ -101,6 +102,11 @@ public class AuthController {
         if (auth != null && refreshToken != null) {
             jwtTokenService.revokeRefreshToken(refreshToken, deviceId);
         }
+
+        // ISSUE-026：access token 是无状态 JWT，不吊销的话"登出"之后它还能全权限用满 15 分钟。
+        // 这里把它按 jti 记进吊销名单（TTL = 令牌剩余有效期），网关与各资源服务会同步拒绝。
+        jwtTokenService.revokeAccessToken(BearerTokenResolver.resolve(request));
+
         return ResponseEntity.ok(ApiResponse.success(null));
     }
 
@@ -130,11 +136,15 @@ public class AuthController {
     @PutMapping("/me/password")
     public ResponseEntity<ApiResponse<Void>> updatePassword(
             @AuthenticationPrincipal com.tripplanner.auth.security.JwtAuthenticationToken auth,
-            @Valid @RequestBody UpdatePasswordRequest request
+            @Valid @RequestBody UpdatePasswordRequest request,
+            HttpServletRequest httpRequest
     ) {
         userService.updatePassword(auth.getUserId(), request);
-        // 修改密码后撤销所有设备的 refresh token
-        jwtTokenService.revokeRefreshToken("", null); // TODO: 实现撤销所有
+        // ISSUE-026：改密必须让全部设备的会话失效。原来这里是 revokeRefreshToken("", null)
+        // —— 空串永远匹配不到任何 token，等于什么都没做（TODO 挂了很久的假实现）
+        jwtTokenService.revokeAllRefreshTokens(auth.getUserId());
+        // 当前这张 access token 也要吊销，否则改完密码本设备仍是"已登录"状态
+        jwtTokenService.revokeAccessToken(BearerTokenResolver.resolve(httpRequest));
         return ResponseEntity.ok(ApiResponse.success(null));
     }
 

@@ -80,6 +80,12 @@ auth:
     attempt-window-minutes: 15
     distributed-max-attempts: 20
     distributed-window-minutes: 30
+  token-blacklist:
+    # ISSUE-026：登出 / 改密后的 access token 吊销名单所在 database。
+    # 名单是「auth 写、gateway 与 notification 读」的共享数据，三个服务的取值必须一致，
+    # 否则就是「这边登出、那边照收」的假修复。这里刻意不复用 spring.redis.database
+    # （各服务分别是 0 / 5 / 4），独立配置以保证三处落在同一个库。
+    redis-database: ${TOKEN_BLACKLIST_REDIS_DB:0}
 
 # avatar storage (disk)
 app:

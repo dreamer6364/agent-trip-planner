@@ -3,6 +3,7 @@ package com.tripplanner.auth.service;
 import com.tripplanner.auth.config.JwtConfig;
 import com.tripplanner.auth.security.JwtAuthenticationToken;
 import com.tripplanner.auth.security.UserPrincipal;
+import com.tripplanner.common.security.TokenBlacklistKeys;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.security.oauth2.jwt.Jwt;
@@ -36,6 +37,7 @@ public class JwtTokenService {
     private final JwtConfig jwtConfig;
     private final RefreshTokenService refreshTokenService;
     private final JwtDecoder jwtDecoder;
+    private final TokenBlacklistService tokenBlacklistService;
 
     /**
      * 生成 Access Token + Refresh Token
@@ -81,10 +83,37 @@ public class JwtTokenService {
         try {
             Jwt jwt = decodeToken(token);
             // Nimbus 已做验签与 exp/nbf 校验（validator 要求 exp 必填），此处再做一次过期兜底
-            return jwt.getExpiresAt() != null && jwt.getExpiresAt().isAfter(Instant.now());
+            if (jwt.getExpiresAt() == null || !jwt.getExpiresAt().isAfter(Instant.now())) {
+                return false;
+            }
+            // ISSUE-026：签名与有效期都过了，还要确认这张令牌没有被主人主动吊销（登出 / 改密）。
+            // 无状态 JWT 想提前失效只能查名单，这一步不能省 —— 否则"登出"只是个安慰按钮
+            return !tokenBlacklistService.isRevoked(TokenBlacklistKeys.jtiOf(jwt));
         } catch (Exception e) {
             log.debug("Token 校验失败: {}", e.getMessage());
             return false;
+        }
+    }
+
+    /**
+     * 吊销一张 access token（登出 / 改密 / 风控）。
+     *
+     * <p>ISSUE-026：令牌本身无法改写，只能把它的 jti 记进吊销名单，
+     * 名单 TTL 取令牌剩余有效期（见 {@link TokenBlacklistKeys#ttlFor}），到期自动消失。</p>
+     *
+     * @param token 原始 access token 串（不含 {@code Bearer } 前缀）
+     * @return 被吊销的 jti；令牌无效 / 已过期 / 无 jti 时返回 null
+     */
+    public String revokeAccessToken(String token) {
+        if (token == null || token.isBlank()) {
+            return null;
+        }
+        try {
+            return tokenBlacklistService.revoke(decodeToken(token));
+        } catch (Exception e) {
+            // 令牌本身就是坏的（过期 / 签名不对）：没必要吊销，也没必要让登出失败
+            log.debug("吊销 access token 跳过（令牌无法解析）: {}", e.getMessage());
+            return null;
         }
     }
 
@@ -127,26 +156,44 @@ public class JwtTokenService {
     }
 
     /**
-     * 刷新 Access Token
+     * 用 Refresh Token 换取新的一对令牌（轮换，不是续期）。
+     *
+     * <p>ISSUE-026：旧实现 {@code refreshAccessToken} 原样把同一个 refresh token 回传给客户端，
+     * 它既不会失效也不会变化 —— 谁截获到就能在 30 天里无限换新 access token，且合法用户
+     * 和攻击者共用同一张 token，服务端毫无察觉。现在每次刷新都作废旧 token、签发新 token
+     * （{@link RefreshTokenService#rotate}），旧 token 一旦被二次使用即判定重放并吊销整个家族。</p>
+     *
+     * @throws com.tripplanner.auth.exception.TokenException refresh token 无效 / 已吊销 / 疑似重放
      */
-    public String refreshAccessToken(String refreshToken, String deviceId) {
-        String userId = refreshTokenService.validateAndGetUserId(refreshToken, deviceId);
+    public TokenPair rotateTokens(String refreshToken, String deviceId) {
+        RefreshTokenService.RotationResult rotated = refreshTokenService.rotate(refreshToken, deviceId);
         UserPrincipal principal = new UserPrincipal(
-                userId,
+                rotated.userId(),
                 null,
                 null,
                 null,
                 "active",
                 List.of("USER")
         );
-        return generateAccessToken(principal);
+        String accessToken = generateAccessToken(principal);
+        return new TokenPair(accessToken, rotated.refreshToken(), jwtConfig.getAccessTokenExpiryMinutes() * 60);
     }
 
     /**
-     * 撤销 Refresh Token (登出)
+     * 撤销某个设备的 Refresh Token (登出)
      */
     public void revokeRefreshToken(String refreshToken, String deviceId) {
         refreshTokenService.revokeRefreshToken(refreshToken, deviceId);
+    }
+
+    /**
+     * 撤销该用户<b>所有设备</b>的 Refresh Token（改密、风控、用户主动"退出所有设备"）。
+     *
+     * <p>ISSUE-026：AuthController 改密路径原先调 {@code revokeRefreshToken("", null)}，
+     * 空串匹配不到任何 token，属于挂了很久的假实现 —— 改完密码所有设备照旧在线。</p>
+     */
+    public void revokeAllRefreshTokens(String userId) {
+        refreshTokenService.revokeAllUserTokens(userId);
     }
 
     /**

@@ -51,6 +51,10 @@ class JwtTokenServiceTest {
     @Mock
     private RefreshTokenService refreshTokenService;
 
+    /** ISSUE-026：默认未 stub 时返回 false（未吊销），正例用例不受影响 */
+    @Mock
+    private TokenBlacklistService tokenBlacklistService;
+
     private JwtTokenService service;
     private RSAPrivateKey validPrivateKey;
     private RSAPrivateKey attackerPrivateKey;
@@ -75,7 +79,7 @@ class JwtTokenServiceTest {
         JwtEncoder jwtEncoder = new NimbusJwtEncoder(new ImmutableJWKSet<>(new JWKSet(rsaKey)));
         JwtDecoder jwtDecoder = jwtConfig.jwtDecoder(validPublicKey);
 
-        service = new JwtTokenService(jwtEncoder, jwtConfig, refreshTokenService, jwtDecoder);
+        service = new JwtTokenService(jwtEncoder, jwtConfig, refreshTokenService, jwtDecoder, tokenBlacklistService);
     }
 
     // ---------------------------------------------------------------- 工具

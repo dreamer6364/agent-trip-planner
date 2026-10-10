@@ -7,7 +7,9 @@ import com.nimbusds.jwt.JWTClaimsSet;
 import com.nimbusds.jwt.SignedJWT;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.data.redis.core.ReactiveRedisTemplate;
 import org.springframework.security.oauth2.jwt.JwtValidationException;
+import reactor.core.publisher.Mono;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import java.security.KeyPair;
@@ -22,6 +24,9 @@ import java.util.Date;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /**
  * 网关 JWT 解码器接线测试（ISSUE-025）。
@@ -43,6 +48,17 @@ class SecurityConfigJwtValidatorTest {
         setIfPresent(config, "jwtIssuer", ISSUER);
         setIfPresent(config, "jwtAudience", AUDIENCE);
         return config;
+    }
+
+    /**
+     * ISSUE-026：网关解码器现在要查一次吊销名单，这里给一个"名单里什么都没有"的 Redis mock，
+     * 保证 iss / aud 用例测的仍是声明校验本身。
+     */
+    @SuppressWarnings("unchecked")
+    private ReactiveRedisTemplate<String, String> emptyBlacklist() {
+        ReactiveRedisTemplate<String, String> redis = mock(ReactiveRedisTemplate.class);
+        when(redis.hasKey(anyString())).thenReturn(Mono.just(false));
+        return redis;
     }
 
     private void setIfPresent(Object target, String field, Object value) {
@@ -69,7 +85,7 @@ class SecurityConfigJwtValidatorTest {
     @Test
     @DisplayName("自家签发（iss/aud 匹配）的令牌应被网关正常解码")
     void ownToken_shouldBeAccepted() throws Exception {
-        var jwt = securityConfig().jwtDecoder().decode(token(ISSUER, AUDIENCE)).block();
+        var jwt = securityConfig().jwtDecoder(emptyBlacklist()).decode(token(ISSUER, AUDIENCE)).block();
 
         assertNotNull(jwt, "合法令牌不得被网关拒绝");
         assertEquals("u-1", jwt.getSubject());
@@ -81,7 +97,7 @@ class SecurityConfigJwtValidatorTest {
     void foreignIssuerToken_mustBeRejectedByGateway() throws Exception {
         String foreign = token("trip-planner-uat", AUDIENCE);
 
-        var decoder = securityConfig().jwtDecoder();
+        var decoder = securityConfig().jwtDecoder(emptyBlacklist());
 
         assertThrows(JwtValidationException.class, () -> decoder.decode(foreign).block(),
                 "测试环境签发的令牌不得被生产网关接受 —— 这正是 ISSUE-025 的漏洞本体");
@@ -92,7 +108,7 @@ class SecurityConfigJwtValidatorTest {
     void wrongAudienceToken_mustBeRejectedByGateway() throws Exception {
         String wrongAud = token(ISSUER, "some-other-api");
 
-        var decoder = securityConfig().jwtDecoder();
+        var decoder = securityConfig().jwtDecoder(emptyBlacklist());
 
         assertThrows(JwtValidationException.class, () -> decoder.decode(wrongAud).block());
     }

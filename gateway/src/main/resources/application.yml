@@ -196,3 +196,9 @@ logging:
     io.github.resilience4j: INFO
   pattern:
     console: "%d{yyyy-MM-dd HH:mm:ss.SSS} [%thread] %-5level %logger{36} - %msg%n"
+# ISSUE-026：access token 吊销名单所在 Redis database。
+# 名单由 auth-service 写入、本服务读取，两边取值必须一致，否则「登出」在这里查不到。
+# 不复用 spring.redis.database（网关是 5、auth 是 0），独立配置确保落在同一个库。
+auth:
+  token-blacklist:
+    redis-database: ${TOKEN_BLACKLIST_REDIS_DB:0}

@@ -1,9 +1,11 @@
 package com.tripplanner.gateway.config;
 
 import com.tripplanner.common.security.JwtClaimValidators;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.data.redis.core.ReactiveRedisTemplate;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -130,7 +132,10 @@ public class SecurityConfig {
      * 避免三处各改一半。</p>
      */
     @Bean
-    public ReactiveJwtDecoder jwtDecoder() {
+    public ReactiveJwtDecoder jwtDecoder(
+            @Qualifier(TokenBlacklistRedisConfig.BLACKLIST_REDIS_TEMPLATE)
+            ReactiveRedisTemplate<String, String> blacklistRedis
+    ) {
         String publicKeyContent = resolvePublicKey();
         publicKeyContent = publicKeyContent
                 .replace("-----BEGIN PUBLIC KEY-----", "")
@@ -145,7 +150,9 @@ public class SecurityConfig {
             RSAPublicKey publicKey = (RSAPublicKey) keyFactory.generatePublic(spec);
             NimbusReactiveJwtDecoder decoder = NimbusReactiveJwtDecoder.withPublicKey(publicKey).build();
             decoder.setJwtValidator(JwtClaimValidators.strict(jwtIssuer, jwtAudience));
-            return decoder;
+            // ISSUE-026：验签 + iss/aud/exp 只能证明"曾经合法"，登出后的令牌照样能通过。
+            // 套一层吊销名单查询，把"用户主动下线"这件事真正落到每次请求上
+            return new RevocationAwareReactiveJwtDecoder(decoder, blacklistRedis);
         } catch (Exception e) {
             throw new IllegalStateException("JWT 公钥加载失败", e);
         }

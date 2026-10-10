@@ -61,6 +61,12 @@ public class JwtHandshakeInterceptor implements HandshakeInterceptor, ChannelInt
 
     private final JwtDecoder jwtDecoder;
 
+    /**
+     * ISSUE-026：验签通过 ≠ 会话还在。登出 / 改密之后令牌在密码学上依旧有效，
+     * 必须查一次吊销名单，否则 HTTP 侧封了、WebSocket 侧照样能收推送。
+     */
+    private final TokenRevocationChecker revocationChecker;
+
     // ===== HandshakeInterceptor (HTTP 握手阶段) =====
 
     @Override
@@ -258,6 +264,11 @@ public class JwtHandshakeInterceptor implements HandshakeInterceptor, ChannelInt
             String subject = jwt.getSubject();
             if (!StringUtils.hasText(subject)) {
                 log.warn("WebSocket JWT 缺少 sub 声明");
+                return null;
+            }
+            // ISSUE-026：令牌没过期也不能说明用户还在线 —— 他可能已经登出了
+            if (revocationChecker != null && revocationChecker.isRevoked(jwt)) {
+                log.warn("WebSocket 握手失败: 令牌已被吊销（用户已登出或改密），userId={}", subject);
                 return null;
             }
             return subject;

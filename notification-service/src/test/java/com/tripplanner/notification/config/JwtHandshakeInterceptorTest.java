@@ -18,6 +18,7 @@ import org.springframework.messaging.simp.stomp.StompCommand;
 import org.springframework.messaging.simp.stomp.StompHeaderAccessor;
 import org.springframework.messaging.support.MessageBuilder;
 import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
 import org.springframework.web.socket.WebSocketHandler;
 
@@ -40,6 +41,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -67,7 +69,10 @@ class JwtHandshakeInterceptorTest {
     private final NimbusJwtDecoder decoder = JwtConfig.createStrictDecoder(
             (RSAPublicKey) realKeyPair.getPublic(), ISSUER, AUDIENCE);
 
-    private final JwtHandshakeInterceptor interceptor = new JwtHandshakeInterceptor(decoder);
+    /** ISSUE-026：默认返回"未吊销"，正例用例不受影响；吊销场景见 Revocation 嵌套类 */
+    private final TokenRevocationChecker revocationChecker = mock(TokenRevocationChecker.class);
+
+    private final JwtHandshakeInterceptor interceptor = new JwtHandshakeInterceptor(decoder, revocationChecker);
 
     // ==================== 握手阶段认证 ====================
 
@@ -199,6 +204,45 @@ class JwtHandshakeInterceptorTest {
                     mock(WebSocketHandler.class), attributes));
             assertFalse(interceptor.beforeHandshake(requestWithToken("a.b.c"), mock(ServerHttpResponse.class),
                     mock(WebSocketHandler.class), attributes));
+        }
+    }
+
+    // ==================== 吊销名单（ISSUE-026） ====================
+
+    @Nested
+    @DisplayName("登出后的令牌不得再建立 WebSocket 连接")
+    class Revocation {
+
+        @Test
+        @DisplayName("ISSUE-026：已被吊销（登出/改密）的令牌必须拒绝握手")
+        void handshake_revokedToken_shouldReject() throws Exception {
+            when(revocationChecker.isRevoked(any(Jwt.class))).thenReturn(true);
+            String token = signedToken((RSAPrivateKey) realKeyPair.getPrivate(), USER_ID,
+                    Instant.now().plusSeconds(600), true);
+
+            Map<String, Object> attributes = new HashMap<>();
+            ServerHttpResponse response = mock(ServerHttpResponse.class);
+
+            boolean result = interceptor.beforeHandshake(requestWithToken(token), response,
+                    mock(WebSocketHandler.class), attributes);
+
+            assertFalse(result, "登出之后 WS 通道同样必须断开 —— 否则 HTTP 封了、推送照发");
+            assertNull(attributes.get(JwtHandshakeInterceptor.SESSION_ATTR_USER_ID));
+            verify(response).setStatusCode(HttpStatus.UNAUTHORIZED);
+        }
+
+        @Test
+        @DisplayName("未被吊销的令牌照常握手成功（不能把正常流量挡在门外）")
+        void handshake_notRevoked_shouldPass() throws Exception {
+            when(revocationChecker.isRevoked(any(Jwt.class))).thenReturn(false);
+            String token = signedToken((RSAPrivateKey) realKeyPair.getPrivate(), USER_ID,
+                    Instant.now().plusSeconds(600), true);
+
+            Map<String, Object> attributes = new HashMap<>();
+
+            assertTrue(interceptor.beforeHandshake(requestWithToken(token), mock(ServerHttpResponse.class),
+                    mock(WebSocketHandler.class), attributes));
+            assertEquals(USER_ID, attributes.get(JwtHandshakeInterceptor.SESSION_ATTR_USER_ID));
         }
     }
 

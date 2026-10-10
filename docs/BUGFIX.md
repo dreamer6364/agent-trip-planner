@@ -11,6 +11,35 @@ TripForge 的所有 Bug 修复都会记录在此文件中。
 
 ---
 
+## [1.38.26] - 2026-10-10
+
+### 修复 P1 安全-会话缺陷 ISSUE-026：登出后 access token 仍有效 + refresh token 不轮换
+
+- **问题描述**：`AuthController.logout` 只 revoke refresh token，`jti` 声明虽在签发时写入
+  但全仓库无人校验；access token TTL 15 分钟内，登出之后截获者仍可全权限访问。
+  `/api/auth/refresh` 原样回传同一个 refresh token（不轮换、不消费、无重放检测），
+  泄露后 30 天内可无限续期，且合法用户与攻击者共用同一张 token 时系统毫无察觉。
+- **根因**：无状态 JWT 一经签发即对所有接收端成立，"提前失效"从来没有被设计过；
+  refresh token 被当成"长期凭证"而非"一次性凭证"使用；反查 token 归属靠
+  `KEYS refresh_token:*:device` 全表扫描，既慢也说明模型里没有 token → 用户的索引。
+- **修复方案**：
+  1. 吊销名单：logout / 改密按 jti 写入 Redis（TTL = 剩余有效期 + 120s skew）；
+     三处接收端（auth 过滤器、gateway 解码器装饰、notification WS 握手）查询同一份名单；
+  2. refresh 轮换：每次刷新作废旧 token、签发新 token，旧 token 留墓碑，
+     二次使用判定重放 → 吊销该用户全部设备会话；
+  3. 反向索引 `auth:refresh:idx:{token}` 取代 KEYS 扫描，撤销全部设备改为遍历设备集合；
+  4. 改密路径 `revokeRefreshToken("", null)` 的空实现换成 `revokeAllRefreshTokens(userId)`。
+- **验证**：
+  - 修复前取证（主代码还原到 HEAD，8 例取证用例全通过）：logout 只调用
+    `revokeRefreshToken`，`verifyNoMoreInteractions` 证明 access token 零处理；
+    refresh 返回体 `refreshToken` 与请求值完全相同；同一张 refresh token 连续
+    `validateAndGetUserId` 5 次次次成功；`rotate` 方法不存在；反查走 `KEYS refresh_token:*:device`。
+  - 真实冒烟（8081 端口替代、本机 MySQL + Redis）：登出前 `/api/auth/me` = **200**，
+    登出后 = **401 UNAUTHORIZED**；refresh 返回的新 refresh token 与旧的不同，
+    用旧 token 再刷新 = **401 REFRESH_TOKEN_REPLAY**（并已吊销全部会话）。
+  - 新增 41 例；common 77/77、auth 79/79、notification 21/21、gateway 51/51，
+    连带 trip 149/149、plan 124/124、worker 45/45，全仓库 BUILD SUCCESS。
+
 ## [1.38.25] - 2026-10-10
 
 ### 修复 P1 安全-认证缺陷 ISSUE-025：JWT 未校验 iss / aud，issuer 配置形同虚设

@@ -117,3 +117,8 @@ logging:
     org.springframework.kafka: WARN
   pattern:
     console: "%d{yyyy-MM-dd HH:mm:ss.SSS} [%thread] %-5level %logger{36} - %msg%n"
+# ISSUE-026：access token 吊销名单所在 Redis database（WebSocket 握手同样要查）。
+# 名单由 auth-service 写入、本服务读取，两边取值必须一致，否则用户登出后 WS 仍能连通。
+auth:
+  token-blacklist:
+    redis-database: ${TOKEN_BLACKLIST_REDIS_DB:0}
