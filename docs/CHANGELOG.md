@@ -11,6 +11,23 @@ TripForge 的所有重要变更都会记录在此文件中。
 
 ---
 
+## [1.38.21] - 2026-10-10
+
+### 修复（ISSUE-021，P1）：listTrips 分页错乱 —— status 过滤下沉 SQL
+
+- **TripRepository**：`findByUserId` / `countByUserId` / `searchByKeyword` / `countSearchByKeyword`
+  四个方法（唯一调用方就是 `listTrips`）合并为 `searchTrips(userId, keyword, status, offset, size)`
+  与 `countTrips(userId, keyword, status)`，用 `<if>` 动态谓词保证**列表与计数同源**
+- **TripService.listTrips**：删掉「先 LIMIT 再 stream 过滤」的内存过滤和 `total = trips.size()` 改写，
+  total 一律来自 `countTrips`；新增 `normalizeStatusFilter` —— null / 空白 / `all` 统一转 null，
+  其余去空白后作为 SQL 等值条件
+- **未改动**：`listPublicTrips` 的 `status='completed'` 本就在 SQL 里、keyword 也走同一组谓词，无同类问题
+- **验证**：新增 11 例（service 行为 6 + 动态 SQL BoundSql 5）；修复前临时用例实跑失败
+  （`expected: <2> but was: <1>`）；MySQL 临时库 `tp_iss021`（100 行 = 20 completed + 80 draft）真实验证：
+  旧写法 `LIMIT 0,20` 后内存过滤只剩 **4** 行且 total 被写成 4，另 16 条不可达；
+  新写法 count=20 / 第 1 页 20 行 / 第 2 页 0 行，keyword+status 组合同样正确。
+  trip-service 122/122，全仓库 `test-compile` 通过
+
 ## [1.38.20] - 2026-10-10
 
 ### 修复（ISSUE-020，P1）：规划彻底失败不再被伪装成功，空行程一律标记 failed

@@ -11,6 +11,22 @@ TripForge 的所有 Bug 修复都会记录在此文件中。
 
 ---
 
+## [1.38.21] - 2026-10-10
+
+### 修复 P1 功能-正确性缺陷 ISSUE-021：listTrips 的 status 过滤在分页之后做内存过滤
+
+- **问题描述**：`listTrips` 先执行带 `LIMIT offset,size` 的查询，拿到一页之后才用 stream
+  按 status 过滤，并把 `total` 改写成"本页过滤后条数"。于是本页可能只剩一两条、
+  `total` 与 `totalPages` 都算错，落在后续页的目标状态行程永远取不到
+- **原因分析**：过滤条件没有下沉到 SQL —— 源码注释自己都写了"数据量大时建议 SQL 过滤"；
+  且 keywor / status 两个维度各自有一套查询方法，组合后又退化成内存过滤
+- **修复方案**：四个旧查询方法合并为带 keyword/status 参数的动态 SQL 两条
+  （`searchTrips` + `countTrips`，谓词完全一致从而 items 与 total 同源）；
+  service 侧删除内存过滤与 total 改写，status 的 null/空白/all 由 `normalizeStatusFilter` 归一
+- **验证方式**：新增 11 例。MySQL 临时库 `tp_iss021` 造 100 行（20 completed + 80 draft）实测：
+  旧写法第 1 页过滤后只剩 4 行、total 写成 4（16 条不可达）；新写法 count=20、第 1 页 20 行、
+  第 2 页 0 行。trip-service 122/122，全仓库 `test-compile` 通过（旧四个方法无残留调用）
+
 ## [1.38.20] - 2026-10-10
 
 ### 修复 P1 功能-正确性缺陷 ISSUE-020：规划彻底失败时行程仍被标记为 completed（空行程）

@@ -15,21 +15,48 @@ import java.util.List;
 public interface TripRepository extends BaseMapper<Trip> {
 
     /**
-     * 分页查询用户行程
+     * 分页查询用户行程（ISSUE-021, 1.38.21：{@code keyword} 与 {@code status} 统一在 SQL 层过滤）。
+     *
+     * <p>此前 status 过滤是在 {@code LIMIT offset,size} 之后做内存过滤：
+     * SQL 只先取一页，过滤后本页可能只剩一两条，而 {@code total} 还被改写成"本页过滤后的条数"，
+     * 于是总数错、页码错，且落在后续页的目标状态行程永久不可达。
+     *
+     * @param userId  行程属主
+     * @param keyword 标题/原始输入的关键字；为 null 或空时不参与过滤
+     * @param status  行程状态（planning/completed/draft/failed…）；为 null 或空时不参与过滤
+     * @param offset  偏移量
+     * @param size    每页条数
      */
     @Select("""
-        SELECT * FROM trips 
+        <script>
+        SELECT * FROM trips
         WHERE user_id = #{userId} AND status NOT IN ('deleted', 'archived')
+        <if test="status != null and status != ''">AND status = #{status}</if>
+        <if test="keyword != null and keyword != ''">
+            AND (title LIKE CONCAT('%', #{keyword}, '%') OR raw_input LIKE CONCAT('%', #{keyword}, '%'))
+        </if>
         ORDER BY created_at DESC
         LIMIT #{offset}, #{size}
+        </script>
         """)
-    List<Trip> findByUserId(@Param("userId") String userId, @Param("offset") int offset, @Param("size") int size);
+    List<Trip> searchTrips(@Param("userId") String userId, @Param("keyword") String keyword,
+                           @Param("status") String status, @Param("offset") int offset, @Param("size") int size);
 
     /**
-     * 统计用户行程数
+     * 统计用户行程数（过滤条件与 {@link #searchTrips} 完全一致，保证 items / total 同源）
      */
-    @Select("SELECT COUNT(1) FROM trips WHERE user_id = #{userId} AND status NOT IN ('deleted', 'archived')")
-    long countByUserId(@Param("userId") String userId);
+    @Select("""
+        <script>
+        SELECT COUNT(1) FROM trips
+        WHERE user_id = #{userId} AND status NOT IN ('deleted', 'archived')
+        <if test="status != null and status != ''">AND status = #{status}</if>
+        <if test="keyword != null and keyword != ''">
+            AND (title LIKE CONCAT('%', #{keyword}, '%') OR raw_input LIKE CONCAT('%', #{keyword}, '%'))
+        </if>
+        </script>
+        """)
+    long countTrips(@Param("userId") String userId, @Param("keyword") String keyword,
+                    @Param("status") String status);
 
     /**
      * 查询公开分享行程
@@ -93,18 +120,6 @@ public interface TripRepository extends BaseMapper<Trip> {
     Trip findByShareToken(@Param("token") String token);
 
     /**
-     * 搜索行程 (标题/原始输入模糊匹配)
-     */
-    @Select("""
-        SELECT * FROM trips 
-        WHERE user_id = #{userId} AND status NOT IN ('deleted', 'archived')
-        AND (title LIKE CONCAT('%', #{keyword}, '%') OR raw_input LIKE CONCAT('%', #{keyword}, '%'))
-        ORDER BY created_at DESC
-        LIMIT #{offset}, #{size}
-        """)
-    List<Trip> searchByKeyword(@Param("userId") String userId, @Param("keyword") String keyword, @Param("offset") int offset, @Param("size") int size);
-
-    /**
      * 查询用户名下标题以指定城市开头的行程（自动生成默认名称时用于同城序号排号，1.36.0）
      */
     @Select("""
@@ -113,10 +128,4 @@ public interface TripRepository extends BaseMapper<Trip> {
         AND title LIKE CONCAT(#{city}, '%')
         """)
     List<Trip> findTitlesByUserCity(@Param("userId") String userId, @Param("city") String city);
-
-    /**
-     * 统计搜索结果
-     */
-    @Select("SELECT COUNT(1) FROM trips WHERE user_id = #{userId} AND status NOT IN ('deleted', 'archived') AND (title LIKE CONCAT('%', #{keyword}, '%') OR raw_input LIKE CONCAT('%', #{keyword}, '%'))")
-    long countSearchByKeyword(@Param("userId") String userId, @Param("keyword") String keyword);
 }

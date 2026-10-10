@@ -326,24 +326,14 @@ public class TripService {
         int safeSize = Math.max(1, size);
         int offset = (safePage - 1) * safeSize;
 
-        List<Trip> trips;
-        long total;
+        // ISSUE-021(1.38.21)：keyword 与 status 一律下沉 SQL。
+        // 原先先 LIMIT 再在内存里按 status 过滤，且把 total 改写成"本页过滤后条数"：
+        // 总数与页码都错，落在后面页的目标状态行程永远取不到。
+        String statusFilter = normalizeStatusFilter(status);
+        String kw = keyword != null && !keyword.isBlank() ? keyword.trim() : null;
 
-        if (keyword != null && !keyword.isBlank()) {
-            trips = tripRepository.searchByKeyword(userId, keyword, offset, size);
-            total = tripRepository.countSearchByKeyword(userId, keyword);
-        } else {
-            trips = tripRepository.findByUserId(userId, offset, size);
-            total = tripRepository.countByUserId(userId);
-        }
-
-        // 状态过滤 (内存过滤，数据量大时建议 SQL 过滤)
-        if (status != null && !status.isBlank() && !"all".equalsIgnoreCase(status)) {
-            trips = trips.stream()
-                    .filter(t -> status.equals(t.getStatus()))
-                    .toList();
-            total = trips.size();
-        }
+        List<Trip> trips = tripRepository.searchTrips(userId, kw, statusFilter, offset, safeSize);
+        long total = tripRepository.countTrips(userId, kw, statusFilter);
 
         List<TripResponse> items = trips.stream()
                 .map(this::toResponse)
@@ -357,6 +347,19 @@ public class TripService {
                 .size(safeSize)
                 .totalPages((int) Math.ceil((double) total / safeSize))
                 .build();
+    }
+
+    /**
+     * 归一化列表查询的 status 过滤值（ISSUE-021, 1.38.21）。
+     *
+     * <p>{@code null} / 空白 / {@code all}（大小写不敏感）都表示"不过滤"，统一转成 null，
+     * 由 SQL 层按 {@code <if>} 条件跳过该谓词；其余值去空白后原样作为等值条件。
+     */
+    private String normalizeStatusFilter(String status) {
+        if (status == null || status.isBlank() || "all".equalsIgnoreCase(status.trim())) {
+            return null;
+        }
+        return status.trim();
     }
 
     /**
