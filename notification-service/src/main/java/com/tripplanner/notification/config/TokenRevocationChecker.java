@@ -47,4 +47,39 @@ public class TokenRevocationChecker {
             return false;
         }
     }
+
+    /**
+     * 令牌代次是否已落后（ISSUE-028）。
+     *
+     * <p>WS 握手同样要查：jti 名单只管得住"已知"的令牌，改密时服务端不知道攻击者
+     * 手上那张是谁。用户级代次自增之后，该用户此前签发的整批令牌都要在这里被挡下，
+     * 否则 HTTP 侧封了、推送通道照样把数据推出去。</p>
+     *
+     * @param jwt 已验签通过的令牌
+     * @return true 表示令牌签发于改密 / 退出所有设备之前，已作废
+     */
+    public boolean isStaleGeneration(Jwt jwt) {
+        if (jwt == null) {
+            return false;
+        }
+        String userId = jwt.getSubject();
+        if (userId == null || userId.isBlank()) {
+            return false;
+        }
+        try {
+            String raw = redis.opsForValue().get(TokenBlacklistKeys.userTokenVersionKey(userId));
+            long current = TokenBlacklistKeys.INITIAL_TOKEN_VERSION;
+            if (raw != null && !raw.isBlank()) {
+                try {
+                    current = Long.parseLong(raw.trim());
+                } catch (NumberFormatException ignored) {
+                    current = TokenBlacklistKeys.INITIAL_TOKEN_VERSION;
+                }
+            }
+            return TokenBlacklistKeys.isStale(TokenBlacklistKeys.versionOf(jwt), current);
+        } catch (Exception e) {
+            log.error("查询用户令牌代次失败，本次按未变更放行（fail-open）: userId={}", userId, e);
+            return false;
+        }
+    }
 }

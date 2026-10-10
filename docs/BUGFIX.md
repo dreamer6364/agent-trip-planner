@@ -11,6 +11,32 @@ TripForge 的所有 Bug 修复都会记录在此文件中。
 
 ---
 
+## [1.38.28] - 2026-10-10
+
+### 修复 P1 安全-会话缺陷 ISSUE-028：改密码不撤销其它会话，会话固化
+
+- **问题描述**：`AuthController.updatePassword` 原本调 `revokeRefreshToken("", null)`，
+  空串永远匹配不到任何 token，是挂了很久的 no-op。ISSUE-026 已把它换成
+  `revokeAllRefreshTokens(userId)` 并吊销当前 access token，但**只管得住"已知"的那张**：
+  攻击者在别的设备上早已签发好的 access token，服务端从未记录过它的 jti，无从吊销，
+  它能一路用到自然过期 —— 改密码作为补救手段等于失效（会话固化）。
+- **原因分析**：jti 黑名单的前提是"知道要吊销谁"。登出时令牌就在请求里，改密时却不是。
+  要让整批已签发令牌失效，必须有用户维度的状态，而不是令牌维度的名单。
+- **修复方案**：引入用户级「令牌代次」——
+  1. common-module `TokenBlacklistKeys` 增加 `auth:user:token-ver:{userId}` 键、
+     `tver` 声明名、`versionOf(Jwt)`、`isStale(tokenVersion, currentVersion)`；
+  2. auth-service `UserTokenVersionService`（`current` / `bump` / `isStale`），
+     `JwtTokenService.generateAccessToken` 写入当前代次、`validateToken` 校验代次；
+  3. `updatePassword` 在撤销 refresh + 吊销当前 token 之后自增代次；
+  4. gateway 解码器、notification WS 握手各补一次代次查询。
+- **验证**：修复前取证（2 例）：改密后另一台设备的 access token 仍 `validateToken == true`，
+  且令牌里没有任何代次声明。真实冒烟（启动 auth-service，本机 MySQL + Redis）：
+  A / B 两台设备登录 → 改密 → `/api/auth/me` **A 401（jti 名单）、B 401（代次落后）**；
+  新密码重新登录 200、旧密码 401。新增 20 例，auth 94/94、common 79/79、
+  gateway 74/74、notification 27/27，全仓库 BUILD SUCCESS。
+- **遗留**：代次键不设 TTL（长期状态，过期会让旧令牌复活）；「退出所有设备」入口
+  尚未在控制器层暴露，目前只有改密路径触发。
+
 ## [1.38.27] - 2026-10-10
 
 ### 修复 P1 安全-配置缺陷 ISSUE-027：CORS 反射任意 Origin 且允许携带凭证

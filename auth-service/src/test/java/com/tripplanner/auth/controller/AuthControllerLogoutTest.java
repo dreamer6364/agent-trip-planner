@@ -109,5 +109,24 @@ class AuthControllerLogoutTest {
         verify(jwtTokenService).revokeAllRefreshTokens("u-1");
         verify(jwtTokenService, never()).revokeRefreshToken(anyString(), any());
         verify(jwtTokenService).revokeAccessToken("access-token-xxx");
+        // ISSUE-028：上面两步只管得住"已知"的令牌。攻击者在别的设备上那张早已签发好的
+        // access token，服务端连它的 jti 都不知道 —— 必须自增用户代次把整批旧令牌作废
+        verify(jwtTokenService).bumpUserTokenVersion("u-1");
+    }
+
+    @Test
+    @DisplayName("改密：代次自增失败要抛出去，不能「密码改了、别人还在里面」却报成功")
+    void updatePassword_versionBumpFailure_isNotSilentlySwallowed() {
+        withHeaders("Bearer access-token-xxx", null);
+        UpdatePasswordRequest body = new UpdatePasswordRequest();
+        body.setCurrentPassword("Old@12345");
+        body.setNewPassword("New@12345");
+        body.setConfirmNewPassword("New@12345");
+        JwtAuthenticationToken auth = new JwtAuthenticationToken("u-1", "u1@example.com", "用户", List.of());
+        when(jwtTokenService.bumpUserTokenVersion("u-1"))
+                .thenThrow(new IllegalStateException("令牌代次更新失败"));
+
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> controller().updatePassword(auth, body, request))
+                .isInstanceOf(IllegalStateException.class);
     }
 }

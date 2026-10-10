@@ -52,6 +52,8 @@ class JwtTokenIssuerAudienceTest {
     /** ISSUE-026：签发路径用不到吊销名单，传一个默认返回"未吊销"的 mock */
     private final TokenBlacklistService tokenBlacklistService = mock(TokenBlacklistService.class);
 
+    private final UserTokenVersionService userTokenVersionService = mock(UserTokenVersionService.class);
+
     /** 构造指定 issuer / audience 的 JwtConfig（字段缺失时静默跳过，兼容修复前后两个版本） */
     private JwtConfig configFor(String issuer, String audience) {
         JwtConfig config = new JwtConfig();
@@ -72,7 +74,8 @@ class JwtTokenIssuerAudienceTest {
     private String issueToken(JwtConfig config) {
         JwtDecoder selfDecoder = JwtClaimValidators.strictDecoder(
                 (RSAPublicKey) keyPair.getPublic(), ISSUER, AUDIENCE);
-        JwtTokenService service = new JwtTokenService(encoder, config, refreshTokenService, selfDecoder, tokenBlacklistService);
+        JwtTokenService service = new JwtTokenService(encoder, config, refreshTokenService, selfDecoder,
+                tokenBlacklistService, userTokenVersionService);
         UserPrincipal user = new UserPrincipal("u-1", "u1@example.com", "hash", "测试用户", "active", List.of("USER"));
         return service.generateAccessToken(user);
     }

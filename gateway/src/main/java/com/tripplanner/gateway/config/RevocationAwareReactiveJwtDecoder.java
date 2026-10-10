@@ -38,22 +38,60 @@ public class RevocationAwareReactiveJwtDecoder implements ReactiveJwtDecoder {
 
     @Override
     public Mono<Jwt> decode(String token) throws JwtException {
-        return delegate.decode(token).flatMap(jwt -> {
-            String jti = TokenBlacklistKeys.jtiOf(jwt);
-            if (jti == null) {
-                // 没有 jti 的令牌不是本系统签发的（签发端每次都写），
-                // 交给下游的声明校验去拒绝，这里不做吊销判断
-                return Mono.just(jwt);
-            }
-            return blacklist.hasKey(TokenBlacklistKeys.jtiKey(jti))
-                    .defaultIfEmpty(false)
-                    .onErrorResume(e -> {
-                        log.error("查询 access token 吊销名单失败，本次按未吊销放行（fail-open）: jti={}", jti, e);
-                        return Mono.just(false);
-                    })
-                    .flatMap(revoked -> Boolean.TRUE.equals(revoked)
-                            ? Mono.<Jwt>error(new JwtException("令牌已被吊销（用户已登出或修改密码）"))
-                            : Mono.just(jwt));
-        });
+        return delegate.decode(token)
+                .flatMap(this::rejectIfRevoked)
+                .flatMap(this::rejectIfStaleGeneration);
+    }
+
+    private Mono<Jwt> rejectIfRevoked(Jwt jwt) {
+        String jti = TokenBlacklistKeys.jtiOf(jwt);
+        if (jti == null) {
+            // 没有 jti 的令牌不是本系统签发的（签发端每次都写），
+            // 交给下游的声明校验去拒绝，这里不做吊销判断
+            return Mono.just(jwt);
+        }
+        return blacklist.hasKey(TokenBlacklistKeys.jtiKey(jti))
+                .defaultIfEmpty(false)
+                .onErrorResume(e -> {
+                    log.error("查询 access token 吊销名单失败，本次按未吊销放行（fail-open）: jti={}", jti, e);
+                    return Mono.just(false);
+                })
+                .flatMap(revoked -> Boolean.TRUE.equals(revoked)
+                        ? Mono.<Jwt>error(new JwtException("令牌已被吊销（用户已登出或修改密码）"))
+                        : Mono.just(jwt));
+    }
+
+    /**
+     * ISSUE-028：jti 名单只覆盖"已知"的令牌。改密码时用户手上那张会被吊销，
+     * 可攻击者在别处那张早已签发的令牌，服务端连它的 jti 都不知道 —— 只能靠用户级
+     * 代次号整批作废：令牌里的代次落后于当前代次，即说明它是改密 / 退出所有设备之前签的。
+     */
+    private Mono<Jwt> rejectIfStaleGeneration(Jwt jwt) {
+        String userId = jwt.getSubject();
+        if (userId == null || userId.isBlank()) {
+            return Mono.just(jwt);
+        }
+        return blacklist.opsForValue().get(TokenBlacklistKeys.userTokenVersionKey(userId))
+                .defaultIfEmpty("")
+                .onErrorResume(e -> {
+                    log.error("查询用户令牌代次失败，本次按未变更放行（fail-open）: userId={}", userId, e);
+                    return Mono.just("");
+                })
+                .map(raw -> parseVersion(raw))
+                .flatMap(current -> TokenBlacklistKeys.isStale(TokenBlacklistKeys.versionOf(jwt), current)
+                        ? Mono.<Jwt>error(new JwtException("令牌代次已落后（用户已修改密码或退出所有设备）"))
+                        : Mono.just(jwt));
+    }
+
+    private static long parseVersion(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return TokenBlacklistKeys.INITIAL_TOKEN_VERSION;
+        }
+        try {
+            return Long.parseLong(raw.trim());
+        } catch (NumberFormatException e) {
+            log.warn("用户令牌代次不是数字，按初始代次处理: raw={}", raw);
+            return TokenBlacklistKeys.INITIAL_TOKEN_VERSION;
+        }
     }
 }

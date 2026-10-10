@@ -8,6 +8,7 @@ import java.time.Duration;
 import java.time.Instant;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -80,5 +81,34 @@ class TokenBlacklistKeysTest {
         assertEquals("auth:jti:blacklist:jti-1", TokenBlacklistKeys.jtiKey("jti-1"));
         assertEquals("auth:refresh:idx:rt-1", TokenBlacklistKeys.refreshIndexKey("rt-1"));
         assertEquals("auth:refresh:consumed:rt-1", TokenBlacklistKeys.refreshConsumedKey("rt-1"));
+        // ISSUE-028：代次键同样要三处一致，否则 auth 自增、网关读到另一个键 = 改密不生效
+        assertEquals("auth:user:token-ver:u-1", TokenBlacklistKeys.userTokenVersionKey("u-1"));
+    }
+
+    // ==================== ISSUE-028：用户令牌代次 ====================
+
+    @Test
+    @DisplayName("代次读取：数字 / 数字字符串 / 缺失分别怎么取值")
+    void versionOf_variousClaimTypes() {
+        assertEquals(3L, TokenBlacklistKeys.versionOf(
+                Jwt.withTokenValue("t").header("alg", "RS256").claim("tver", 3).build()));
+        assertEquals(3L, TokenBlacklistKeys.versionOf(
+                Jwt.withTokenValue("t").header("alg", "RS256").claim("tver", "3").build()));
+        // 升级前签发的令牌没有这个声明：按第 0 代处理，用户一改密就整批作废
+        assertEquals(TokenBlacklistKeys.INITIAL_TOKEN_VERSION, TokenBlacklistKeys.versionOf(
+                Jwt.withTokenValue("t").header("alg", "RS256").claim("sub", "u-1").build()));
+        assertEquals(TokenBlacklistKeys.INITIAL_TOKEN_VERSION, TokenBlacklistKeys.versionOf(null));
+        assertEquals(TokenBlacklistKeys.INITIAL_TOKEN_VERSION, TokenBlacklistKeys.versionOf(
+                Jwt.withTokenValue("t").header("alg", "RS256").claim("tver", "not-a-number").build()));
+    }
+
+    @Test
+    @DisplayName("只判落后：超前不失效，避免 Redis 数据回退把全体用户永久锁在门外")
+    void isStale_onlyLaggingIsStale() {
+        assertTrue(TokenBlacklistKeys.isStale(1, 2));
+        assertTrue(TokenBlacklistKeys.isStale(0, 1));
+        assertFalse(TokenBlacklistKeys.isStale(2, 2));
+        assertFalse(TokenBlacklistKeys.isStale(3, 2));
+        assertFalse(TokenBlacklistKeys.isStale(0, 0));
     }
 }

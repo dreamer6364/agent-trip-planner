@@ -271,6 +271,12 @@ public class JwtHandshakeInterceptor implements HandshakeInterceptor, ChannelInt
                 log.warn("WebSocket 握手失败: 令牌已被吊销（用户已登出或改密），userId={}", subject);
                 return null;
             }
+            // ISSUE-028：改密之后用户此前签发的整批令牌都要作废。这里不查的话，
+            // HTTP 侧已经把攻击者挡住了，WS 推送通道还在继续给他推数据
+            if (revocationChecker != null && revocationChecker.isStaleGeneration(jwt)) {
+                log.warn("WebSocket 握手失败: 令牌代次已落后（用户已改密或退出所有设备），userId={}", subject);
+                return null;
+            }
             return subject;
         } catch (Exception e) {
             log.debug("WebSocket JWT 验签失败: {}", e.getMessage());

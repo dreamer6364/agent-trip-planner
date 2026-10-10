@@ -38,6 +38,7 @@ public class JwtTokenService {
     private final RefreshTokenService refreshTokenService;
     private final JwtDecoder jwtDecoder;
     private final TokenBlacklistService tokenBlacklistService;
+    private final UserTokenVersionService userTokenVersionService;
 
     /**
      * 生成 Access Token + Refresh Token
@@ -55,6 +56,10 @@ public class JwtTokenService {
     public String generateAccessToken(UserPrincipal user) {
         Instant now = Instant.now();
         Instant expiry = now.plus(jwtConfig.getAccessTokenExpiryMinutes(), ChronoUnit.MINUTES);
+        // ISSUE-028：把该用户当前的"令牌代次"写进令牌。改密 / 退出所有设备时只需自增一次，
+        // 这批令牌就会因为代次落后而全部作废 —— 不需要知道任何一张 jti，
+        // 而 jti 名单恰好做不到这一点（改密时不知道攻击者手里那张是谁）
+        long version = userTokenVersionService.current(user.userId());
 
         JwtClaimsSet claims = JwtClaimsSet.builder()
                 .issuer(jwtConfig.getIssuer())
@@ -68,6 +73,7 @@ public class JwtTokenService {
                 .claim("name", user.name() != null ? user.name() : "")
                 .claim("roles", user.roles() != null ? user.roles() : List.of())
                 .claim("jti", UUID.randomUUID().toString())
+                .claim(TokenBlacklistKeys.TOKEN_VERSION_CLAIM, version)
                 .build();
 
         return jwtEncoder.encode(JwtEncoderParameters.from(claims)).getTokenValue();
@@ -88,7 +94,12 @@ public class JwtTokenService {
             }
             // ISSUE-026：签名与有效期都过了，还要确认这张令牌没有被主人主动吊销（登出 / 改密）。
             // 无状态 JWT 想提前失效只能查名单，这一步不能省 —— 否则"登出"只是个安慰按钮
-            return !tokenBlacklistService.isRevoked(TokenBlacklistKeys.jtiOf(jwt));
+            if (tokenBlacklistService.isRevoked(TokenBlacklistKeys.jtiOf(jwt))) {
+                return false;
+            }
+            // ISSUE-028：还要确认令牌的"代次"没落后于用户当前代次。jti 名单只管得住已知的那张，
+            // 改密时服务端根本不知道攻击者手里那张是谁 —— 只有代次能把整批旧令牌一次性作废
+            return !userTokenVersionService.isStale(jwt);
         } catch (Exception e) {
             log.debug("Token 校验失败: {}", e.getMessage());
             return false;
@@ -194,6 +205,21 @@ public class JwtTokenService {
      */
     public void revokeAllRefreshTokens(String userId) {
         refreshTokenService.revokeAllUserTokens(userId);
+    }
+
+    /**
+     * 让该用户<b>所有设备已签发</b>的 access token 立即失效（改密 / 风控 / 退出所有设备）。
+     *
+     * <p>ISSUE-028：jti 名单只能吊销"已知"的令牌，改密时服务端并不知道攻击者手里那张
+     * 是谁。这里自增用户代次：所有代次落后的令牌在 auth / gateway / notification 三处
+     * 都会被判为失效，与它们在谁手上、还有多久过期无关。</p>
+     *
+     * @return 自增后的代次
+     * @throws IllegalStateException 代次写入失败（Redis 不可用）时抛出，
+     *                               让"改密却没踢掉其它会话"这件事暴露出来而不是静默发生
+     */
+    public long bumpUserTokenVersion(String userId) {
+        return userTokenVersionService.bump(userId);
     }
 
     /**

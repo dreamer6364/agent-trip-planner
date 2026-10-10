@@ -55,6 +55,9 @@ class JwtTokenServiceTest {
     @Mock
     private TokenBlacklistService tokenBlacklistService;
 
+    @Mock
+    private UserTokenVersionService userTokenVersionService;
+
     private JwtTokenService service;
     private RSAPrivateKey validPrivateKey;
     private RSAPrivateKey attackerPrivateKey;
@@ -79,7 +82,8 @@ class JwtTokenServiceTest {
         JwtEncoder jwtEncoder = new NimbusJwtEncoder(new ImmutableJWKSet<>(new JWKSet(rsaKey)));
         JwtDecoder jwtDecoder = jwtConfig.jwtDecoder(validPublicKey);
 
-        service = new JwtTokenService(jwtEncoder, jwtConfig, refreshTokenService, jwtDecoder, tokenBlacklistService);
+        service = new JwtTokenService(jwtEncoder, jwtConfig, refreshTokenService, jwtDecoder, tokenBlacklistService,
+                userTokenVersionService);
     }
 
     // ---------------------------------------------------------------- 工具

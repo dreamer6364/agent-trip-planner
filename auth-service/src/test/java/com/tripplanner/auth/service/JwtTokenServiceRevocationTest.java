@@ -53,6 +53,9 @@ class JwtTokenServiceRevocationTest {
     @Mock
     private TokenBlacklistService tokenBlacklistService;
 
+    @Mock
+    private UserTokenVersionService userTokenVersionService;
+
     private JwtTokenService service;
 
     @BeforeEach
@@ -71,7 +74,8 @@ class JwtTokenServiceRevocationTest {
         JwtEncoder encoder = new NimbusJwtEncoder(new ImmutableJWKSet<>(new com.nimbusds.jose.jwk.JWKSet(rsaKey)));
         JwtDecoder decoder = JwtClaimValidators.strictDecoder(publicKey, ISSUER, AUDIENCE);
 
-        service = new JwtTokenService(encoder, jwtConfig, refreshTokenService, decoder, tokenBlacklistService);
+        service = new JwtTokenService(encoder, jwtConfig, refreshTokenService, decoder, tokenBlacklistService,
+                userTokenVersionService);
     }
 
     private String issue() {

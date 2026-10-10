@@ -31,6 +31,25 @@ public final class TokenBlacklistKeys {
     public static final String REFRESH_CONSUMED_PREFIX = "auth:refresh:consumed:";
 
     /**
+     * 用户级「令牌代次」键前缀（ISSUE-028）。
+     *
+     * <p>jti 黑名单只能吊销<b>已知</b>的令牌：登出时那张就在手上，改密时却无从得知
+     * 攻击者手里那张的 jti —— 服务端只签发过，没记过。于是改密码这个"最后的补救手段"
+     * 对已泄露的 access token 完全无效，它能一直用到自然过期。</p>
+     *
+     * <p>补法是在用户维度放一个单调递增的代次号：签发时代次写进令牌，校验时和 Redis 里的
+     * 当前代次比对，落后即失效。改密 / 「退出所有设备」只需自增一次，该用户在所有设备上
+     * 已签发的令牌立即全部作废，不需要知道任何一张 jti。</p>
+     */
+    public static final String USER_TOKEN_VERSION_PREFIX = "auth:user:token-ver:";
+
+    /** 令牌里承载代次的声明名 */
+    public static final String TOKEN_VERSION_CLAIM = "tver";
+
+    /** 代次初始值：Redis 里没有记录（新用户 / 键过期）时视为第 0 代 */
+    public static final long INITIAL_TOKEN_VERSION = 0L;
+
+    /**
      * 时钟偏移补偿：名单至少要比令牌多活这么久。
      * 校验器（含 gateway）默认允许 60s clock skew，若名单先于令牌失效，
      * 会出现"登出后最后 1 分钟又被放行"的窗口。
@@ -77,6 +96,47 @@ public final class TokenBlacklistKeys {
             return Duration.ZERO;
         }
         return Duration.ofSeconds(Math.max(remaining + CLOCK_SKEW_BUFFER_SECONDS, MIN_TTL_SECONDS));
+    }
+
+    /** 用户 → 令牌代次键 */
+    public static String userTokenVersionKey(String userId) {
+        return USER_TOKEN_VERSION_PREFIX + userId;
+    }
+
+    /**
+     * 取令牌里的代次号；缺声明 / 类型不对一律按初始代次处理。
+     *
+     * <p>签发端一定写 {@code tver}，因此"读不到"只有两种来源：本系统升级前签发的旧令牌，
+     * 或压根不是本系统签的。按 0 处理意味着「只要该用户改过密码，这批旧令牌立即作废」，
+     * 正是升级时想要的效果。</p>
+     */
+    public static long versionOf(Jwt jwt) {
+        if (jwt == null) {
+            return INITIAL_TOKEN_VERSION;
+        }
+        Object raw = jwt.getClaim(TOKEN_VERSION_CLAIM);
+        if (raw instanceof Number n) {
+            return n.longValue();
+        }
+        if (raw instanceof String s && !s.isBlank()) {
+            try {
+                return Long.parseLong(s.trim());
+            } catch (NumberFormatException ignored) {
+                return INITIAL_TOKEN_VERSION;
+            }
+        }
+        return INITIAL_TOKEN_VERSION;
+    }
+
+    /**
+     * 令牌代次是否已落后于当前代次（改过密码 / 触发过"退出所有设备"）。
+     *
+     * <p>只判"落后"不判"超前"：Redis 里的代次号被误删时值会回到 0，若把超前也判为失效，
+     * 一次数据丢失就会让全体用户永久登不进 —— 那是把可用性事故升级成安全事故。
+     * 落后才失效，超前（数据回退）最多退回"改密前"的状态，与 fail-open 口径一致。</p>
+     */
+    public static boolean isStale(long tokenVersion, long currentVersion) {
+        return tokenVersion < currentVersion;
     }
 
     /**

@@ -145,6 +145,10 @@ public class AuthController {
         jwtTokenService.revokeAllRefreshTokens(auth.getUserId());
         // 当前这张 access token 也要吊销，否则改完密码本设备仍是"已登录"状态
         jwtTokenService.revokeAccessToken(BearerTokenResolver.resolve(httpRequest));
+        // ISSUE-028：上面两步只管得住"已知"的令牌 —— refresh 全撤了、本机这张也进名单了，
+        // 可攻击者在别的设备上那张早就签发好的 access token，服务端连它的 jti 都不知道。
+        // 自增用户代次，让该用户此前签发的整批令牌一次性作废，这才是改密码该有的补救效果。
+        jwtTokenService.bumpUserTokenVersion(auth.getUserId());
         return ResponseEntity.ok(ApiResponse.success(null));
     }
 

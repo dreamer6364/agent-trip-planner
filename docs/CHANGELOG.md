@@ -11,6 +11,27 @@ TripForge 的所有重要变更都会记录在此文件中。
 
 ---
 
+## [1.38.28] - 2026-10-10
+
+### 安全修复（ISSUE-028，P1）：改密码让该用户所有设备的会话立即失效
+
+- **用户级「令牌代次」**：新增 `UserTokenVersionService`，签发时把该用户当前代次
+  （`tver` 声明）写进 access token，校验时与 Redis 中的当前代次比对，落后即失效。
+  改密 / 「退出所有设备」只需自增一次，此前签发的整批令牌全部作废 ——
+  不需要知道任何一张 jti。键名与比较口径放在 common-module `TokenBlacklistKeys`，
+  与 jti 名单同一份契约。
+- **为什么 jti 名单不够**：ISSUE-026 的名单只能吊销"已知"的令牌。登出时令牌就在请求里，
+  改密时服务端却根本不知道攻击者手上那张是谁 —— 它能一路用到自然过期，会话被固化住，
+  改密码这个最后的补救手段形同虚设。
+- **三处接收端同步**：auth-service `validateToken`、gateway
+  `RevocationAwareReactiveJwtDecoder`、notification-service WS 握手（`isStaleGeneration`），
+  否则 HTTP 封了、推送照发。
+- **失败策略**：读取 fail-open（Redis 抖动不放大成全站 401）；自增 fail-closed
+  （改密却没踢掉其它会话必须抛错暴露，不能静默报成功）。
+- 只判"落后"不判"超前"：Redis 代次数据回退时最多退回改密前的状态，
+  不会把全体用户永久锁在门外。令牌缺代次声明按第 0 代处理 —— 升级前的旧令牌
+  在该用户改过密码后立即失效，正是期望行为。
+
 ## [1.38.27] - 2026-10-10
 
 ### 安全修复（ISSUE-027，P1）：CORS 改为白名单，不再反射任意 Origin

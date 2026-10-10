@@ -8,6 +8,7 @@ import com.nimbusds.jwt.SignedJWT;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.data.redis.core.ReactiveRedisTemplate;
+import org.springframework.data.redis.core.ReactiveValueOperations;
 import org.springframework.security.oauth2.jwt.JwtValidationException;
 import reactor.core.publisher.Mono;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -58,6 +59,11 @@ class SecurityConfigJwtValidatorTest {
     private ReactiveRedisTemplate<String, String> emptyBlacklist() {
         ReactiveRedisTemplate<String, String> redis = mock(ReactiveRedisTemplate.class);
         when(redis.hasKey(anyString())).thenReturn(Mono.just(false));
+        // ISSUE-028：解码器还会查用户令牌代次，mock 不补这根桩会 NPE。
+        // 返回空 = 第 0 代，测试令牌没有代次声明也算第 0 代，因此不会因代次被拒
+        ReactiveValueOperations<String, String> valueOps = mock(ReactiveValueOperations.class);
+        when(valueOps.get(anyString())).thenReturn(Mono.empty());
+        when(redis.opsForValue()).thenReturn(valueOps);
         return redis;
     }
 
