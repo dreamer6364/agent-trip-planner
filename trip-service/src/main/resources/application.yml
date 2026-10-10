@@ -116,13 +116,15 @@ auth:
 gateway:
   internal-token: ${GATEWAY_INTERNAL_TOKEN:}
 
-# Feign 配置 (LLM 调用耗时较长，需加大超时)
+# Feign 配置
+# ISSUE-023(1.38.23)：readTimeout 由 180s 收敛到 60s，与 FeignConfig#requestOptions 的默认值一致
+# （两处必须同步：万一 properties 与 @Bean 打架，生效值不应拉开到分钟级差异）
 feign:
   client:
     config:
       default:
         connectTimeout: 10000
-        readTimeout: 180000
+        readTimeout: 60000
         loggerLevel: full
   compression:
     request:

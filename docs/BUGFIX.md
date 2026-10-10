@@ -11,6 +11,26 @@ TripForge 的所有 Bug 修复都会记录在此文件中。
 
 ---
 
+## [1.38.23] - 2026-10-10
+
+### 修复 P1 性能-稳定性缺陷 ISSUE-023：@Transactional 内做两次同步 LLM 远程调用
+
+- **问题描述**：`TripService` 类级 `@Transactional`，`createTrip` 在 `tripRepository.insert`
+  时就拿到数据库连接，随后串行等待两次 Feign 调用（parseInput + planItinerary），
+  readTimeout 300s —— 最坏持有连接 10 分钟。网关 10s 会先熔断，但服务端事务照跑，
+  高并发下连接池被长事务占满，其他请求排队超时。附带问题：catch 分支往当前工作目录写
+  `agent-fallback-debug.txt`，只读文件系统必然失败（且被 `catch(Exception ignored)` 吞掉）
+- **原因分析**：事务边界按"类"而非"需要原子性的写操作"划分，把不可控延迟的远程调用包了进去
+- **修复方案**：① 去掉类级 `@Transactional`，只在纯本地写操作的方法上标注，含远程调用的方法
+  一律不占事务；② 新增 `markFailed` 让终态写入失败不再外抛（原先靠回滚兜底会把 trip 行抹掉）；
+  ③ 本地调试文件改结构化日志；④ Feign 读超时 300s → 60s 并配置化
+- **验证方式**：新增 11 例。用真实 Spring 事务代理 + `TransactionSynchronizationManager`
+  检测：修复前 `createTrip` / `triggerPlanning` 的 `parseInput` 调用处、**以及列表接口
+  enrichAuthorNames 的 auth Feign 调用处**都显示"事务活跃"，`FeignTimeoutGuardTest`
+  实测 readTimeout=300000ms；修复前跑一次单测就在 `trip-service/` 目录留下
+  **8311 字节的 `agent-fallback-debug.txt`**。修复后 trip-service 149/149 全通过，
+  HTTP 冒烟（8082 + 本机 MySQL）健康检查 UP、公开列表正常
+
 ## [1.38.22] - 2026-10-10
 
 ### 修复 P1 安全-可用性缺陷 ISSUE-022：分页 size 无上限且 offset 可整数溢出

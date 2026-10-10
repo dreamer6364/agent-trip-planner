@@ -11,6 +11,28 @@ TripForge 的所有重要变更都会记录在此文件中。
 
 ---
 
+## [1.38.23] - 2026-10-10
+
+### 修复（ISSUE-023，P1）：@Transactional 内做同步 LLM 调用 —— 长事务占满数据库连接
+
+- **移除 `TripService` 类级 `@Transactional`**，改为方法级按需标注，`createTrip` /
+  `triggerPlanning`（内含 parseInput + planItinerary 两次串行 LLM 调用）与 `listTrips` /
+  `listPublicTrips`（内含 auth-service Feign 富化）一律不占事务；
+  `getTrip` / `getByShareToken` / `updateTrip` / `deleteTrip` / `saveActivities` 保留
+- 新增 `markFailed(trip, cause)`：兜底写 `failed` 终态自身出错只记日志不外抛
+  （原先靠类级事务兜底，一失败就把最开始插入的 trip 行一并回滚，留不下任何失败记录）
+- 移除 `agent-fallback-debug.txt` 本地调试文件写入，改为结构化日志；同步删除失效的
+  `getStackTrace` 助手
+- `FeignConfig` 读超时 **300s → 60s** 并改为可配（`trip.feign.connect-timeout-ms` /
+  `trip.feign.read-timeout-ms`，默认 10s / 60s）；`application.yml` 的 `readTimeout`
+  同步 180000 → 60000
+- **验证**：新增 11 例（事务边界 5 / Feign 超时 3 / 终态兜底 3）。修复前真实 Spring
+  事务代理测得 `parseInput` 执行时 `TransactionSynchronizationManager` 显示**事务活跃**，
+  列表接口在 auth Feign 调用处同样活跃，readTimeout 实测 300000ms，且跑一次单测就在
+  `trip-service/` 留下 8311 字节的调试文件；修复后 trip-service **149/149** 全通过，
+  全仓库 `test-compile` BUILD SUCCESS，打包启动（8082 连本机 MySQL）健康检查 UP、
+  公开列表正常返回
+
 ## [1.38.22] - 2026-10-10
 
 ### 修复（ISSUE-022，P1）：分页 size 无上限、offset 整数溢出 —— 免登录接口可触发 OOM

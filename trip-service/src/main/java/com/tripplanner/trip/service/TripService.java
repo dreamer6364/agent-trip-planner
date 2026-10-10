@@ -43,7 +43,12 @@ import java.util.stream.Collectors;
 @Slf4j
 @Service
 @RequiredArgsConstructor
-@Transactional
+// ISSUE-023（1.38.23）：这里**没有**类级 @Transactional。
+// 原先把 @Transactional 打在类上，createTrip / triggerPlanning 在第一次 DB 写操作时就拿到
+// 数据库连接，然后串行等待两次同步 LLM 调用（parseInput + planItinerary），
+// 事务最长可延伸 300s（Feign readTimeout）—— 高并发下连接池被长事务占满，
+// 其他请求排队超时，网关虽会先熔断但服务端仍在跑。
+// 现在事务只标注在纯本地写操作的方法上；含远程调用的方法一律不占事务。
 public class TripService {
 
     private final TripRepository tripRepository;
@@ -235,20 +240,12 @@ public class TripService {
             tripRepository.updateById(trip);
             log.info("创建行程并完成 AI Agent 规划: tripId={}, activities={}", trip.getId(), activities.size());
         } catch (Exception e) {
-            log.error("AI Agent 规划失败，回退到内联规划: tripId={}", trip.getId(), e);
-            // 写入调试文件便于排查
-            try {
-                java.nio.file.Files.writeString(
-                    java.nio.file.Path.of("agent-fallback-debug.txt"),
-                    "Time: " + java.time.LocalDateTime.now() + "\n" +
-                    "TripId: " + trip.getId() + "\n" +
-                    "Exception: " + e.getClass().getName() + "\n" +
-                    "Message: " + e.getMessage() + "\n" +
-                    "Stack:\n" + getStackTrace(e) + "\n",
-                    java.nio.file.StandardOpenOption.CREATE,
-                    java.nio.file.StandardOpenOption.TRUNCATE_EXISTING
-                );
-            } catch (Exception ignored) {}
+            // ISSUE-023（1.38.23）：原先这里把异常栈写成当前工作目录下的
+            // agent-fallback-debug.txt —— 只读文件系统必然失败（异常被 catch 吞掉），
+            // 容器多副本还会互相看不到、并发写同一个文件还会互相截断。
+            // 排查信息一律走结构化日志（含完整栈），不再落本地文件。
+            log.error("AI Agent 规划失败，回退到内联规划: tripId={}, type={}, message={}",
+                    trip.getId(), e.getClass().getName(), e.getMessage(), e);
 
             // 回退到内联规划
             try {
@@ -279,13 +276,32 @@ public class TripService {
                 tripRepository.updateById(trip);
                 log.info("回退内联规划完成: tripId={}, activities={}", trip.getId(), activities.size());
             } catch (Exception fallbackEx) {
-                log.error("回退规划也失败: tripId={}", trip.getId(), fallbackEx);
-                trip.setStatus("failed");
-                tripRepository.updateById(trip);
+                log.error("回退规划也失败: tripId={}, type={}, message={}",
+                        trip.getId(), fallbackEx.getClass().getName(), fallbackEx.getMessage(), fallbackEx);
+                markFailed(trip, fallbackEx);
             }
         }
 
         return toResponse(trip);
+    }
+
+    /**
+     * 把行程置为 failed 的"最后一次尝试"（ISSUE-023, 1.38.23）。
+     *
+     * <p>原先整个创建流程被一个类级事务包住：一旦兜底写状态这一步失败，异常会一路冒泡到
+     * 事务边界触发 rollback，连最开始插入的 trip 行都被抹掉 —— 用户点了"创建行程"，
+     * 结果库里什么都没有，连失败记录都查不到，也无法重试。
+     * 现在事务已经收窄，每次写操作各自提交，这里的更新即便失败也只是记一条 ERROR 日志，
+     * 不会再把已经提交的部分回滚成"什么都没发生"。
+     */
+    private void markFailed(Trip trip, Throwable cause) {
+        try {
+            trip.setStatus("failed");
+            tripRepository.updateById(trip);
+        } catch (Exception updateEx) {
+            log.error("标记行程失败状态出错，需人工巡检: tripId={}, cause={}, updateError={}",
+                    trip.getId(), cause.getMessage(), updateEx.getMessage(), updateEx);
+        }
     }
 
     /**
@@ -368,6 +384,7 @@ public class TripService {
     /**
      * 获取行程详情 (含最新版本)
      */
+    @Transactional
     public TripResponse getTrip(String userId, String tripId) {
         Trip trip = tripRepository.selectById(tripId);
         if (trip == null || "deleted".equals(trip.getStatus())) {
@@ -391,6 +408,7 @@ public class TripService {
     /**
      * 更新行程基本信息
      */
+    @Transactional
     public TripResponse updateTrip(String userId, String tripId, UpdateTripRequest request) {
         Trip trip = tripRepository.selectById(tripId);
         if (trip == null || "deleted".equals(trip.getStatus())) {
@@ -435,6 +453,7 @@ public class TripService {
     /**
      * 删除行程（软删除，列表不再展示）
      */
+    @Transactional
     public void deleteTrip(String userId, String tripId) {
         Trip trip = tripRepository.selectById(tripId);
         if (trip == null) {
@@ -456,6 +475,7 @@ public class TripService {
      * 保存Agent规划结果（活动列表）
      */
     @SuppressWarnings("unchecked")
+    @Transactional
     public void saveActivities(String userId, String tripId, Map<String, Object> body) {
         Trip trip = tripRepository.selectById(tripId);
         if (trip == null) {
@@ -728,9 +748,9 @@ public class TripService {
                 tripRepository.updateById(trip);
                 log.info("回退内联重新规划完成: tripId={}", tripId);
             } catch (Exception fallbackEx) {
-                log.error("内联重新规划也失败: tripId={}", tripId, fallbackEx);
-                trip.setStatus("failed");
-                tripRepository.updateById(trip);
+                log.error("内联重新规划也失败: tripId={}, type={}, message={}",
+                        tripId, fallbackEx.getClass().getName(), fallbackEx.getMessage(), fallbackEx);
+                markFailed(trip, fallbackEx);
             }
         }
     }
@@ -864,6 +884,7 @@ public class TripService {
      *
      * @param password 分享密码，未设密的链接传 null
      */
+    @Transactional
     public TripResponse getByShareToken(String token, String password) {
         Trip trip = tripShareService.validateShareAccess(token, password);
 
@@ -1400,11 +1421,5 @@ public class TripService {
         if (start == null || end == null) return 1;
         long days = java.time.temporal.ChronoUnit.DAYS.between(start.toLocalDate(), end.toLocalDate());
         return (int) Math.max(1, days + 1);
-    }
-
-    private String getStackTrace(Exception e) {
-        java.io.StringWriter sw = new java.io.StringWriter();
-        e.printStackTrace(new java.io.PrintWriter(sw));
-        return sw.toString();
     }
 }
