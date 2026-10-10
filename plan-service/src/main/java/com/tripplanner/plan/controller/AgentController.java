@@ -1,6 +1,7 @@
 package com.tripplanner.plan.controller;
 
 import com.tripplanner.common.response.ApiResponse;
+import com.tripplanner.common.response.ErrorDetail;
 import com.tripplanner.plan.agent.ReActAgent;
 import com.tripplanner.plan.agent.TripPlanningAgent;
 import dev.langchain4j.model.chat.ChatLanguageModel;
@@ -27,6 +28,13 @@ import java.util.Map;
 public class AgentController {
 
     private static final Logger log = LoggerFactory.getLogger(AgentController.class);
+
+    /** ISSUE-020(1.38.20)：行程为空行程的错误码 —— 外层 envelope 必须由真实成败决定 */
+    private static final String PLAN_EMPTY_CODE = "PLAN_NO_ACTIVITIES";
+    /** ISSUE-020(1.38.20)：plan-service 未返回任何行程数据 */
+    private static final String PLAN_FAILED_CODE = "PLAN_FAILED";
+    /** ISSUE-020(1.38.20)：输入解析失败 */
+    private static final String PARSE_FAILED_CODE = "PARSE_FAILED";
 
     private final TripPlanningAgent tripPlanningAgent;
     private final ReActAgent reActAgent;
@@ -69,7 +77,7 @@ public class AgentController {
 
         log.info("收到解析请求: rawInput={}, pace={}, city={}", rawInput, pace, city);
         Map<String, Object> result = tripPlanningAgent.parseInput(rawInput, timeStart, timeEnd, transportMode, pace, city);
-        return ResponseEntity.ok(ApiResponse.success(result));
+        return ResponseEntity.ok(parseEnvelope(result));
     }
 
     @PostMapping("/react-plan")
@@ -152,7 +160,55 @@ public class AgentController {
         Map<String, Object> result = tripPlanningAgent.planDetailedItinerary(
                 rawInput, places, meals, timeStart, timeEnd, distanceMatrix, requestCity, pace,
                 variantSpec, avoidSpec);
-        return ResponseEntity.ok(ApiResponse.success(result));
+        return ResponseEntity.ok(itineraryEnvelope(result));
+    }
+
+    /**
+     * 行程规划结果信封（ISSUE-020, 1.38.20）。
+     *
+     * <p>{@code TripPlanningAgent} 把真实成败写在 {@code result.success = !activities.isEmpty()}，
+     * 但此前 Controller 一律用 {@code ApiResponse.success(result)} 包装 —— 外层恒为 true，
+     * 下游 trip-service 的 {@code !itineraryResult.isSuccess()} 判断永不成立，
+     * 于是"零活动"的失败结果照样把行程标记为 completed。
+     *
+     * <p>HTTP 仍返回 200（保持既有调用契约，不改变网关/Feign/WebClient 的错误处理路径），
+     * 由 {@code success=false} + {@code error.code} 表达失败；{@code data} 保留原始 result，
+     * 便于下游读取 fallback 标记做诊断。
+     */
+    private ApiResponse<Map<String, Object>> itineraryEnvelope(Map<String, Object> result) {
+        if (result == null) {
+            return failure(PLAN_FAILED_CODE, "plan-service 未返回任何行程数据", Map.of());
+        }
+        boolean innerOk = Boolean.TRUE.equals(result.get("success"));
+        List<?> activities = result.get("activities") instanceof List<?> acts ? acts : List.of();
+        if (innerOk && !activities.isEmpty()) {
+            return ApiResponse.success(result);
+        }
+        String message = innerOk
+                ? "未生成任何行程活动：LLM 与本地回退均无可用结果"
+                : "plan-service 行程规划失败";
+        log.warn("行程规划结果为失败: activities={}, fallback={}", activities.size(), result.get("fallback"));
+        return failure(PLAN_EMPTY_CODE, message, result);
+    }
+
+    /** 输入解析结果信封：解析失败（success=false）必须如实上报，否则下游会带着空地点继续规划 */
+    private ApiResponse<Map<String, Object>> parseEnvelope(Map<String, Object> result) {
+        if (result == null) {
+            return failure(PARSE_FAILED_CODE, "plan-service 未返回任何解析数据", Map.of());
+        }
+        if (Boolean.TRUE.equals(result.get("success"))) {
+            return ApiResponse.success(result);
+        }
+        log.warn("输入解析结果为失败: city={}", result.get("city"));
+        return failure(PARSE_FAILED_CODE, "输入解析失败", result);
+    }
+
+    private ApiResponse<Map<String, Object>> failure(String code, String message, Map<String, Object> data) {
+        return ApiResponse.<Map<String, Object>>builder()
+                .success(false)
+                .data(data)
+                .error(ErrorDetail.builder().code(code).message(message).build())
+                .build();
     }
 
     @GetMapping("/health")

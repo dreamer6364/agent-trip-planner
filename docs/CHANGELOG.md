@@ -11,6 +11,32 @@ TripForge 的所有重要变更都会记录在此文件中。
 
 ---
 
+## [1.38.20] - 2026-10-10
+
+### 修复（ISSUE-020，P1）：规划彻底失败不再被伪装成功，空行程一律标记 failed
+
+- **plan-service（AgentController）**：新增 `itineraryEnvelope` / `parseEnvelope`。此前
+  `/api/agent/plan-itinerary` 无论 `TripPlanningAgent` 返回什么都用
+  `ApiResponse.success(result)` 包装，把内层 `success = !activities.isEmpty()` 覆盖掉，
+  外层恒 true。现在 `result == null` → `PLAN_FAILED`；`success != true` 或
+  `activities` 为空 → `PLAN_NO_ACTIVITIES`；解析接口失败 → `PARSE_FAILED`。
+  **HTTP 仍返回 200**（保持既有调用契约），失败由 `success=false` + `error.code` 表达，
+  `data` 保留原始 result 供下游读 `fallback` 等诊断字段
+- **trip-service（TripService）**：新增 `requireUsableItinerary`，创建与重规划两条路径都改走
+  「外层 `isSuccess()` → 内层 `data.success == true` → `activities` 非空」三级校验；
+  内联回退 `inlinePlanner` 结果为空时抛 `IllegalStateException`，落到既有 catch 置 `status=failed`，
+  不再 `updateVersionResult(..., "completed")`
+- **planning-worker（InputParsingClient）**：连带修复 —— 这里把 plan-service 的 `ApiResponse`
+  信封 `{success, data:{...}}` 直接当业务体读，外层 `success` 恒 true、`activities` 根本不在外层，
+  于是 `PlanningJobConsumer` 拿到的 `activities` 永远是空列表、**LLM 结果从未被真正使用过**，
+  每次都静默降级到启发式求解。新增 `unwrap` 剥信封（内层无 `success` 才回落外层），
+  扁平结构原样返回以保持向后兼容
+- **验证**：新增 15 例（Controller 契约 6 / 空行程 4 / 解包 5）。修复前真实失败证据：
+  Controller 4 例「expected false but was true」、TripService 3 例「expected failed but was completed」、
+  解包 4 例（含 `activities` 恒缺失导致的 NPE）；修复后三模块全量通过
+  （trip-service 111/111、plan-service 124/124、planning-worker 45/45），
+  并对 8083 做了 HTTP 冒烟确认成功路径未被误判
+
 ## [1.38.19] - 2026-10-09
 
 ### 修复（ISSUE-019，P1）：分享链接的过期时间与访问密码真正生效

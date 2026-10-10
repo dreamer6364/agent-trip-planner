@@ -161,10 +161,9 @@ public class TripService {
             }
             
             ApiResponse<Map<String, Object>> itineraryResult = planServiceClient.planItinerary(authHeader, itineraryRequest);
-            
-            if (itineraryResult == null || !itineraryResult.isSuccess()) {
-                throw new RuntimeException("行程生成失败: " + (itineraryResult != null ? itineraryResult.getError() : "null response"));
-            }
+            // ISSUE-020(1.38.20)：必须连内层 result.success / activities 一起校验 —— 只认外层
+            // envelope 会把"规划彻底失败，零个活动"当成成功，最终落一个诚"规划完成"的空行程
+            requireUsableItinerary(itineraryResult, "createTrip");
             
             Map<String, Object> itineraryData = itineraryResult.getData();
             @SuppressWarnings("unchecked")
@@ -260,6 +259,11 @@ public class TripService {
                 @SuppressWarnings("unchecked")
                 Map<String, Object> stats = (Map<String, Object>) result.get("stats");
 
+                // ISSUE-020(1.38.20)：回退也是空结果 → 明确失败，不能标记 completed
+                if (activities == null || activities.isEmpty()) {
+                    throw new IllegalStateException("内联回退规划未产出任何活动");
+                }
+
                 versionService.updateVersionResult(
                     version.getId(),
                     objectMapper.writeValueAsString(activities),
@@ -281,6 +285,37 @@ public class TripService {
         }
 
         return toResponse(trip);
+    }
+
+    /**
+     * 校验 plan-service 的行程规划结果真的可用（ISSUE-020, 1.38.20）。
+     *
+     * <p>此前只看外层 {@code ApiResponse.success}：而 plan-service 无论内层成败都用
+     * {@code ApiResponse.success(result)} 包装，外层恒为 true，
+     * 「LLM 失败 + 本地回退失败 → activities=[]」的结果会被当成成功继续往下走，
+     * 最终 updateVersionResult(..., "completed") 并把行程置为 completed，
+     * 用户看到"规划完成"却是一条空行程。
+     *
+     * @throws IllegalStateException 外层失败、内层 success=false、activities 缺失或为空
+     */
+    private void requireUsableItinerary(ApiResponse<Map<String, Object>> response, String scene) {
+        if (response == null) {
+            throw new IllegalStateException("行程生成失败(" + scene + "): plan-service 无响应");
+        }
+        if (!response.isSuccess()) {
+            throw new IllegalStateException("行程生成失败(" + scene + "): " + response.getError());
+        }
+        Map<String, Object> data = response.getData();
+        if (data == null) {
+            throw new IllegalStateException("行程生成失败(" + scene + "): 响应体无 data");
+        }
+        if (!Boolean.TRUE.equals(data.get("success"))) {
+            throw new IllegalStateException("行程生成失败(" + scene + "): plan-service 标记 success=false");
+        }
+        Object raw = data.get("activities");
+        if (!(raw instanceof List<?> activities) || activities.isEmpty()) {
+            throw new IllegalStateException("行程生成失败(" + scene + "): plan-service 返回空行程");
+        }
     }
 
     /**
@@ -590,9 +625,8 @@ public class TripService {
             }
 
             ApiResponse<Map<String, Object>> itineraryResult = planServiceClient.planItinerary(authHeader, itineraryRequest);
-            if (itineraryResult == null || !itineraryResult.isSuccess()) {
-                throw new RuntimeException("行程生成失败");
-            }
+            // ISSUE-020(1.38.20)：同上，重规划路径的空行程同样不得算完成
+            requireUsableItinerary(itineraryResult, "replan");
 
             Map<String, Object> itineraryData = itineraryResult.getData();
             @SuppressWarnings("unchecked")
@@ -668,6 +702,11 @@ public class TripService {
                 List<Map<String, Object>> routes = (List<Map<String, Object>>) result.get("routes");
                 @SuppressWarnings("unchecked")
                 Map<String, Object> stats = (Map<String, Object>) result.get("stats");
+
+                // ISSUE-020(1.38.20)：回退也是空结果 → 明确失败，不能标记 completed
+                if (activities == null || activities.isEmpty()) {
+                    throw new IllegalStateException("内联回退重新规划未产出任何活动");
+                }
 
                 versionService.updateVersionResult(
                     newVersion.getId(),

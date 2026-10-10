@@ -126,8 +126,18 @@ class TripServiceCreateDraftTest {
                         "places", List.of(),
                         "meals", List.of(),
                         "city", "杭州")));
+        // ISSUE-020(1.38.20)：桩必须给出非空行程 —— 空 activities 现在按"规划失败"处理，
+        // 不再假 completed（该用例验证的是"缺省 status 会跑完整规划流程"，不是空行程也算成功）
         when(planServiceClient.planItinerary(anyString(), anyMap()))
-                .thenReturn(ApiResponse.success(Map.of("activities", List.of())));
+                .thenReturn(ApiResponse.success(Map.of(
+                        "success", true,
+                        "activities", List.of(Map.of(
+                                "name", "西湖",
+                                "type", "visit",
+                                "startTime", "09:00",
+                                "endTime", "11:00",
+                                "durationMin", 120,
+                                "day", 1)))));
 
         TripResponse resp = service.createTrip("u1", baseRequest(null));
 

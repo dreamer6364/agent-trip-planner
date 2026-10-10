@@ -11,6 +11,29 @@ TripForge 的所有 Bug 修复都会记录在此文件中。
 
 ---
 
+## [1.38.20] - 2026-10-10
+
+### 修复 P1 功能-正确性缺陷 ISSUE-020：规划彻底失败时行程仍被标记为 completed（空行程）
+
+- **问题描述**：三条互不相同的"失败被当成成功"叠加，最终用户看到"规划完成"的空行程。
+  1. `AgentController#planItinerary` 恒用 `ApiResponse.success(result)` 包装，
+     把内层 `result.success` 覆盖掉，外层永远 true；
+  2. `TripService` 只看外层 envelope，因此 `!itineraryResult.isSuccess()` 永不成立，
+     零活动的结果照样 `updateVersionResult(..., "completed")` 并 `setStatus("completed")`；
+  3. `InputParsingClient` 把 `ApiResponse` 信封当业务体读，`activities` 根本不在外层，
+     LLM 结果从未被消费（顺带发现并修复）
+- **原因分析**：信封分层（外层 transport code vs 内层业务成败）没有约定谁表达失败；
+  下游按"外层 true 即成功"的老习惯写校验，而外层从来不为 false
+- **修复方案**：
+  1. plan-service 按内层成败生成 envelope（200 + `success=false` + `error.code`，
+     不改动 HTTP 契约以免影响 Feign / WebClient 的错误处理路径）；
+  2. trip-service 三级校验 + 内联回退空结果判 failed；
+  3. worker 剥信封后再读业务字段
+- **验证方式**：15 例新单测。修复前实跑复现：Controller 4 例「期望 false 实际 true」、
+  TripService 3 例「期望 failed 实际 completed」、解包 4 例（含 `activities` 恒缺失 NPE）；
+  修复后 trip-service 111/111、plan-service 124/124、planning-worker 45/45 全通过，
+  并启 plan-service（8083）做 HTTP 冒烟确认成功路径的 activity 完整返回、未被误判为失败
+
 ## [1.38.19] - 2026-10-09
 
 ### 修复 P1 功能-正确性缺陷 ISSUE-019：分享链接的过期时间与访问密码从未生效

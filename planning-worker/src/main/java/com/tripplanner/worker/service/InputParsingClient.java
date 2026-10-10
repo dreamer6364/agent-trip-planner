@@ -39,12 +39,13 @@ public class InputParsingClient {
                     .timeout(java.time.Duration.ofSeconds(60))
                     .block();
 
-            if (response != null && Boolean.TRUE.equals(response.get("success"))) {
+            Map<String, Object> body = unwrap(response);
+            if (Boolean.TRUE.equals(body.get("success"))) {
                 log.info("输入解析成功: places={}, meals={}",
-                        countItems(response, "places"), countItems(response, "meals"));
-                return response;
+                        countItems(body, "places"), countItems(body, "meals"));
+                return body;
             } else {
-                log.warn("输入解析返回失败: {}", response);
+                log.warn("输入解析返回失败: {}", body);
                 return buildFallbackResponse(rawInput, timeStart, timeEnd, transportMode);
             }
         } catch (Exception e) {
@@ -65,17 +66,52 @@ public class InputParsingClient {
                     .timeout(java.time.Duration.ofSeconds(120))
                     .block();
 
-            if (response != null && Boolean.TRUE.equals(response.get("success"))) {
-                log.info("LLM行程规划成功: activities={}", countItems(response, "activities"));
-                return response;
+            Map<String, Object> body = unwrap(response);
+            if (Boolean.TRUE.equals(body.get("success"))) {
+                log.info("LLM行程规划成功: activities={}", countItems(body, "activities"));
+                return body;
             } else {
-                log.warn("LLM行程规划返回失败: {}", response);
+                log.warn("LLM行程规划返回失败: {}", body);
                 return Map.of("success", false, "activities", (Object) List.of());
             }
         } catch (Exception e) {
             log.error("调用行程规划接口失败: {}", e.getMessage());
             return Map.of("success", false, "activities", (Object) List.of());
         }
+    }
+
+    /**
+     * 剥掉 plan-service 的 {@code ApiResponse} 信封（ISSUE-020, 1.38.20）。
+     *
+     * <p>plan-service 返回 {@code {success, data:{success, activities, ...}}}，
+     * 此前这里把外层 JSON 直接当业务体读 —— 外层 {@code success} 恒 为 true
+     * （ISSUE-020 修复前更是连失败也写 true），而 {@code activities} 根本不在外层，
+     * {@code getOrDefault("activities", List.of())} 恒为空，
+     * consumer 端 {@code llmSuccess} 永远是 false、LLM 结果从未被真正使用。
+     *
+     * <p>信封缺失（非 ApiResponse 结构）时原样返回，保持向后兼容。
+     */
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> unwrap(Map<String, Object> response) {
+        if (response == null) {
+            return Map.of();
+        }
+        if (!response.containsKey("data")) {
+            return response;
+        }
+        Object data = response.get("data");
+        if (!(data instanceof Map<?, ?> inner)) {
+            return response;
+        }
+        Map<String, Object> body = new java.util.HashMap<>();
+        for (Map.Entry<?, ?> entry : inner.entrySet()) {
+            body.put(String.valueOf(entry.getKey()), entry.getValue());
+        }
+        // 内层没有 success 字段时才回落到外层，避免把内层 false 覆盖成 true
+        if (!body.containsKey("success")) {
+            body.put("success", response.get("success"));
+        }
+        return body;
     }
 
     private int countItems(Map<String, Object> response, String key) {
