@@ -11,6 +11,35 @@ TripForge 的所有 Bug 修复都会记录在此文件中。
 
 ---
 
+## [1.38.24] - 2026-10-10
+
+### 修复 P1 安全-认证缺陷 ISSUE-024：登录失败无限流、无失败计数、无账号锁定，可无门槛密码爆破
+
+- **问题描述**：`auth-service` `UserService.authenticate` 只做「查邮箱 + BCrypt 比对」，
+  无任何失败计数 / 退避 / 锁定。全仓库检索 `lock|attempt|fail.count|brute` 未命中任何鉴权侧实现。
+  叠加 ISSUE-005（网关限流当时未挂载）风险放大 —— 攻击者可对任意邮箱无限次提交密码而不产生阻断信号。
+- **原因分析**：缺失防御深度。既有设计把「认证强度」全部寄托在 BCrypt 慢哈希上，但没有配套的反爆破措施；
+  网关本应是第一道闸，但 ISSUE-005 修复前 `/api/auth/**` 并没有真正挂上限流器。
+- **修复方案**：
+  1. 新增 `LoginAttemptService` —— Redis 两级计数（邮箱+IP 5 次/15min；跨 IP 仅邮箱 20 次/30min），
+     达阈值即 `SET key EX 15min` 锁定；`getExpire` 的 `null` / `-1` / `-2` 三种返回统一收敛为「未锁定」；
+     Redis 异常 fail-open，只记 ERROR 日志
+  2. `UserService.authenticate` 前置 `assertNotLocked`，**早于**查库与 BCrypt 比对；
+     密码错误与邮箱不存在同样计数（防用户枚举）；成功登录清零
+  3. `AuthController` 用 `ClientIpResolver` 取真实 IP（XFF → X-Real-IP → RemoteAddr）
+  4. 新增 `AuthException.tooManyAttempts(retryAfterSeconds)` → HTTP **429**，
+     响应 details 带 `retryAfterSeconds`
+  5. `application.yml` 新增 `auth.login.*` 五个可配阈值（字段带默认初值，脱离容器单测也有安全值）
+- **验证方式**：
+  - **修复前**：把 `UserService` / `AuthController` 还原到 HEAD，用反射构造 + 反射调用两参
+    `authenticate` 的兼容用例跑同一份断言 —— 连续 20 次错误密码仍返回
+    `INVALID_CREDENTIALS`（`expected: <ACCOUNT_LOCKED> but was: <INVALID_CREDENTIALS>`），
+    且 `recordFailure` / `assertNotLocked` 均为 **Wanted but not invoked**（`Tests run: 3, Failures: 3`）
+  - **修复后**：新增 22 例，auth-service **41/41** 通过，全仓库 `test-compile` BUILD SUCCESS
+  - **真实 HTTP 冒烟**（8081 + 本机 MySQL/Redis，注册临时账号后连续提交错误密码）：
+    第 1~5 次 → `401 INVALID_CREDENTIALS`；第 6 次 → `429 TOO_MANY_ATTEMPTS`
+    `"details":{"retryAfterSeconds":900}`。冒烟账号已从 `trip_planner.users` 清除
+
 ## [1.38.23] - 2026-10-10
 
 ### 修复 P1 性能-稳定性缺陷 ISSUE-023：@Transactional 内做两次同步 LLM 远程调用

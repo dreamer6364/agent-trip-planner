@@ -10,6 +10,7 @@ import com.tripplanner.auth.dto.response.LoginResponse;
 import com.tripplanner.auth.dto.response.UserProfileResponse;
 import com.tripplanner.auth.service.JwtTokenService;
 import com.tripplanner.auth.service.UserService;
+import com.tripplanner.auth.util.ClientIpResolver;
 import com.tripplanner.common.response.ApiResponse;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -55,7 +56,9 @@ public class AuthController {
             @Valid @RequestBody LoginRequest request,
             HttpServletRequest httpRequest
     ) {
-        var user = userService.authenticate(request.getEmail(), request.getPassword());
+        // ISSUE-024(1.38.24)：把来源 IP 交给失败计数做分桶 —— 网关已把客户端 IP 写进 X-Forwarded-For
+        String clientIp = ClientIpResolver.resolve(httpRequest);
+        var user = userService.authenticate(request.getEmail(), request.getPassword(), clientIp);
         String deviceId = request.getDeviceId() != null ? request.getDeviceId() : httpRequest.getHeader("X-Device-Id");
         var tokens = jwtTokenService.generateTokens(
                 new com.tripplanner.auth.security.UserPrincipal(

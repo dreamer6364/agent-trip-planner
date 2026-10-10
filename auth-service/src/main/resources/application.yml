@@ -67,6 +67,17 @@ rate-limit:
   default-qps: 100
   auth-qps: 10
 
+# 登录爆破防护（ISSUE-024, 1.38.24）
+# 同一邮箱+IP 连续失败 max-attempts 次 → 锁定该组合 lock-minutes 分钟；
+# 同一邮箱跨 IP 聚合失败 distributed-max-attempts 次 → 锁定账号本身（防换 IP 轮换爆破）
+auth:
+  login:
+    max-attempts: 5
+    lock-minutes: 15
+    attempt-window-minutes: 15
+    distributed-max-attempts: 20
+    distributed-window-minutes: 30
+
 # avatar storage (disk)
 app:
   storage:

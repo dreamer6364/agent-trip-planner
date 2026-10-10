@@ -8,6 +8,7 @@ import com.tripplanner.auth.entity.User;
 import com.tripplanner.auth.exception.AuthException;
 import com.tripplanner.auth.repository.UserRepository;
 import com.tripplanner.auth.security.UserPrincipal;
+import com.tripplanner.auth.util.ClientIpResolver;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.security.core.userdetails.UserDetails;
@@ -38,6 +39,7 @@ public class UserService implements UserDetailsService {
     private final PasswordEncoder passwordEncoder;
     private final UserPreferenceService userPreferenceService;
     private final AvatarStorageService avatarStorageService;
+    private final LoginAttemptService loginAttemptService;
 
     @Override
     public UserDetails loadUserByUsername(String email) throws UsernameNotFoundException {
@@ -78,21 +80,49 @@ public class UserService implements UserDetailsService {
     }
 
     /**
-     * 用户登录验证
+     * 用户登录验证（无请求上下文时使用，按来源 IP 未知计入兜底分桶）
      */
     public User authenticate(String email, String password) {
+        return authenticate(email, password, ClientIpResolver.UNKNOWN);
+    }
+
+    /**
+     * 用户登录验证
+     *
+     * <p>ISSUE-024（1.38.24）：此前这里只有"查邮箱 + BCrypt 比对"，既没有失败计数、
+     * 没有退避、也没有锁定 —— 攻击者可以对任意邮箱无限次提交密码而不触发任何阻断
+     * （网关限流在那之前又是失效的，见 ISSUE-005）。现在：</p>
+     * <ol>
+     *   <li>先查是否被锁定，锁定则直接 429 —— 注意这一步<b>早于</b>任何查库与 BCrypt 比对，
+     *       BCrypt 是刻意设计成慢的，被拿来持续攻击会白白烧 CPU；</li>
+     *   <li>密码错误 / 邮箱不存在都记一次失败（邮箱不存在同样计数，避免用失败计数差做用户枚举）；</li>
+     *   <li>校验通过则清零计数。</li>
+     * </ol>
+     *
+     * @param email    登录邮箱
+     * @param password 明文密码
+     * @param clientIp 来源 IP（用于失败计数分桶，未知传 {@link ClientIpResolver#UNKNOWN}）
+     */
+    public User authenticate(String email, String password, String clientIp) {
+        loginAttemptService.assertNotLocked(email, clientIp);
+
         User user = userRepository.findByEmail(email);
         if (user == null) {
+            loginAttemptService.recordFailure(email, clientIp);
             throw AuthException.invalidCredentials();
         }
 
         if (!"active".equals(user.getStatus())) {
+            // 禁用/注销属于账号终态，记失败没有意义（也避免攻击者借此把账号进一步锁死）
             throw AuthException.accountDisabled();
         }
 
         if (!passwordEncoder.matches(password, user.getPasswordHash())) {
+            loginAttemptService.recordFailure(email, clientIp);
             throw AuthException.invalidCredentials();
         }
+
+        loginAttemptService.resetOnSuccess(email, clientIp);
 
         // 更新最后登录时间
         userRepository.updateLastLoginAt(user.getId(), LocalDateTime.now());

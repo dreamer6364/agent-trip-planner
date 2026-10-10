@@ -11,6 +11,25 @@ TripForge 的所有重要变更都会记录在此文件中。
 
 ---
 
+## [1.38.24] - 2026-10-10
+
+### 安全修复（ISSUE-024，P1）：登录失败计数 + 临时锁定，堵住无门槛密码爆破
+
+- **新增 `auth-service` `LoginAttemptService`**：两级 Redis 计数 —— 「邮箱 + 来源 IP」
+  （5 次 / 15 分钟窗口，触发后锁定 15 分钟）与「仅邮箱」跨 IP 聚合（20 次 / 30 分钟窗口，
+  超过则锁定账号本身）。分两级的原因：只用 email 计数 → 攻击者拿任意 IP 就能把受害者账号反复
+  锁死；只用 email+IP → 换 IP 轮换爆破即可绕过。Redis 不可用 **fail-open**（放行登录、只记 ERROR），
+  计数是防御增益而非唯一凭据。
+- **`UserService.authenticate` 接入计数**：`assertNotLocked` **早于**任何查库与 BCrypt 比对
+  （BCrypt 是有意设计为慢的，被拿来持续攻击会白白烧 CPU）；密码错误 **和邮箱不存在**都记一次失败，
+  避免用失败计数行为差异做用户枚举；账号禁用/注销属终态不记失败；登录成功清零两个维度的计数。
+  保留两参重载（无请求上下文时按 IP=unknown 兜底分桶）。
+- **新增 `ClientIpResolver`**：`X-Forwarded-For`（取最左一跳）→ `X-Real-IP` → `getRemoteAddr()`，
+  未知返回常量 `unknown` 而非 XFF 原值（该头可伪造，伪造者被归到同一个 unknown 桶反而更安全）。
+- **新增 HTTP 429 错误码 `TOO_MANY_ATTEMPTS`**：details 带 `retryAfterSeconds` 供客户端展示倒计时。
+- **阈值全部可配**：`application.yml` 新增 `auth.login.max-attempts` / `lock-minutes` /
+  `attempt-window-minutes` / `distributed-max-attempts` / `distributed-window-minutes`。
+
 ## [1.38.23] - 2026-10-10
 
 ### 修复（ISSUE-023，P1）：@Transactional 内做同步 LLM 调用 —— 长事务占满数据库连接
