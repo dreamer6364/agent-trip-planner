@@ -33,6 +33,14 @@
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-security</artifactId>
         </dependency>
+        <!-- JWT 声明校验（Jwt / JwtValidators）：ISSUE-025 起 iss/aud/exp 校验器统一放在
+             common-module，auth-service 与 notification-service 共用同一份口径。
+             注意不要引入 starter-webmvc/oauth2-resource-server 之外的东西 ——
+             gateway 刻意不依赖 common-module（会拖进 Tomcat + MyBatis）。 -->
+        <dependency>
+            <groupId>org.springframework.security</groupId>
+            <artifactId>spring-security-oauth2-jose</artifactId>
+        </dependency>
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-data-redis</artifactId>

@@ -73,6 +73,9 @@ websocket:
 # JWT 配置 (用于握手验证)
 jwt:
   public-key: ${JWT_PUBLIC_KEY:classpath:keys/public_key.pem}
+  # ISSUE-025：WebSocket 握手 JWT 现在校验 iss / aud，须与 auth-service 签发端一致
+  issuer: ${JWT_ISSUER:trip-planner}
+  audience: ${JWT_AUDIENCE:trip-planner-api}
 
 # 网关内部令牌 (GatewayHeaderAuthFilter 来源校验，未配置则 fail-closed)
 gateway:

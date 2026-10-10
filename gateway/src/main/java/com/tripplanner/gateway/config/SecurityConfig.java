@@ -1,5 +1,6 @@
 package com.tripplanner.gateway.config;
 
+import com.tripplanner.common.security.JwtClaimValidators;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -32,6 +33,14 @@ public class SecurityConfig {
 
     @Value("${jwt.public-key:}")
     private String publicKeyPem;
+
+    /** 期望的签发者（ISSUE-025）。生产环境必须配置成各环境独有的值 */
+    @Value("${jwt.issuer:trip-planner}")
+    private String jwtIssuer;
+
+    /** 期望的受众（ISSUE-025）。必须与 auth-service 签发时写入的 aud 一致 */
+    @Value("${jwt.audience:trip-planner-api}")
+    private String jwtAudience;
 
     @Bean
     public SecurityWebFilterChain securityWebFilterChain(ServerHttpSecurity http, ReactiveJwtDecoder jwtDecoder) {
@@ -107,6 +116,19 @@ public class SecurityConfig {
         return new ReactiveJwtAuthenticationConverterAdapter(converter);
     }
 
+    /**
+     * JWT 解码器（ISSUE-002 + ISSUE-025）。
+     *
+     * <p>此前 {@code NimbusReactiveJwtDecoder.withPublicKey(publicKey).build()} 只装了默认校验器，
+     * 而默认校验器只有 {@code JwtTimestampValidator}（exp / nbf）—— 签发端确实写了 {@code iss}，
+     * 但网关从不校验。结果是只要持有同一把 RSA 公钥，任何组件签发的令牌都能被网关互认：
+     * 跨环境令牌混用（测试签发 → 生产接受）、引入第三方签发者也无法隔离。</p>
+     *
+     * <p>现在挂 {@link JwtClaimValidators#strict(String, String)}，四个维度一并校验：
+     * 时间戳 + issuer + exp 必填 + audience，任一不满足即 401。
+     * 校验器与 auth-service / notification-service 共用 common-module 里<b>同一份</b>实现，
+     * 避免三处各改一半。</p>
+     */
     @Bean
     public ReactiveJwtDecoder jwtDecoder() {
         String publicKeyContent = resolvePublicKey();
@@ -121,7 +143,9 @@ public class SecurityConfig {
                     java.util.Base64.getDecoder().decode(publicKeyContent)
             );
             RSAPublicKey publicKey = (RSAPublicKey) keyFactory.generatePublic(spec);
-            return NimbusReactiveJwtDecoder.withPublicKey(publicKey).build();
+            NimbusReactiveJwtDecoder decoder = NimbusReactiveJwtDecoder.withPublicKey(publicKey).build();
+            decoder.setJwtValidator(JwtClaimValidators.strict(jwtIssuer, jwtAudience));
+            return decoder;
         } catch (Exception e) {
             throw new IllegalStateException("JWT 公钥加载失败", e);
         }

@@ -56,6 +56,9 @@ public class JwtTokenService {
 
         JwtClaimsSet claims = JwtClaimsSet.builder()
                 .issuer(jwtConfig.getIssuer())
+                // ISSUE-025：接收端现在校验 aud，签发端必须同步写入，
+                // 否则自家签发的令牌会被自家网关以 "audience 不匹配" 全部拒绝
+                .audience(List.of(jwtConfig.getAudience()))
                 .issuedAt(now)
                 .expiresAt(expiry)
                 .subject(user.userId())

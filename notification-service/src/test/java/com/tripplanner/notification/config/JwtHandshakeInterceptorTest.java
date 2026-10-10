@@ -57,11 +57,15 @@ class JwtHandshakeInterceptorTest {
     private static final String VICTIM_ID = "user-victim-999";
     private static final String SESSION_ID = "sess-abc-123";
 
+    /** ISSUE-025：握手令牌现在也校验 iss / aud，这里须与签发端口径一致 */
+    private static final String ISSUER = "trip-planner";
+    private static final String AUDIENCE = "trip-planner-api";
+
     private final KeyPair realKeyPair = generateKeyPair();
     private final KeyPair attackerKeyPair = generateKeyPair();
 
     private final NimbusJwtDecoder decoder = JwtConfig.createStrictDecoder(
-            (RSAPublicKey) realKeyPair.getPublic());
+            (RSAPublicKey) realKeyPair.getPublic(), ISSUER, AUDIENCE);
 
     private final JwtHandshakeInterceptor interceptor = new JwtHandshakeInterceptor(decoder);
 
@@ -133,6 +137,30 @@ class JwtHandshakeInterceptorTest {
         void handshake_foreignSignedToken_shouldReject() throws Exception {
             String token = signedToken((RSAPrivateKey) attackerKeyPair.getPrivate(), VICTIM_ID,
                     Instant.now().plusSeconds(600), true);
+            Map<String, Object> attributes = new HashMap<>();
+
+            assertFalse(interceptor.beforeHandshake(requestWithToken(token), mock(ServerHttpResponse.class),
+                    mock(WebSocketHandler.class), attributes));
+        }
+
+        @Test
+        @DisplayName("TC-05b ISSUE-025：真密钥签名但签发者不符的令牌 - 必须拒绝（跨环境互认）")
+        void handshake_foreignIssuerToken_shouldReject() throws Exception {
+            String token = signedTokenWithIssuer((RSAPrivateKey) realKeyPair.getPrivate(), VICTIM_ID,
+                    Instant.now().plusSeconds(600), true, "trip-planner-uat", AUDIENCE);
+            Map<String, Object> attributes = new HashMap<>();
+
+            assertFalse(interceptor.beforeHandshake(requestWithToken(token), mock(ServerHttpResponse.class),
+                    mock(WebSocketHandler.class), attributes),
+                    "uat 环境签发的令牌不得在生产环境的 WebSocket 握手中生效（ISSUE-025）");
+            assertNull(attributes.get(JwtHandshakeInterceptor.SESSION_ATTR_USER_ID));
+        }
+
+        @Test
+        @DisplayName("TC-05c ISSUE-025：受众不符的令牌 - 必须拒绝")
+        void handshake_foreignAudienceToken_shouldReject() throws Exception {
+            String token = signedTokenWithIssuer((RSAPrivateKey) realKeyPair.getPrivate(), VICTIM_ID,
+                    Instant.now().plusSeconds(600), true, ISSUER, "some-other-api");
             Map<String, Object> attributes = new HashMap<>();
 
             assertFalse(interceptor.beforeHandshake(requestWithToken(token), mock(ServerHttpResponse.class),
@@ -329,7 +357,15 @@ class JwtHandshakeInterceptorTest {
 
     private String signedToken(RSAPrivateKey privateKey, String subject, Instant exp, boolean includeExp)
             throws Exception {
+        return signedTokenWithIssuer(privateKey, subject, exp, includeExp, ISSUER, AUDIENCE);
+    }
+
+    private String signedTokenWithIssuer(RSAPrivateKey privateKey, String subject, Instant exp,
+                                         boolean includeExp, String issuer, String audience) throws Exception {
         JWTClaimsSet.Builder claims = new JWTClaimsSet.Builder()
+                // ISSUE-025：iss / aud 现在是接收端的强制要求，合法令牌必须带上
+                .issuer(issuer)
+                .audience(audience)
                 .subject(subject)
                 .issueTime(Date.from(Instant.now()));
         if (includeExp && exp != null) {

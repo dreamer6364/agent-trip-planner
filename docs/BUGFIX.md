@@ -11,6 +11,26 @@ TripForge 的所有 Bug 修复都会记录在此文件中。
 
 ---
 
+## [1.38.25] - 2026-10-10
+
+### 修复 P1 安全-认证缺陷 ISSUE-025：JWT 未校验 iss / aud，issuer 配置形同虚设
+
+- **问题描述**：`NimbusReactiveJwtDecoder.withPublicKey(publicKey).build()`（网关）与
+  `NimbusJwtDecoder...build()` + `JwtValidators.createDefault()`（auth / notification）
+  的默认校验器只装了 `JwtTimestampValidator`（exp / nbf），**不校验 issuer 与 audience**。
+  签发时确实写了 `iss`，但接收端从不校验。
+- **原因分析**：默认装配的副作用。`build()` 出来的解码器"看起来"已经在做强校验，
+  团队也确实配了 `jwt.issuer`，于是没人意识到这一项从来没有被消费；同理签发端也从没写过 `aud`
+  —— 一旦单方面打开 audience 校验，自家签的令牌会被自家服务全部拒绝，两边必须一起改。
+- **修复方案**：见 `docs/CHANGELOG.md` 1.38.25 条目，要点是校验器收口 + 签发端补 aud + 三处同时挂载。
+- **验证方式**：
+  - **修复前**：四处主代码还原到 HEAD 后跑同一批用例 —— uat 环境签发的令牌在 gateway、
+    auth-service、notification-service 三处**全部照收**（`Expected JwtValidationException to be
+    thrown, but nothing was thrown`），且签发端令牌 `aud` 为 `null`
+  - **修复后**：新增 19 例；common-module 71/71、auth-service 45/45、gateway 19/19、
+    notification-service 45/45；连带 trip-service 149/149、plan-service 124/124、
+    planning-worker 45/45，全仓库 BUILD SUCCESS
+
 ## [1.38.24] - 2026-10-10
 
 ### 修复 P1 安全-认证缺陷 ISSUE-024：登录失败无限流、无失败计数、无账号锁定，可无门槛密码爆破

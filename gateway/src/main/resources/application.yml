@@ -50,6 +50,10 @@ spring:
 # JWT 配置 (公钥验签)
 jwt:
   public-key: ${JWT_PUBLIC_KEY:classpath:keys/public_key.pem}
+  # ISSUE-025：网关此前不校验 iss / aud。两条必须与 auth-service 签发端一致，
+  # 且与别的環境不同 —— 共用同一把 key 又共用同一个 issuer 时，令牌仍可跨环境互认。
+  issuer: ${JWT_ISSUER:trip-planner}
+  audience: ${JWT_AUDIENCE:trip-planner-api}
 
 # 网关 → 下游内部令牌（下游 GatewayHeaderAuthFilter 校验来源可信用，禁止硬编码）
 gateway:

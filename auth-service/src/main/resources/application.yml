@@ -60,7 +60,10 @@ jwt:
   public-key-path: ${JWT_PUBLIC_KEY_PATH:classpath:keys/public_key.pem}
   access-token-expiry-minutes: 15
   refresh-token-expiry-days: 30
-  issuer: trip-planner
+  # ISSUE-025：接收端（auth / notification / gateway）现在校验 iss 与 aud。
+  # 多环境共用同一把 key 时，必须给每个环境配不同的 JWT_ISSUER，否则令牌仍可跨环境互认。
+  issuer: ${JWT_ISSUER:trip-planner}
+  audience: ${JWT_AUDIENCE:trip-planner-api}
 
 # 限流配置
 rate-limit:

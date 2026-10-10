@@ -11,6 +11,22 @@ TripForge 的所有重要变更都会记录在此文件中。
 
 ---
 
+## [1.38.25] - 2026-10-10
+
+### 安全修复（ISSUE-025，P1）：JWT 接收端开始真正校验 iss / aud
+
+- **新增 `common-module` `JwtClaimValidators`**：把「默认时间戳校验 + issuer 校验 + exp 必填 +
+  audience 校验」收口成一处，并提供 `strictDecoder(publicKey, issuer, audience)` 连解码器装配一起收口 ——
+  本 issue 的漏洞正是"装配时漏调 `setJwtValidator`"，不该让三个服务各写一遍。
+  gateway 原本依赖 common-module（仅排除了 starter-web），因此三处共用同一份实现。
+- **签发端补 `aud`**：`JwtTokenService.generateAccessToken` 此前只写 `iss` 不写 `aud`，
+  接收端一开 audience 校验就会把自家签的令牌全拒，必须同步补；`JwtConfig` 新增 `jwt.audience`。
+- **三处接收端挂校验器**：auth-service `JwtConfig`、gateway `SecurityConfig`（此前
+  `NimbusReactiveJwtDecoder.build()` 后完全没 setJwtValidator）、notification-service `JwtConfig`。
+- **配置**：三个服务的 `jwt.issuer` / `jwt.audience` 改为 `JWT_ISSUER` / `JWT_AUDIENCE` 可覆盖，
+  默认值仅供本地开发。**注意**：两环境共用同一把 key 且 issuer 也相同时令牌仍可跨环境互认，
+  真正的隔离需要各环境独立的密钥 + 独立的 issuer；kid / JWKS 密钥轮换记为技术债。
+
 ## [1.38.24] - 2026-10-10
 
 ### 安全修复（ISSUE-024，P1）：登录失败计数 + 临时锁定，堵住无门槛密码爆破

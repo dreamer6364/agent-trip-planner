@@ -8,15 +8,9 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.io.Resource;
-import org.springframework.security.oauth2.core.DelegatingOAuth2TokenValidator;
-import org.springframework.security.oauth2.core.OAuth2Error;
-import org.springframework.security.oauth2.core.OAuth2TokenValidator;
-import org.springframework.security.oauth2.core.OAuth2TokenValidatorResult;
-import org.springframework.security.oauth2.jwt.Jwt;
+import com.tripplanner.common.security.JwtClaimValidators;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.security.oauth2.jwt.JwtEncoder;
-import org.springframework.security.oauth2.jwt.JwtValidators;
-import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
 import org.springframework.security.oauth2.jwt.NimbusJwtEncoder;
 
 import java.io.BufferedReader;
@@ -53,6 +47,19 @@ public class JwtConfig {
     @Value("${jwt.issuer:trip-planner}")
     private String issuer;
 
+    /**
+     * 令牌受众（ISSUE-025）。
+     *
+     * <p>各接收端（auth-service 自身 / notification-service / gateway）的 JwtDecoder 现在都会校验
+     * {@code aud}，<b>签发端必须同步写入该声明</b>，否则接收端会把自家签的令牌全部拒掉。
+     * 默认值与 {@code JwtClaimValidators#DEFAULT_AUDIENCE} 保持一致。</p>
+     *
+     * <p>跨环境隔离提示：若两个环境共用同一把 RSA key 且 iss / aud 也配成一样，
+     * 令牌仍能互认。生产环境请务必配置独立的 {@code jwt.issuer} 与密钥。</p>
+     */
+    @Value("${jwt.audience:trip-planner-api}")
+    private String audience;
+
     public int getAccessTokenExpiryMinutes() {
         return accessTokenExpiryMinutes;
     }
@@ -63,6 +70,10 @@ public class JwtConfig {
 
     public String getIssuer() {
         return issuer;
+    }
+
+    public String getAudience() {
+        return audience;
     }
 
     @Bean
@@ -90,19 +101,16 @@ public class JwtConfig {
     }
 
     /**
-     * 强校验 JwtDecoder（ISSUE-002）：RSA 签名验证 + 默认时间戳校验（保留 60s clock skew）
-     * + 强制要求 exp 声明（缺失即拒绝，fail-closed）。
-     * 注意：不启用 iss/aud 校验（属 ISSUE-025）。
+     * 强校验 JwtDecoder（ISSUE-002 + ISSUE-025）：RSA 验签 + 默认时间戳校验（保留 60s clock skew）
+     * + 强制 exp（缺失即拒绝，fail-closed）+ <b>issuer 与 audience 校验</b>。
+     *
+     * <p>ISSUE-025 之前这里只 {@code JwtValidators.createDefault()}，签发端写的 {@code iss} 从不校验 ——
+     * 持有同一把公钥的其他组件签的令牌都能被互认。现在四个维度一并校验，
+     * 与 notification-service、gateway 共用 {@link JwtClaimValidators} 的同一份口径。</p>
      */
     @Bean
     public JwtDecoder jwtDecoder(RSAPublicKey publicKey) {
-        NimbusJwtDecoder decoder = NimbusJwtDecoder.withPublicKey(publicKey).build();
-        OAuth2TokenValidator<Jwt> defaults = JwtValidators.createDefault();
-        OAuth2TokenValidator<Jwt> expRequired = jwt -> jwt.getExpiresAt() == null
-                ? OAuth2TokenValidatorResult.failure(new OAuth2Error("invalid_token", "缺少 exp 声明", null))
-                : OAuth2TokenValidatorResult.success();
-        decoder.setJwtValidator(new DelegatingOAuth2TokenValidator<>(defaults, expRequired));
-        return decoder;
+        return JwtClaimValidators.strictDecoder(publicKey, issuer, audience);
     }
 
     @Bean

@@ -68,6 +68,8 @@ class JwtTokenServiceTest {
         JwtConfig jwtConfig = new JwtConfig();
         ReflectionTestUtils.setField(jwtConfig, "accessTokenExpiryMinutes", 15);
         ReflectionTestUtils.setField(jwtConfig, "issuer", "trip-planner");
+        // ISSUE-025：接收端开始校验 aud，像个真令牌就得带上 aud
+        ReflectionTestUtils.setField(jwtConfig, "audience", "trip-planner-api");
 
         RSAKey rsaKey = new RSAKey.Builder(validPublicKey).privateKey(validPrivateKey).build();
         JwtEncoder jwtEncoder = new NimbusJwtEncoder(new ImmutableJWKSet<>(new JWKSet(rsaKey)));
@@ -88,6 +90,8 @@ class JwtTokenServiceTest {
         return new JWTClaimsSet.Builder()
                 .subject(USER_ID)
                 .issuer("trip-planner")
+                // ISSUE-025：aud 现在是接收端强制要求，缺了按无效令牌处理
+                .audience("trip-planner-api")
                 .claim("email", "alice@example.com")
                 .claim("name", "Alice")
                 .issueTime(new Date())
