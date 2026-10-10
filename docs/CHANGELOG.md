@@ -11,6 +11,21 @@ TripForge 的所有重要变更都会记录在此文件中。
 
 ---
 
+## [1.38.22] - 2026-10-10
+
+### 修复（ISSUE-022，P1）：分页 size 无上限、offset 整数溢出 —— 免登录接口可触发 OOM
+
+- 新增 `com.tripplanner.trip.util.PageGuard`（含 `PageSpec(page, size, offset)`），统一三处列表的参数约束：
+  - `size` 钳到 `[1, 100]`（`MAX_PAGE_SIZE`），堵死"一次请求把整表拉进内存"
+    （每条还要走 N+1 的作者名富化，`/api/trips/public` 是 permitAll、免登录可达）
+  - `page` 钳到 `[1, …]`，`offset` 改 **long 运算**并对 `MAX_OFFSET=1_000_000` 校验上界，
+    超限抛 `BizException.validationError`（**400**）并带 scene/page/size/offset/maxOffset 详情
+- 接入点：`TripService.listTrips`、`TripService.listPublicTrips`、`TripVersionService.getVersionHistory`
+- **验证**：新增 16 例（PageGuard 7 / 公开列表 5 / 版本历史 4）。修复前 Mockito 抓到实际传入 SQL 的是
+  **`findPublicTrips(-2, 2147483647)`** 与 **`findByTripId(trip, -2, 2147483647)`**（offset 溢出为负）；
+  HTTP 冒烟（免登录路径）：`page=3&size=2147483647` → **200 且 `size` 已被收敛到 100**，
+  `page=2000000&size=100` → **400 VALIDATION_ERROR**。trip-service **138/138**
+
 ## [1.38.21] - 2026-10-10
 
 ### 修复（ISSUE-021，P1）：listTrips 分页错乱 —— status 过滤下沉 SQL

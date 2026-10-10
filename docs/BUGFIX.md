@@ -11,6 +11,23 @@ TripForge 的所有 Bug 修复都会记录在此文件中。
 
 ---
 
+## [1.38.22] - 2026-10-10
+
+### 修复 P1 安全-可用性缺陷 ISSUE-022：分页 size 无上限且 offset 可整数溢出
+
+- **问题描述**：三处列表各自算 `Math.max(1, size)` 与 `(page-1)*size`。size 只有下界没有上界，
+  `size=100000` 会把整表拉进内存（每条还走 N+1 的作者名富化）；`(page-1)*size` 是 int 运算，
+  `size=2147483647&page=3` 溢出成 `-2`，拼出 `LIMIT -2` 的非法 SQL 导致 500。
+  `/api/trips/public` 是 permitAll —— 免登录即可触发，等同于一个公开的 OOM 按钮
+- **原因分析**：缺统一的分页参数收口，每个列表接口各写一遍且都漏了上界与溢出防护
+- **修复方案**：抽 `PageGuard` 工具类，size 钳 `[1,100]`、page 钳 `[1,…]`、offset 用 long 算并
+  对 100 万上界校验，超限返回 400（含 details）；三处列表统一接入
+- **验证方式**：新增 16 例。修复前 Mockito 抓到传给 SQL 的真实参数是
+  `findPublicTrips(-2, 2147483647)` / `findByTripId(trip, -2, 2147483647)`。
+  HTTP 冒烟（8082，免登录路径）：`page=3&size=2147483647` → 200 且响应 `"size":100`；
+  `page=2000000&size=100` → 400 `VALIDATION_ERROR`；`size=100000`、`page=-5&size=0` 均安全收敛。
+  trip-service 138/138，全仓库 `test-compile` 通过
+
 ## [1.38.21] - 2026-10-10
 
 ### 修复 P1 功能-正确性缺陷 ISSUE-021：listTrips 的 status 过滤在分页之后做内存过滤

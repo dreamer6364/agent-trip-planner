@@ -20,6 +20,7 @@ import com.tripplanner.trip.event.TripEventPublisher;
 import com.tripplanner.trip.repository.ActivityRepository;
 import com.tripplanner.trip.repository.TripRepository;
 import com.tripplanner.trip.repository.TripVersionRepository;
+import com.tripplanner.trip.util.PageGuard;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -322,13 +323,15 @@ public class TripService {
      * 分页查询用户行程
      */
     public TripListResponse listTrips(String userId, int page, int size, String keyword, String status) {
-        int safePage = Math.max(1, page);
-        int safeSize = Math.max(1, size);
-        int offset = (safePage - 1) * safeSize;
-
         // ISSUE-021(1.38.21)：keyword 与 status 一律下沉 SQL。
         // 原先先 LIMIT 再在内存里按 status 过滤，且把 total 改写成"本页过滤后条数"：
         // 总数与页码都错，落在后面页的目标状态行程永远取不到。
+        // ISSUE-022(1.38.22)：size 钳到 [1,100]，offset 用 long 算并校验上界，
+        // 避免免登录的 /api/trips/public 被 size=100000 拖垮、以及 int 溢出拼出 LIMIT 负数
+        PageGuard.PageSpec pg = PageGuard.of(page, size, "listTrips");
+        int safePage = pg.page();
+        int safeSize = pg.size();
+        int offset = pg.offset();
         String statusFilter = normalizeStatusFilter(status);
         String kw = keyword != null && !keyword.isBlank() ? keyword.trim() : null;
 
@@ -797,9 +800,12 @@ public class TripService {
      * 获取公开行程列表（keyword 非空时按标题/描述/行程内地点名搜索）
      */
     public TripListResponse listPublicTrips(int page, int size, String keyword) {
-        int safePage = Math.max(1, page);
-        int safeSize = Math.max(1, size);
-        int offset = (safePage - 1) * safeSize;
+        // ISSUE-022(1.38.22)：本接口是 permitAll（免登录可达），size 必须有上界，
+        // 否则一次请求就能把整表拉进内存；offset 溢出还会拼出 LIMIT 负数的非法 SQL
+        PageGuard.PageSpec pg = PageGuard.of(page, size, "listPublicTrips");
+        int safePage = pg.page();
+        int safeSize = pg.size();
+        int offset = pg.offset();
         String kw = keyword == null ? "" : keyword.trim();
         List<Trip> trips;
         long total;

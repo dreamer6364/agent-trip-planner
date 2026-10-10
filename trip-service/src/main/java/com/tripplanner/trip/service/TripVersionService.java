@@ -13,6 +13,7 @@ import com.tripplanner.trip.event.TripEventPublisher;
 import com.tripplanner.trip.repository.ActivityRepository;
 import com.tripplanner.trip.repository.TripRepository;
 import com.tripplanner.trip.repository.TripVersionRepository;
+import com.tripplanner.trip.util.PageGuard;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -234,10 +235,9 @@ public class TripVersionService {
      */
     public List<TripVersion> getVersionHistory(String userId, String tripId, int page, int size) {
         requireReadableTrip(userId, tripId);
-        int safePage = Math.max(1, page);
-        int safeSize = Math.max(1, size);
-        int offset = (safePage - 1) * safeSize;
-        return versionRepository.findByTripId(tripId, offset, safeSize);
+        // ISSUE-022(1.38.22)：size 钳上限、offset 按 long 算并校验上界
+        PageGuard.PageSpec pg = PageGuard.of(page, size, "getVersionHistory");
+        return versionRepository.findByTripId(tripId, pg.offset(), pg.size());
     }
 
     /**

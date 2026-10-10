@@ -25,7 +25,7 @@
 | 19 | ~~ISSUE-019~~ | P1 | trip-service | 分享链接的过期时间与访问密码从未生效 | ✅ 已修复 1.38.19（[归档](../closed/ISSUE-019.md)） |
 | 20 | ~~ISSUE-020~~ | P1 | plan-service / trip-service | plan-service 规划彻底失败时，行程仍被标记为 completed（空行程） | ✅ 已修复 1.38.20（[归档](../closed/ISSUE-020.md)） |
 | 21 | ~~ISSUE-021~~ | P1 | trip-service | listTrips 的 status 过滤在分页之后做内存过滤，分页错乱且总数错误 | ✅ 已修复 1.38.21（[归档](../closed/ISSUE-021.md)） |
-| 22 | ISSUE-022 | P1 | trip-service | 分页 size 无上限且 offset 存在整数溢出，免登录接口可触发 OOM | [打开](prompts/ISSUE-022.md) |
+| 22 | ~~ISSUE-022~~ | P1 | trip-service | 分页 size 无上限且 offset 存在整数溢出，免登录接口可触发 OOM | ✅ 已修复 1.38.22（[归档](../closed/ISSUE-022.md)） |
 | 23 | ISSUE-023 | P1 | trip-service | @Transactional 内做两次同步 LLM 远程调用，长事务占满连接 | [打开](prompts/ISSUE-023.md) |
 | 24 | ISSUE-024 | P1 | auth-service | 登录失败无限流、无失败计数、无账号锁定，可无门槛密码爆破 | [打开](prompts/ISSUE-024.md) |
 | 25 | ISSUE-025 | P1 | gateway / auth-service | JWT 未校验 iss / aud，issuer 配置形同虚设 | [打开](prompts/ISSUE-025.md) |
