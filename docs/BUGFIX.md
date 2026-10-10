@@ -11,6 +11,36 @@ TripForge 的所有 Bug 修复都会记录在此文件中。
 
 ---
 
+## [1.38.27] - 2026-10-10
+
+### 修复 P1 安全-配置缺陷 ISSUE-027：CORS 反射任意 Origin 且允许携带凭证
+
+- **问题描述**：`StaticResourceConfig.corsWebFilter` 手写响应头，把请求里的 `Origin`
+  原样回写为 `Access-Control-Allow-Origin`，同时 `Allow-Credentials: true`、
+  `Allow-Headers: *`；没有 Origin 时回写字符串 `null`（沙箱页 `Origin: null` 同样能过）。
+  `SecurityConfig` 另有 `.pathMatchers(HttpMethod.OPTIONS, "/**").permitAll()`，
+  任何受保护端点的预检都返回 200。合起来等同对全网关闭同源策略。
+- **原因分析**：CORS 的本质是"服务端声明它愿意把响应交给谁"，而反射 Origin 等于
+  把这个问题交回给调用方 —— 谁问都答"就是你"。再叠加 `Allow-Credentials: true`，
+  浏览器会把带凭证的响应正文交给发起方脚本。手写过滤器还漏掉了同源判定的细节
+  （scheme/host 校验、预检短路、`Vary` 头），这些 Spring 官方实现里都已有。
+- **修复方案**：
+  1. 删除手写 `corsWebFilter`，新增 `CorsPolicyConfig` 提供 `CorsConfigurationSource`，
+     由 `ServerHttpSecurity.cors(...)` 挂在安全链最前面（预检在此短路，不再依赖放行 OPTIONS）；
+  2. 白名单 `gateway.cors.allowed-origins` 默认空 = 不允许任何跨域来源；配 `*` 直接启动失败；
+  3. `Allow-Headers` 收敛为前端实际会发的 6 个头，内部身份头一律不在白名单；
+  4. 移除 `OPTIONS /** → permitAll`。
+- **验证**：修复前取证（代码还原 HEAD，4 例全过）—— evil.com 预检 200 且
+  `ACAO: http://evil.com` + `Allow-Credentials: true` + `Allow-Headers: *`；
+  匿名路径 GET 也反射；无 Origin 时 `ACAO: null`；`/actuator/metrics`（需 ROLE_ADMIN）
+  的预检同样 200 + 反射。真实冒烟（启动网关 jar，配置
+  `GATEWAY_CORS_ALLOWED_ORIGINS=http://localhost:3000`）：evil.com 预检 **403** 且无任何
+  CORS 头；白名单预检 **200** 且 `ACAO: http://localhost:3000`、`Allow-Headers:
+  authorization, content-type`；`/actuator/metrics` 预检 **403**；不带 Origin 的请求无 ACAO；
+  evil.com 的普通请求 **403**。新增 19 例，gateway 70/70，全仓库 BUILD SUCCESS。
+- **遗留**：白名单目前是精确值列表，`*.example.com` 这类通配未支持（有意不做：
+  通配 + 凭证容易配错）；如需多域名请逐条列出。
+
 ## [1.38.26] - 2026-10-10
 
 ### 修复 P1 安全-会话缺陷 ISSUE-026：登出后 access token 仍有效 + refresh token 不轮换

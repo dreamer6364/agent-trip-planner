@@ -3,12 +3,8 @@ package com.tripplanner.gateway.config;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.io.ClassPathResource;
-import org.springframework.http.HttpHeaders;
-import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
-import org.springframework.http.server.reactive.ServerHttpRequest;
-import org.springframework.http.server.reactive.ServerHttpResponse;
 import org.springframework.security.web.server.util.matcher.ServerWebExchangeMatcher;
 import org.springframework.web.reactive.config.ResourceHandlerRegistry;
 import org.springframework.web.reactive.config.WebFluxConfigurer;
@@ -55,30 +51,10 @@ public class StaticResourceConfig implements WebFluxConfigurer {
         };
     }
 
-    @Bean
-    public WebFilter corsWebFilter() {
-        return (ServerWebExchange exchange, WebFilterChain chain) -> {
-            ServerHttpRequest request = exchange.getRequest();
-            ServerHttpResponse response = exchange.getResponse();
-            String origin = request.getHeaders().getOrigin();
-
-            if (origin != null) {
-                response.getHeaders().add(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN, origin);
-            } else {
-                response.getHeaders().add(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN, "null");
-            }
-            response.getHeaders().add(HttpHeaders.ACCESS_CONTROL_ALLOW_METHODS, "GET, POST, PUT, PATCH, DELETE, OPTIONS");
-            response.getHeaders().add(HttpHeaders.ACCESS_CONTROL_ALLOW_HEADERS, "*");
-            response.getHeaders().add(HttpHeaders.ACCESS_CONTROL_ALLOW_CREDENTIALS, "true");
-            response.getHeaders().add(HttpHeaders.ACCESS_CONTROL_MAX_AGE, "3600");
-
-            if (request.getMethod() == HttpMethod.OPTIONS) {
-                response.setStatusCode(HttpStatus.OK);
-                return Mono.empty();
-            }
-            return chain.filter(exchange);
-        };
-    }
+    // ISSUE-027：这里原本有一个手写 corsWebFilter，把请求 Origin 原样回写成
+    // Access-Control-Allow-Origin 并配 Allow-Credentials:true / Allow-Headers:*，
+    // 等于对全网关闭同源策略。已删除，改由 CorsPolicyConfig 提供 CorsConfigurationSource，
+    // 由 Spring Security 的 CorsWebFilter 统一处理（白名单命中才回写，未命中直接 403）。
 
     /**
      * 非 API / WebSocket 路径的匹配器 (用于 SecurityConfig)

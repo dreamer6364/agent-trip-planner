@@ -58,6 +58,12 @@ jwt:
 # 网关 → 下游内部令牌（下游 GatewayHeaderAuthFilter 校验来源可信用，禁止硬编码）
 gateway:
   internal-token: ${GATEWAY_INTERNAL_TOKEN:}
+  # ISSUE-027：CORS 允许的 Origin 白名单（逗号分隔，必须是精确值，不接受 '*'）。
+  # 此前网关反射任意 Origin + Allow-Credentials:true，等于对全网关闭同源策略。
+  # 前端 dev 走 vite proxy、生产由本网关同源托管，都不依赖 CORS，因此默认为空
+  # = 不允许任何跨域来源。确有第三方域名要调用时再显式列出。
+  cors:
+    allowed-origins: ${GATEWAY_CORS_ALLOWED_ORIGINS:}
 
 # 限流配置
 rate-limit:

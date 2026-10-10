@@ -17,6 +17,7 @@ import org.springframework.security.oauth2.server.resource.authentication.JwtAut
 import org.springframework.security.oauth2.server.resource.authentication.JwtGrantedAuthoritiesConverter;
 import org.springframework.security.oauth2.server.resource.authentication.ReactiveJwtAuthenticationConverterAdapter;
 import org.springframework.security.web.server.SecurityWebFilterChain;
+import org.springframework.web.cors.reactive.CorsConfigurationSource;
 import reactor.core.publisher.Mono;
 
 import java.security.interfaces.RSAPublicKey;
@@ -45,13 +46,25 @@ public class SecurityConfig {
     private String jwtAudience;
 
     @Bean
-    public SecurityWebFilterChain securityWebFilterChain(ServerHttpSecurity http, ReactiveJwtDecoder jwtDecoder) {
+    public SecurityWebFilterChain securityWebFilterChain(
+            ServerHttpSecurity http,
+            ReactiveJwtDecoder jwtDecoder,
+            CorsConfigurationSource corsConfigurationSource
+    ) {
         return http
                 .csrf(ServerHttpSecurity.CsrfSpec::disable)
 
+                // ISSUE-027：把 CORS 交给 Spring Security 自带的 CorsWebFilter —— 它挂在
+                // 安全链最前面，预检请求在这里就被短路，不再依赖"放行所有 OPTIONS"这种
+                // 近似实现。白名单来自 CorsPolicyConfig#corsConfigurationSource。
+                .cors(cors -> cors.configurationSource(corsConfigurationSource))
+
                 .authorizeExchange(exchanges -> exchanges
                         // 公开端点
-                        .pathMatchers(HttpMethod.OPTIONS, "/**").permitAll()
+                        // ISSUE-027：删掉 .pathMatchers(HttpMethod.OPTIONS, "/**").permitAll()。
+                        // 预检请求本来就该由下面的 CORS 过滤器在处理链最前面短路（它不查权限，
+                        // 只回预检响应），不需要也不应该给 OPTIONS 开一张全站通行证 ——
+                        // 那会让任何来源对任何受保护端点的预检都拿到 200 + 反射 Origin。
                         .pathMatchers("/api/auth/register", "/api/auth/login", "/api/auth/refresh").permitAll()
                         // 头像文件公开读取（<img> 直连加载，不携带 Authorization）
                         .pathMatchers(HttpMethod.GET, "/api/auth/avatars/**").permitAll()

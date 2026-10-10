@@ -11,6 +11,25 @@ TripForge 的所有重要变更都会记录在此文件中。
 
 ---
 
+## [1.38.27] - 2026-10-10
+
+### 安全修复（ISSUE-027，P1）：CORS 改为白名单，不再反射任意 Origin
+
+- **删除手写 CORS 过滤器**：`StaticResourceConfig.corsWebFilter` 把请求里的 `Origin`
+  原样回写成 `Access-Control-Allow-Origin`，并配 `Allow-Credentials: true`、
+  `Allow-Headers: *`；Origin 缺失时甚至回写字符串 `null`。改为由
+  `CorsPolicyConfig` 提供 `CorsConfigurationSource`，交给 Spring Security 自带的
+  `CorsWebFilter` 处理（挂在安全链最前面，预检在这里短路）。
+- **白名单为唯一授权口径**：`gateway.cors.allowed-origins`（逗号分隔精确值，默认空
+  = 不允许任何跨域来源）。未命中来源 403 且一个 CORS 头都不给；配置里出现 `*`
+  直接启动失败 —— `*` 与 `Allow-Credentials: true` 是非法组合，浏览器静默拒绝而
+  服务端毫无察觉，属于典型的假修复。
+- **请求头收敛**：`Allow-Headers` 由 `*` 改为 `Authorization / Content-Type / Accept /
+  X-Device-Id / X-Refresh-Token / X-Requested-With`，内部身份头（`X-User-Id` 等）
+  不在其中，预检声明它们会被拒绝。
+- **移除 `OPTIONS /** → permitAll`**：预检的放行不该由鉴权规则开全站通行证，
+  现在由 CORS 过滤器按白名单应答；受保护端点的预检对非白名单来源同样 403。
+
 ## [1.38.26] - 2026-10-10
 
 ### 安全修复（ISSUE-026，P1）：登出真的能让会话下线 + refresh token 轮换与重放检测
