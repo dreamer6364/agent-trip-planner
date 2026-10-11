@@ -32,7 +32,7 @@
 | 26 | ~~ISSUE-026~~ | P1 | auth-service | ~~登出后 access token 仍有效 + refresh token 不轮换，泄露后 30 天内无限可用~~ → **已修复 1.38.26** | [归档](../closed/ISSUE-026.md) |
 | 27 | ~~ISSUE-027~~ | P1 | gateway | ~~CORS 反射任意 Origin 且允许携带凭证，等同关闭同源策略~~ → **已修复 1.38.27** | [归档](../closed/ISSUE-027.md) |
 | 28 | ~~ISSUE-028~~ | P1 | auth-service | ~~修改密码不撤销其他会话，会话固化（revokeRefreshToken("", null) 是 no-op）~~ → **已修复 1.38.28**（改调 revokeAllRefreshTokens + 用户级令牌代次） | [归档](../closed/ISSUE-028.md) |
-| 29 | ISSUE-029 | P1 | planning-worker | Kafka 无死信队列、无重试上限，非网络异常被静默 ack 丢弃 | [打开](prompts/ISSUE-029.md) |
+| 29 | ~~ISSUE-029~~ | P1 | planning-worker / notification-service / common-module | ~~Kafka 无死信队列、无重试上限，非网络异常被静默 ack 丢弃~~ → **已修复 1.38.29**（DefaultErrorHandler + DLQ `<topic>.DLT`，重试上限 3 次 × 指数退避） | [归档](../closed/ISSUE-029.md) |
 | 30 | ISSUE-030 | P1 | notification-service / planning-worker | WebSocket 推送链路整体不可用：会话从不注册 + 进度消息无 userId | [打开](prompts/ISSUE-030.md) |
 | 31 | ISSUE-031 | P1 | notification-service | 通知 markAsRead 存在 IDOR，任意用户可将他人通知置为已读 | [打开](prompts/ISSUE-031.md) |
 | 32 | ISSUE-032 | P1 | planning-worker | GeocodeClient 无界缓存 + 高德调用无超时，worker 存在 OOM 与线程挂起风险 | [打开](prompts/ISSUE-032.md) |
@@ -60,3 +60,4 @@
 | 54 | ISSUE-054 | P2 | init-sql / 配置 | 软删除配置与实现不一致，索引脚本不可重入且存在重复索引 | [打开](prompts/ISSUE-054.md) |
 | 55 | ISSUE-055 | P2 | 构建 | maven-wrapper.jar 未入库，无系统 Maven 的全新克隆环境构建失败 | [打开](prompts/ISSUE-055.md) |
 | 56 | ISSUE-056 | P2 | gateway | Client IP 完全取自客户端可控头，导致审计日志投毒与限流可绕过 | [打开](prompts/ISSUE-056.md) |
+| 57 | ISSUE-057 | P1 | plan-service | PlanEventConsumer 同类缺陷：catch 吞异常 + 无重试上限 + 无死信，null 消息体直接 NPE | [打开](open/ISSUE-057.md) |

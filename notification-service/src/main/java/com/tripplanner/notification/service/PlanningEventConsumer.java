@@ -1,5 +1,7 @@
 package com.tripplanner.notification.service;
 
+import com.tripplanner.common.messaging.MessageRetryClassifier;
+import com.tripplanner.common.messaging.NonRetryableMessageException;
 import com.tripplanner.common.util.JsonUtils;
 import com.tripplanner.notification.dto.NotificationResponse;
 import com.tripplanner.notification.dto.ProgressMessage;
@@ -30,7 +32,19 @@ public class PlanningEventConsumer {
     @KafkaListener(topics = "planning.events", groupId = "notification-service-group")
     public void handlePlanningEvent(Map<String, Object> event, Acknowledgment ack) {
         try {
+            // ISSUE-029：反序列化失败时 ErrorHandlingDeserializer 把 value 置为 null，
+            // 事件类型为空同样无法路由 —— 两者重投多少次结果都一样，应当一步进死信，
+            // 而不是像修复前那样 switch(null) 抛 NPE 被无限重投、或静默 ack 丢弃。
+            if (event == null || event.isEmpty()) {
+                throw new NonRetryableMessageException(
+                        "规划事件为空或反序列化失败（topic=planning.events），无法处理，转入死信队列");
+            }
             String eventType = (String) event.get("eventType");
+            if (eventType == null || eventType.isBlank()) {
+                throw new NonRetryableMessageException(
+                        "规划事件缺少 eventType，无法路由（taskId=" + event.get("taskId") + "），转入死信队列");
+            }
+
             String taskId = (String) event.get("taskId");
             String tripId = (String) event.get("tripId");
             String versionId = (String) event.get("versionId");
@@ -39,9 +53,13 @@ public class PlanningEventConsumer {
             log.info("收到规划事件: eventType={}, taskId={}, userId={}", eventType, taskId, userId);
 
             if (userId == null) {
-                log.warn("规划事件缺少 userId: event={}", event);
-                ack.acknowledge();
-                return;
+                // ISSUE-029：没有 userId 就永远推不出去，重试没有意义 —— 进死信而不是静默丢弃。
+                // 注意：上游 ProgressPublisher 目前并未写入 userId（ISSUE-030 的根因之一），
+                // 在 ISSUE-030 修复前本分支会成为死信主题的主要来源 —— 这正是建 DLQ 的目的：
+                // 把"事件全被静默丢弃"这件事从无人知晓变成看得见的堆积。
+                throw new NonRetryableMessageException(
+                        "规划事件缺少 userId，无法确定推送目标（eventType=" + eventType
+                                + ", taskId=" + taskId + "），转入死信队列");
             }
 
             switch (eventType) {
@@ -54,8 +72,12 @@ public class PlanningEventConsumer {
 
             ack.acknowledge();
         } catch (Exception e) {
-            log.error("处理规划事件失败: {}", e.getMessage(), e);
-            // 不 ack，让 Kafka 重试
+            // ISSUE-029：异常不再吞掉。抛给容器错误处理器后 —— 可重试的退避重投
+            // （最多 kafka.retry.max-retries 次），不可重试的直接投 planning.events.DLT。
+            // 修复前这里只打日志：既没有重试上限也没有死信，消息等于消失。
+            log.error("处理规划事件失败: retryable={}, error={}",
+                    MessageRetryClassifier.isRetryable(e), e.getMessage(), e);
+            throw e;
         }
     }
 
@@ -78,7 +100,9 @@ public class PlanningEventConsumer {
                 .message("行程规划完成")
                 .resultVersionId(resultVersionId)
                 .resultUrl(resultUrl)
-                .data(Map.of("stats", event.get("solverStats")))
+                // ISSUE-029：Map.of 不接受 null 值，事件里缺 solverStats 会直接 NPE，
+                // 把这个本来能正常推送的完成事件变成一条失败消息
+                .data(Map.of("stats", event.getOrDefault("solverStats", Map.of())))
                 .timestamp(LocalDateTime.now())
                 .build();
         sessionManager.sendToUser(userId, "/queue/progress", progress);

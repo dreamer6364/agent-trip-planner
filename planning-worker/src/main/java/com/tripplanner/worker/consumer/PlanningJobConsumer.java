@@ -1,6 +1,7 @@
 package com.tripplanner.worker.consumer;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.tripplanner.common.messaging.NonRetryableMessageException;
 import com.tripplanner.common.util.JsonUtils;
 import com.tripplanner.common.model.ParsedInput;
 import com.tripplanner.worker.dto.SolverResult;
@@ -53,6 +54,14 @@ public class PlanningJobConsumer {
 
     @KafkaListener(topics = "planning.jobs", groupId = "${kafka.consumer.group.planning:planning-worker-group}", containerFactory = "kafkaListenerContainerFactory")
     public void handlePlanningJob(Map<String, Object> job, Acknowledgment ack) {
+        // ISSUE-029：ErrorHandlingDeserializer 在反序列化失败时不会抛异常，而是把 value 置为
+        // null、把真正的异常塞进消息头。修复前这里直接 NPE，被判成"可重试"无限重投 ——
+        // 一条坏 JSON 能把整个分区后面的任务一起堵死。坏消息应当一步进死信。
+        if (job == null || job.isEmpty()) {
+            throw new NonRetryableMessageException(
+                    "规划任务消息为空或反序列化失败（topic=planning.jobs），无法处理，转入死信队列");
+        }
+
         String taskId = (String) job.get("taskId");
         String tripId = (String) job.get("tripId");
         String versionId = (String) job.get("versionId");
@@ -194,23 +203,20 @@ public class PlanningJobConsumer {
 
             ack.acknowledge();
         } catch (Exception e) {
-            log.error("规划任务失败: taskId={}, error={}", taskId, e.getMessage(), e);
+            boolean retryable = JobRetryClassifier.isRetryable(e);
+            log.error("规划任务失败: taskId={}, retryable={}, error={}", taskId, retryable, e.getMessage(), e);
 
             // ISSUE-016：释放本次租约，否则 Kafka 重投时会被自己的 RUNNING 标记挡掉，重试形同虚设
             idempotency.release(taskId, claim.token());
 
             // 发布失败事件
-            publishFailedEvent(taskId, tripId, versionId, e.getMessage(), true);
-            
-            // 根据错误类型决定是否重试
-            if (isRetryable(e)) {
-                // 不 ack，让 Kafka 重试
-                throw e;
-            } else {
-                // 标记为死信，ack
-                progressPublisher.publishProgress(taskId, tripId, 0, "FAILED", "规划失败: " + e.getMessage());
-                ack.acknowledge();
-            }
+            publishFailedEvent(taskId, tripId, versionId, e.getMessage(), retryable);
+            progressPublisher.publishProgress(taskId, tripId, 0, "FAILED", "规划失败: " + e.getMessage());
+
+            // ISSUE-029：无论可重试与否都<b>不 ack</b>，统一抛给容器错误处理器 ——
+            // 可重试的退避重投（最多 kafka.retry.max-retries 次），不可重试的直接投死信主题。
+            // 修复前的 else 分支是 ack.acknowledge()：消息就此消失，没有告警也没有留痕。
+            throw e;
         }
     }
 
@@ -601,17 +607,6 @@ public class PlanningJobConsumer {
             }
         }
         return 1;
-    }
-
-    private boolean isRetryable(Exception e) {
-        // ISSUE-014：LLM 超时 / 返回失败通常是暂时性的，显式标记为可重试
-        if (e instanceof LlmPlanningException lpe) {
-            return lpe.isRetryable();
-        }
-        String msg = e.getMessage();
-        if (msg == null) return true;
-        // 网络错误、超时、临时资源不足可重试
-        return msg.contains("timeout") || msg.contains("connection") || msg.contains("unavailable");
     }
 
     /**

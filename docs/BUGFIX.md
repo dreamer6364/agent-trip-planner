@@ -11,6 +11,53 @@ TripForge 的所有 Bug 修复都会记录在此文件中。
 
 ---
 
+## [1.38.29] - 2026-10-11
+
+### 修复 P1 可靠性缺陷 ISSUE-029：Kafka 无死信队列、无重试上限，非网络异常被静默 ack 丢弃
+
+- **问题描述**：容器工厂从未 `setCommonErrorHandler`，也没有任何 DLQ 配置。消费端的
+  `isRetryable` 只对含 timeout / connection / unavailable 的异常抛给容器 ——
+  无限重投，一条毒丸消息能把整个分区永久堵死；其余异常一律 `ack.acknowledge()`，
+  消息彻底消失，既无告警也无留痕。notification-service 的 `PlanningEventConsumer`
+  更直接：`catch` 里只有一行 `log.error`，注释写着"不 ack，让 Kafka 重试"，
+  同样没有上限也没有死信。
+- **原因分析**：三方都缺同一个东西 —— 失败消息的"终点站"。没有 DLQ 时，消费端只能在
+  "无限重投"和"丢弃"之间二选一，而判定该选哪个的依据（异常消息里的关键字）本身就是错的：
+  永久性错误被无限重投，"Read timed out"这种真·抖动反而被判成不可重试丢掉。
+- **修复方案**：
+  1. common-module 新增 `KafkaDlqTopics`（`.DLT` 后缀命名）、`KafkaRetryBackOff`
+     （指数退避 + 次数上限）、`MessageRetryClassifier` + `NonRetryableMessageException`
+     （显式标记优先、默认重试），三个服务共用一套口径；
+  2. planning-worker `KafkaConsumerConfig` 增加 `deadLetterPublishingRecoverer` 与
+     `kafkaCommonErrorHandler`，容器工厂 `setCommonErrorHandler`，重试次数与间隔走
+     `kafka.retry.*`；notification-service 新增 `KafkaConsumerConfig`，只声明唯一的
+     `CommonErrorHandler` bean（Boot 的 `KafkaAnnotationDrivenConfiguration` 会自动
+     装到容器工厂上，yml 里的 ack 模式与并发度继续生效），并补上死信投递用生产者；
+  3. 三个消费端的失败分支改为原样抛出：可重试的退避重投，不可重试的一步进死信。
+     `job == null`（`ErrorHandlingDeserializer` 反序列化后 value 为 null）显式抛
+     `NonRetryableMessageException`，不再 NPE 后被无限重投；
+  4. `PlanningEventConsumer` 补 null 事件体 / 空 `eventType` / 缺 `userId` 防御，
+     并把 `Map.of("stats", event.get("solverStats"))` 改成 `getOrDefault`
+     （`Map.of` 不接受 null 值，缺字段会把一个本可正常推送的完成事件变成 NPE）。
+- **验证**：
+  - 真实 broker 冒烟（进程内 EmbeddedKafka，跑完即删）：不可重试的消息**投递 1 次**
+    即出现在 `smoke.jobs.DLT`；可重试的消息**共 4 次投递**（1 + 3 次重试）后进入 DLQ，
+    不再是无限重投。顺带确认 MANUAL_IMMEDIATE ack 模式下 `commitRecovered` 会提交
+    offset（spring-kafka 仅在 AckMode 为 MANUAL_IMMEDIATE 时才提交）。
+  - 单测：退避恰好 3 次后 STOP（`KafkaRetryBackOffTest`）、死信投递器真的往
+    `planning.jobs.DLT` / `planning.events.DLT` 发且保留原始 key/value、
+    三个消费端失败时均 `verify(ack, never()).acknowledge()`。
+  - 新增 34 例；common 89/89、auth 94/94、gateway 74/74、notification 36/36、
+    trip 149/149、plan 124/124、worker 60/60，BUILD SUCCESS。
+- **遗留**：
+  - plan-service 的 `PlanEventConsumer` 是同一类缺陷（catch 吞异常 + 无上限 + 无死信，
+    且 `job.get("taskId")` 对 null 消息直接 NPE），已另立 **ISSUE-057**；
+  - `DefaultErrorHandler` 每次重试会打一条 `Seek to current after exception` 的 ERROR
+    （框架用它传递"正在重试"，可通过 `setLogLevel` 降噪），后续如需降噪再处理；
+  - 上游 `ProgressPublisher` 发布的事件不含 `userId`（ISSUE-030），在 ISSUE-030 修复前
+    `planning.events.DLT` 会因此积累事件 —— 这正是建 DLQ 的目的：把"事件全被静默丢弃"
+    从无人知晓变成看得见的堆积。
+
 ## [1.38.28] - 2026-10-10
 
 ### 修复 P1 安全-会话缺陷 ISSUE-028：改密码不撤销其它会话，会话固化

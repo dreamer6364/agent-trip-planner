@@ -1,5 +1,6 @@
 package com.tripplanner.worker.consumer;
 
+import com.tripplanner.common.messaging.NonRetryableMessageException;
 import com.tripplanner.common.util.JsonUtils;
 import com.tripplanner.worker.dto.SolverResult;
 import com.tripplanner.worker.service.GeocodeClient;
@@ -40,6 +41,13 @@ public class ReplanJobConsumer {
 
     @KafkaListener(topics = "planning.replan.jobs", groupId = "${kafka.consumer.group.replan:planning-replan-group}", containerFactory = "kafkaListenerContainerFactory")
     public void handleReplanJob(Map<String, Object> job, Acknowledgment ack) {
+        // ISSUE-029：反序列化失败时 ErrorHandlingDeserializer 把 value 置为 null。
+        // 修复前这里 NPE，msg 为 null 被判成"不可重试"→ ack 丢弃，消息查无此人。
+        if (job == null || job.isEmpty()) {
+            throw new NonRetryableMessageException(
+                    "重规划任务消息为空或反序列化失败（topic=planning.replan.jobs），无法处理，转入死信队列");
+        }
+
         String taskId = (String) job.get("taskId");
         String tripId = (String) job.get("tripId");
         String versionId = (String) job.get("versionId");
@@ -135,17 +143,16 @@ public class ReplanJobConsumer {
             ack.acknowledge();
 
         } catch (Exception e) {
-            log.error("重规划任务失败: taskId={}, error={}", taskId, e.getMessage(), e);
+            boolean retryable = JobRetryClassifier.isRetryable(e);
+            log.error("重规划任务失败: taskId={}, retryable={}, error={}", taskId, retryable, e.getMessage(), e);
             // ISSUE-016：释放租约，保证可重试的错误能被真正重试
             idempotency.release(taskId, claim.token());
-            publishFailedEvent(taskId, tripId, versionId, e.getMessage(), true);
-            
-            if (isRetryable(e)) {
-                throw e;
-            } else {
-                progressPublisher.publishProgress(taskId, 0, "FAILED", "重规划失败: " + e.getMessage());
-                ack.acknowledge();
-            }
+            publishFailedEvent(taskId, tripId, versionId, e.getMessage(), retryable);
+            progressPublisher.publishProgress(taskId, 0, "FAILED", "重规划失败: " + e.getMessage());
+
+            // ISSUE-029：统一抛给容器错误处理器 —— 可重试的退避重投（有次数上限），
+            // 不可重试的直接投死信主题。修复前的 else 分支是 ack 丢弃，消息就此消失。
+            throw e;
         }
     }
 
@@ -259,11 +266,6 @@ public class ReplanJobConsumer {
             }
         }
         return best;
-    }
-
-    private boolean isRetryable(Exception e) {
-        String msg = e.getMessage();
-        return msg != null && (msg.contains("timeout") || msg.contains("connection"));
     }
 
     /**

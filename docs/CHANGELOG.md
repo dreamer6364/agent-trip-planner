@@ -11,6 +11,30 @@ TripForge 的所有重要变更都会记录在此文件中。
 
 ---
 
+## [1.38.29] - 2026-10-11
+
+### 可靠性修复（ISSUE-029，P1）：Kafka 消费失败进死信队列，重试有上限
+
+- **失败消息有了终点站**：容器装上 `DefaultErrorHandler` +
+  `DeadLetterPublishingRecoverer`，重试用完仍失败的消息原样转发到 `<原主题>.DLT`
+  （沿用原分区，保留原始 key/value）。修复前只有两种下场 —— 无限重投（毒丸消息堵死分区）
+  或 `ack.acknowledge()` 后彻底消失。
+- **重试有上限**：指数退避 1s / 2s / 4s，最多 3 次（可用 `kafka.retry.*` 覆盖），
+  用完即转死信。不可重试的（消息体反序列化失败、必填字段缺失）一次都不等，直接进死信。
+- **判定不再靠猜**：原先靠 `e.getMessage()` 里有没有 timeout / connection / unavailable
+  三个关键字区分，于是永久性错误被无限重投、"Read timed out"（不含 timeout）这类真·抖动
+  反而被判成不可重试直接丢弃。改为显式标记 `NonRetryableMessageException` +
+  `LlmPlanningException.isRetryable()`，其余默认重试 —— 宁可多试几次，不要错杀。
+- **三个服务共用一套口径**：common-module 新增 `KafkaDlqTopics`（`.DLT` 后缀）、
+  `KafkaRetryBackOff`（退避策略）、`MessageRetryClassifier`（判定口径）。
+  一边重试 3 次、另一边无限重试的话，"服务在重试"仍然是个谎。
+- **消费端不再吞异常**：`PlanningJobConsumer` / `ReplanJobConsumer` /
+  `PlanningEventConsumer` 的失败分支全部改为原样抛出交给容器；
+  notification-service 补上对 null 事件体、空 `eventType`、缺 `userId` 的防御
+  （缺 userId 由 ISSUE-030 跟踪上游根因）。
+- notification-service 补了死信投递所需的生产者（`acks=all`）：
+  死信是失败消息唯一的留痕，自己再丢一次就真的查无此人了。
+
 ## [1.38.28] - 2026-10-10
 
 ### 安全修复（ISSUE-028，P1）：改密码让该用户所有设备的会话立即失效
