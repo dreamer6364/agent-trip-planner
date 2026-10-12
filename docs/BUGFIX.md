@@ -11,6 +11,70 @@ TripForge 的所有 Bug 修复都会记录在此文件中。
 
 ---
 
+## [1.38.35] - 2026-10-12
+
+### 修复 P1 前端-功能缺陷 ISSUE-035：行程拖拽排序不落库、移错对象、纯时间行程活动翻倍
+
+- **问题描述**：`TripDetailPage.handleDrop` 只改内存里的 `currentVersion.activities`
+  就弹"活动顺序已调整"，全库唯一能写回顺序的 `tripApi.saveActivities` 没有任何调用点；
+  `DayTimeline` 的 `dragstart` 从不调用 `dataTransfer.setData`，drop 端
+  `getData('text/plain')` 恒为空串、被 `as unknown as number` 硬转成 0，
+  于是**无论拖第几个，移动的永远是当天第 1 个活动**（真实下标就躺在 `dragFromIndex`
+  里却没人用）；重建列表时用 `new Date(a.scheduledStart)` 反推天号，
+  `"09:00"` 这类纯时间字符串解析成 Invalid Date → `NaN !== dayNumber` 恒真 →
+  其它天活动被整个保留、再拼上重排后的当天活动 → **活动翻倍**。
+- **原因分析**：
+  1. **假成功**：`handleDrop` 是同步函数，改完内存直接 `toast.info('活动顺序已调整')`。
+     用户看到成功提示，刷新后顺序复原 —— 比报错更糟，因为它给了明确的错误反馈（假阳性）。
+     类型检查完全查不出这类"没调接口"的缺陷。
+  2. **两个 bug 互相掩盖**：`setData` 缺失（第 2 条）会让 `fromIndex` 恒为 0，
+     于是"拖第 4 个却动了第 1 个"的表现非常扎眼；但即便补上 `setData`，
+     只要第 3 条的 NaN 天号还在，列表就已经翻倍了 —— 修一条不修另一条，
+     现象只会从"移错"变成"翻倍"，不会消失。
+  3. **同一个概念两套算法**：`days` 分组用 `activity.day`，`handleDrop` 重建却用时间反推。
+     两套口径不一致本身就是 bug 温床，`normalizeActivity` 又保证 `day` 恒为有限正数，
+     时间反推那条路根本没必要存在。
+  4. **另有一条 issue 未点出的"第四宗罪"**：`days` 里天内排序无条件按
+     `scheduledStart` 比较。拖拽改的是 `seq`，列表立刻又被按时间排回去 ——
+     就算前面三条全修好，松手瞬间顺序也会复原，用户看到"拖了没反应"。
+- **修复方案**：
+  1. 新增 `frontend-new/src/utils/reorder.ts`，导出三个纯函数：
+     `dayNumberOf()`（唯一天号口径，绝不返回 NaN）、`sortDayItems()`（seq 主键 / 时间兜底）、
+     `reorderActivities()`（重排 + 全局重编 seq，非法参数返回 `null`、不修改入参）；
+  2. `TripDetailPage` 的 `days` 分组与 `handleDrop` 双双改用这套函数，
+     口径漂移在源码层面被杜绝；
+  3. `handleDrop` 改为 `async`：重排 → 乐观更新内存 → `await tripApi.saveActivities`
+     → 成功则 `fetchTrip` + `loadVersions`，失败则恢复快照并 `toast.error`；
+  4. `DayTimeline.dragstart` 写入 `dataTransfer`，`drop` 端不再硬转空串
+     （非法值下发 -1，由父组件的 `dragFromIndex == null` 守卫兜住）；
+  5. 补齐 i18n `tripDetail.reorderFailed`（中/英）。
+- **验证**：新增 `scripts/verify-drag-reorder.mjs`（21 项，退出码即结论，`VERBOSE=1` 看细节）。
+  前端无测试框架（`package.json` 无 vitest/jest），故分两层：
+  - **行为测试 10 项**：用 esbuild 把 `utils/reorder.ts`（连带 `utils/activity.ts`）打成
+    可执行 JS 后**真实执行源码**，断言"拖第 4 个到第 2 位得到 A,D,B,C"、
+    "活动总数守恒且无重复"、"纯时间判为第 1 天而非 NaN"、"seq 全局连续唯一"、
+    "只动目标天"、"越界/原地返回 null"、"不修改入参"、排序主键与兜底；
+  - **契约测试 11 项**：断言 `setData` 存在、`as unknown as number` 消失、
+    源下标取 `dragFromIndex`、调用了 `saveActivities`、失败回滚、成功后回拉、
+    `new Date(a.scheduledStart)` 消失、`days` 用 `dayNumberOf`、`sortDayItems`、
+    `api/trip.ts` 暴露 `saveActivities`、i18n 双语键齐全。
+  **反向验证**：4 个源文件 `git show HEAD:` 还原、并移走新增的 `reorder.ts` 后
+  **1/21 通过**（20 项变红），恢复修复版本后 **21/21**。
+  `npm run build`（vue-tsc + vite）通过，产物已 robocopy 到
+  `gateway/src/main/resources/static`。
+- **遗留**：
+  1. 后端 `TripService.saveActivities` **每次调用都新建一个版本**（versionNum+1）
+     并切换 `currentVersionId`。用户连续拖 5 次就会产生 5 个版本，
+     版本下拉会迅速膨胀。若希望"微调顺序不产生新版本"，需后端改为覆盖当前版本
+     （另开 issue，本轮不动后端语义）。
+  2. 拖拽只改顺序、**不重算时间**：移动后各活动仍带着原来的 `scheduledStart`。
+     若希望"拖动后时间也顺延"，需要额外的重排时间算法（涉及营业时间窗约束），
+     当前未做。
+  3. 未做真实浏览器拖放端到端验证（无前端测试框架、本机未起 trip-service），
+     建议上线前手工回归：拖第 4 个到第 2 位 → 顺序正确、数量不变 → 刷新后保持。
+
+---
+
 ## [1.38.34] - 2026-10-12
 
 ### 修复 P1 前端-功能缺陷 ISSUE-034：SharePage 密码分享永远无法解锁（密码根本没传给后端）

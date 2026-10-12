@@ -6,7 +6,8 @@ import { useTripStore } from '@/stores/trip'
 import { useToast } from '@/composables/useToast'
 import { tripApi } from '@/api/trip'
 import type { Activity, TripVersion, ActivityAlternative, VersionStats } from '@/api/types'
-import { normalizeActivities, formatTimePoint, resolveVersionStats } from '@/utils/activity'
+import { normalizeActivities, resolveVersionStats } from '@/utils/activity'
+import { dayNumberOf, sortDayItems, reorderActivities } from '@/utils/reorder'
 
 import TripStatusBadge from '@/components/trip/TripStatusBadge.vue'
 import AiParseSummaryCard from '@/components/trip/AiParseSummaryCard.vue'
@@ -109,36 +110,14 @@ const days = computed(() => {
     return dayMap.get(dayNum)!
   }
 
+  // 天号口径与拖拽重建完全一致（utils/reorder.ts#dayNumberOf），避免两边算法漂移
   actList.forEach((activity) => {
-    let dayNum = Number(activity.day) || 0
-    if (!dayNum) {
-      if (activity.scheduledStart) {
-        const raw = String(activity.scheduledStart)
-        if (/^\d{1,2}:\d{2}/.test(raw) && !raw.includes('T') && !raw.includes('-')) {
-          dayNum = 1
-        } else {
-          const actDate = new Date(raw)
-          const diffMs = actDate.getTime() - tripStart.getTime()
-          dayNum = Math.max(1, Math.floor(diffMs / (1000 * 60 * 60 * 24)) + 1)
-        }
-      } else {
-        dayNum = 1
-      }
-    }
-    ensureDay(dayNum).items.push(activity)
+    ensureDay(dayNumberOf(activity, trip.value?.timeStart)).items.push(activity)
   })
 
   return Array.from(dayMap.values())
     .sort((a, b) => a.dayNumber - b.dayNumber)
-    .map((d) => ({
-      ...d,
-      items: [...d.items].sort((a, b) => {
-        const ta = formatTimePoint(a.scheduledStart)
-        const tb = formatTimePoint(b.scheduledStart)
-        if (ta && tb) return ta.localeCompare(tb)
-        return (a.seq || 0) - (b.seq || 0)
-      }),
-    }))
+    .map((d) => ({ ...d, items: sortDayItems(d.items) }))
 })
 
 const stats = computed<Partial<VersionStats>>(() =>
@@ -336,37 +315,46 @@ function handleDragEnd() {
   dragDayNumber.value = null
 }
 
-function handleDrop(fromIndex: number, toIndex: number, dayNumber: number) {
+/**
+ * ISSUE-035：三处修复
+ * 1. 源下标取自 `dragFromIndex`（dragstart 时记录的真实下标），不再相信
+ *    `dataTransfer` —— 后者在 DayTimeline 未 setData 时恒为空串→0，导致永远
+ *    移动当天第 1 个活动（DayTimeline 现已补 setData，此处仍以 ref 为准）；
+ * 2. 重建整份列表统一走 `reorderActivities`，与 `days` 分组同一套天号口径，
+ *    `new Date("09:00")` 的 NaN 分支消失 → 活动不再翻倍；
+ * 3. 真正调用 `tripApi.saveActivities` 落库，失败回滚内存状态并提示。
+ */
+async function handleDrop(_fromIndex: number, toIndex: number, dayNumber: number) {
   if (dragDayNumber.value !== dayNumber || dragFromIndex.value === null) return
+  const fromIndex = dragFromIndex.value
+  const version = currentVersion.value
+  if (!version) return
 
-  const dayData = days.value.find((d) => d.dayNumber === dayNumber)
-  if (!dayData) return
+  const reordered = reorderActivities(
+    version.activities,
+    dayNumber,
+    fromIndex,
+    toIndex,
+    trip.value?.timeStart,
+  )
+  if (!reordered) return
 
-  const items = [...dayData.items]
-  const [moved] = items.splice(fromIndex, 1)
-  items.splice(toIndex, 0, moved)
-
-  items.forEach((item, idx) => {
-    item.seq = idx + 1
-  })
-
-  if (currentVersion.value) {
-    const allActivities = [...currentVersion.value.activities]
-    const otherDays = allActivities.filter((a) => {
-      let d = 1
-      if (a.scheduledStart && trip.value?.timeStart) {
-        const actDate = new Date(a.scheduledStart)
-        const tripStart = new Date(trip.value.timeStart)
-        d = Math.max(1, Math.floor((actDate.getTime() - tripStart.getTime()) / (1000 * 60 * 60 * 24)) + 1)
-      }
-      return d !== dayNumber
-    })
-    currentVersion.value.activities = [...otherDays, ...items]
-  }
+  const snapshot = [...(version.activities ?? [])]
+  version.activities = reordered
 
   dragFromIndex.value = null
   dragDayNumber.value = null
-  toast.info(t('tripDetail.reorderSuccess'))
+
+  try {
+    await tripApi.saveActivities(tripId.value, { activities: reordered })
+    toast.success(t('tripDetail.reorderSuccess'))
+    // 后端每次保存都会新建版本并切换 currentVersionId，必须回拉同步
+    await tripStore.fetchTrip(tripId.value)
+    await loadVersions()
+  } catch {
+    if (currentVersion.value) currentVersion.value.activities = snapshot
+    toast.error(t('tripDetail.reorderFailed'))
+  }
 }
 
 function navigateBack() {

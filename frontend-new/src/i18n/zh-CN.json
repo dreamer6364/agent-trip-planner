@@ -575,6 +575,7 @@
     "deleteFailed": "删除失败",
     "swapSuccess": "活动替换成功",
     "reorderSuccess": "活动顺序已调整",
+    "reorderFailed": "保存顺序失败，已恢复原顺序",
     "editTitleHint": "点击编辑标题",
     "moreActions": "更多操作",
     "tabTimeline": "时间轴",

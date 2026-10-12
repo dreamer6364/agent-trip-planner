@@ -11,6 +11,29 @@ TripForge 的所有重要变更都会记录在此文件中。
 
 ---
 
+## [1.38.35] - 2026-10-12
+
+### 功能修复（ISSUE-035，P1）：行程拖拽排序三宗罪 —— 不落库 / 移错对象 / 活动翻倍
+
+- **排序真的落库了**：`handleDrop` 现在调用 `tripApi.saveActivities` 并 `await`，
+  失败时把 `activities` 回滚成拖拽前的快照、提示"保存失败"，成功后回拉行程与版本列表
+  （后端每次保存都会新建版本并切换 `currentVersionId`，不回拉就会出现视图与库不一致）。
+  此前只改内存里的 `currentVersion.activities` 就弹"活动顺序已调整"，刷新即复原。
+- **拖动谁就移动谁**：`DayTimeline` 的 `dragstart` 补上
+  `dataTransfer.setData('text/plain', String(index))`（此前从不写，drop 端恒读到空串）；
+  `TripDetailPage` 的源下标改取 `dragFromIndex`（dragstart 时记录的真实下标），
+  不再相信事件里那个可能被强转出来的 0。此前无论拖第几个，移动的永远是当天第 1 个活动。
+- **活动不再翻倍**：新增 `utils/reorder.ts`，把天号判定收敛成唯一的 `dayNumberOf()`，
+  `days` 分组与拖拽重建共用同一口径。此前重建侧用 `new Date(a.scheduledStart)` 反推天号，
+  纯时间字符串（`"09:00"`）解析成 Invalid Date → `NaN !== dayNumber` 恒真 →
+  其它天活动被整个保留、再拼上重排后的当天活动 → 列表翻倍。
+- **重排后顺序不再被时间排序打回**：天内排序改为 `seq` 主键、时间兜底（此前无条件按
+  `scheduledStart` 排序，改完 seq 又被按时间排回去，松手瞬间顺序复原）。
+- **`seq` 全局重新编号**：按天号升序连编为 1..N。此前只重编当天，跨天 seq 撞号，
+  一旦落库，全局排序就会错乱。
+
+---
+
 ## [1.38.34] - 2026-10-12
 
 ### 功能修复（ISSUE-034，P1）：密码保护的分享链接 100% 打不开

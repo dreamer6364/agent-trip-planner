@@ -38,7 +38,7 @@
 | [ISSUE-032](closed/ISSUE-032.md) | P1 | planning-worker | GeocodeClient 无界缓存 + 高德调用无超时，worker 存在 OOM 与线程挂起风险（**已关闭**，1.38.32） |
 | [ISSUE-033](closed/ISSUE-033.md) | P1 | planning-worker | HeuristicSolver 2-opt 操作的是副本，优化结果全部丢失且时间被污染（**已关闭**，1.38.33） |
 | [ISSUE-034](closed/ISSUE-034.md) | P1 | frontend-new | SharePage 密码分享永远无法解锁（密码根本没传给后端）（**已关闭**，1.38.34） |
-| [ISSUE-035](open/ISSUE-035.md) | P1 | frontend-new | 行程拖拽排序三宗罪：不落库 / setData 缺失导致移错对象 / 天号 NaN 导致活动翻倍 |
+| [ISSUE-035](closed/ISSUE-035.md) | P1 | frontend-new | 行程拖拽排序三宗罪：不落库 / setData 缺失导致移错对象 / 天号 NaN 导致活动翻倍（**已关闭**，1.38.35） |
 | [ISSUE-036](open/ISSUE-036.md) | P1 | frontend-new | 通知面板『查看全部』跳转到不存在的路由，且全站无 404 兜底 |
 | [ISSUE-037](open/ISSUE-037.md) | P1 | init-sql | init-sql 与实体双向漂移：缺 notifications / geocode_cache 表，多表缺 version 列 |
 | [ISSUE-038](open/ISSUE-038.md) | P1 | docker-compose.yml | docker-compose 对外暴露无认证中间件，容器以 root 运行并挂载 docker.sock |

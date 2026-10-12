@@ -38,7 +38,7 @@
 | 32 | ~~ISSUE-032~~ | P1 | planning-worker | ~~GeocodeClient 无界缓存 + 高德调用无超时，worker 存在 OOM 与线程挂起风险~~ → **已修复 1.38.32**（Caffeine 有界缓存 + 坐标/城市/出行方式的等价类键 + 三处 `.timeout()` 收口） | [归档](../closed/ISSUE-032.md) |
 | 33 | ~~ISSUE-033~~ | P1 | planning-worker | ~~HeuristicSolver 2-opt 操作的是副本，优化结果全部丢失且时间被污染~~ → **已修复 1.38.33**（2-opt 写回 + 重算改纯函数 + 原始时间窗快照 + 改进按在途时间判定 + wall-clock 预算） | [归档](../closed/ISSUE-033.md) |
 | 34 | ~~ISSUE-034~~ | P1 | frontend-new | ~~SharePage 密码分享永远无法解锁（密码根本没传给后端）~~ → **已修复 1.38.34**（密码经 X-Share-Password 头下发 + 401/404 分流 + 分享 401 不触发令牌刷新） | [归档](../closed/ISSUE-034.md) |
-| 35 | ISSUE-035 | P1 | frontend-new | 行程拖拽排序三宗罪：不落库 / setData 缺失导致移错对象 / 天号 NaN 导致活动翻倍 | [打开](prompts/ISSUE-035.md) |
+| 35 | ~~ISSUE-035~~ | P1 | frontend-new | ~~行程拖拽排序三宗罪：不落库 / setData 缺失导致移错对象 / 天号 NaN 导致活动翻倍~~ → **已修复 1.38.35**（saveActivities 落库 + dragFromIndex 取真实下标 + dayNumberOf 统一天号口径 + seq 全局重编 + 天内排序改 seq 主键） | [归档](../closed/ISSUE-035.md) |
 | 36 | ISSUE-036 | P1 | frontend-new | 通知面板『查看全部』跳转到不存在的路由，且全站无 404 兜底 | [打开](prompts/ISSUE-036.md) |
 | 37 | ISSUE-037 | P1 | init-sql | init-sql 与实体双向漂移：缺 notifications / geocode_cache 表，多表缺 version 列 | [打开](prompts/ISSUE-037.md) |
 | 38 | ISSUE-038 | P1 | docker-compose.yml | docker-compose 对外暴露无认证中间件，容器以 root 运行并挂载 docker.sock | [打开](prompts/ISSUE-038.md) |

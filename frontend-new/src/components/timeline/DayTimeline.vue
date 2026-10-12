@@ -46,7 +46,17 @@ function handleSwap(activity: Activity) {
   emit('swap', activity, props.day.dayNumber)
 }
 
-function handleDragStart(index: number) {
+/**
+ * ISSUE-035：此前从不调用 `setData`，drop 端 `getData('text/plain')` 恒为空串，
+ * 被当成下标 0 → 每次拖拽都移动当天第 1 个活动。这里把真实下标写进
+ * DataTransfer；父组件仍以 `dragFromIndex` 为准（见 TripDetailPage#handleDrop），
+ * 双写只为跨组件/跨浏览器兜底。
+ */
+function handleDragStart(index: number, event?: DragEvent) {
+  if (event?.dataTransfer) {
+    event.dataTransfer.setData('text/plain', String(index))
+    event.dataTransfer.effectAllowed = 'move'
+  }
   emit('dragStart', index)
 }
 
@@ -54,8 +64,14 @@ function handleDragEnd(index: number) {
   emit('dragEnd', index)
 }
 
-function handleDrop(fromIndex: number, toIndex: number) {
-  emit('drop', fromIndex, toIndex, props.day.dayNumber)
+/**
+ * 空串/非法值不再硬转成 0，而是下发 -1；父组件拿到 -1 时因 `dragFromIndex`
+ * 为空会直接放弃本次拖拽，不会误伤第 1 个活动。
+ */
+function handleDrop(event: DragEvent, toIndex: number) {
+  const raw = event.dataTransfer?.getData('text/plain') ?? ''
+  const parsed = raw === '' ? Number.NaN : Number(raw)
+  emit('drop', Number.isFinite(parsed) ? parsed : -1, toIndex, props.day.dayNumber)
 }
 
 function handleFocus(activity: Activity) {
@@ -126,10 +142,10 @@ function isActive(activity: Activity) {
           <div
             class="relative"
             :draggable="activity.activityType !== 'rest'"
-            @dragstart="activity.activityType !== 'rest' && handleDragStart(index)"
+            @dragstart="activity.activityType !== 'rest' && handleDragStart(index, $event)"
             @dragend="handleDragEnd(index)"
             @dragover.prevent
-            @drop.prevent="handleDrop($event.dataTransfer?.getData('text/plain') as unknown as number, index)"
+            @drop.prevent="handleDrop($event, index)"
           >
             <div class="absolute left-[-1.75rem] top-4 w-3 h-3 rounded-full bg-white dark:bg-surface-800 border-2 border-brand-400 dark:border-brand-500 z-10" />
 

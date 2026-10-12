@@ -575,6 +575,7 @@
     "deleteFailed": "Failed to delete",
     "swapSuccess": "Activity swapped",
     "reorderSuccess": "Activity order updated",
+    "reorderFailed": "Failed to save order, restored",
     "editTitleHint": "Click to edit title",
     "moreActions": "More actions",
     "tabTimeline": "Timeline",
