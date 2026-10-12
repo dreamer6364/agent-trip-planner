@@ -122,3 +122,10 @@ logging:
 auth:
   token-blacklist:
     redis-database: ${TOKEN_BLACKLIST_REDIS_DB:0}
+
+# ISSUE-031：WebSocket 调试端点（/api/ws-test/**）默认关闭。
+# 它可向 /topic/system 广播系统公告，即便收口到 ADMIN，也是一条不该在生产存在的攻击面。
+# 本地联调需要时临时开启：ws.test.enabled=true（或环境变量 WS_TEST_ENABLED=true）。
+ws:
+  test:
+    enabled: ${WS_TEST_ENABLED:false}

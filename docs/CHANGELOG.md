@@ -11,6 +11,29 @@ TripForge 的所有重要变更都会记录在此文件中。
 
 ---
 
+## [1.38.31] - 2026-10-12
+
+### 安全修复（ISSUE-031，P1）：通知越权（IDOR）+ 调试端点可向全体用户广播
+
+- **通知标记已读带上了属主条件**：`NotificationRepository.updateReadByIds` 的 UPDATE 语句
+  增加 `AND user_id = #{userId}`，`NotificationService.markAsRead` / `markAllAsRead` 透传
+  userId 并返回实际更新条数。此前只按 `id IN (...)` 更新，任意登录用户传入他人通知 id
+  就能把别人的告警静默置为已读。
+- **未命中的 id 一律忽略**：不返回 403/404 —— 那会让接口变成"枚举任意通知 id 是否存在"
+  的探测器；只记 warn 日志，便于发现越权探测。
+- **`/api/ws-test/**` 收口到管理员**：`SecurityConfig` 加 `hasRole("ADMIN")`，
+  控制器方法入口再判一次权限。其中 `/broadcast` 可向 `/topic/system` 广播系统公告
+  （伪造公告）、`/kickout` 可踢掉用户全部会话，此前只要求"登录"。
+- **调试端点默认不注册**：`WebSocketTestController` 加
+  `@ConditionalOnProperty(name = "ws.test.enabled", havingValue = "true", matchIfMissing = false)`，
+  需要时显式 `ws.test.enabled=true`（或环境变量 `WS_TEST_ENABLED=true`）。
+- **附带修掉一处 NPE**：该控制器的 `@AuthenticationPrincipal` 参数原本是 `UserDetails`，
+  而网关透传的认证对象是 `JwtAuthenticationToken`（`getPrincipal()` 返回自身），
+  类型不匹配时 Spring 注入 null，`getUsername()` 直接 NPE —— 这些端点其实一直是 500。
+  已改为 `JwtAuthenticationToken`，与 `NotificationController` 保持一致。
+
+---
+
 ## [1.38.30] - 2026-10-12
 
 ### 功能修复（ISSUE-030，P1）：WebSocket 实时进度推送真正上线

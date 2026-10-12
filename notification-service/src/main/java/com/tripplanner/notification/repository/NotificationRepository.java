@@ -45,14 +45,21 @@ public interface NotificationRepository extends BaseMapper<Notification> {
 
     /**
      * 批量标记已读
+     *
+     * <p>ISSUE-031：必须带 {@code user_id} 条件。此前只按 {@code id IN (...)} 更新，
+     * 任意登录用户传入他人通知 id 就能把别人的告警静默置为已读 —— 请求方只需要通过网关认证，
+     * 通知 id 本身没有任何属主校验。</p>
+     *
+     * <p>{@code userId} 刻意放在参数列表最前：新增调用点漏传会直接编译不过，
+     * 而不是悄悄落到一条没有属主条件的 SQL 上。</p>
      */
     @Update("""
-        UPDATE notifications SET `read` = #{read} WHERE id IN
+        UPDATE notifications SET `read` = #{read} WHERE user_id = #{userId} AND id IN
         <foreach item="id" collection="ids" open="(" separator="," close=")">
             #{id}
         </foreach>
         """)
-    int updateReadByIds(@Param("ids") List<String> ids, @Param("read") boolean read);
+    int updateReadByIds(@Param("userId") String userId, @Param("ids") List<String> ids, @Param("read") boolean read);
 
     /**
      * 删除过期通知 (保留最近 N 条)

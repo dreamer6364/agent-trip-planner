@@ -11,6 +11,43 @@ TripForge 的所有 Bug 修复都会记录在此文件中。
 
 ---
 
+## [1.38.31] - 2026-10-12
+
+### 修复 P1 安全-越权缺陷 ISSUE-031：通知 markAsRead 存在 IDOR，任意用户可将他人通知置为已读
+
+- **问题描述**：`NotificationRepository.updateReadByIds` 的 UPDATE 语句为
+  `UPDATE notifications SET \`read\` = #{read} WHERE id IN (...)` —— 只按 id 更新，
+  没有 `user_id` 条件；`NotificationService.markAsRead(userId, ids)` 拿着 userId 却只用它
+  判断"有没有登录"，从不传给 SQL。于是 `PUT /api/notifications/read` 请求体里放谁的
+  通知 id 就改谁的。另 `/api/ws-test/broadcast` 允许任意登录用户向 `/topic/system`
+  广播系统公告（伪造公告），`/kickout` 可踢掉任意用户会话。
+- **原因分析**：两处都是"身份校验停在登录态、没有下沉到数据行"：
+  1. 属主条件只存在于读路径（`findByUserId` / `findUnreadByUserId` / `deleteOldNotifications`
+     都有 `user_id = #{userId}`），唯独写路径漏了 —— 读得到自己的、改得了所有人的；
+  2. `/api/ws-test/**` 在 `SecurityConfig` 里落到 `anyRequest().authenticated()`，
+     调试端点就此获得与业务端点同等的放行条件。
+- **修复方案**：
+  1. `updateReadByIds` 增加 `AND user_id = #{userId}`，并把 userId 参数放在**首位** ——
+     新增调用点漏传会直接编译不过，而不是悄悄跑到一条没有属主条件的 SQL 上；
+  2. `markAsRead` / `markAllAsRead` 透传 userId 并返回实际更新条数；命中不足时记 warn
+     日志（不返回 403/404，避免把接口变成 id 存在性探测器）；
+  3. `SecurityConfig` 对 `/api/ws-test/**` 加 `hasRole("ADMIN")`，控制器方法入口再判一次
+     权限 —— URL 规则会被路由配置、路径重写、新增端点绕过，权限判断不该只活在一处；
+  4. `WebSocketTestController` 加 `@ConditionalOnProperty(ws.test.enabled)` 默认不注册；
+  5. 顺带修 NPE：参数类型 `UserDetails` 与网关实际身份 `JwtAuthenticationToken` 不匹配，
+     Spring 注入 null 后 `getUsername()` 直接 NPE。
+- **验证方式**：新增 18 例。`NotificationRepositorySqlContractTest` 对所有 `@Update`
+  语句断言必须含 `user_id = #{userId}`（本机无可用内存数据库，直接守住缺陷所在的 SQL 文本），
+  已反向验证 —— 把条件从 SQL 里删掉该用例立刻变红；`NotificationServiceMarkAsReadTest`
+  锁定 userId 必被透传、他人 id 命中 0 行；`WebSocketTestControllerSecurityTest` 覆盖
+  普通用户 403 / 无角色 403 / 未认证 401 / 管理员放行 / 默认不注册。
+  通知模块 83/83 通过。
+- **遗留**：`SecurityConfig` 中 `/api/ws-test/**` 的 URL 级规则未做自动化断言
+  （控制器内的第二道闸已覆盖）；`getNotifications` 的分页 total 取的是未读数而非总数，
+  属既有缺陷，不在本 issue 范围。
+
+---
+
 ## [1.38.30] - 2026-10-12
 
 ### 修复 P1 功能-阻塞缺陷 ISSUE-030：WebSocket 推送链路整体不可用（会话从不注册 + 进度消息无 userId）

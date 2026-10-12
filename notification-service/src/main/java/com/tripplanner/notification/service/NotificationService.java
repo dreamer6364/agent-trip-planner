@@ -116,26 +116,45 @@ public class NotificationService {
 
     /**
      * 标记已读
+     *
+     * <p>ISSUE-031：userId 必须透传到 SQL。此前 Service 拿着 userId 却只用它校验登录态，
+     * 更新语句完全没有属主条件 —— 传入谁的通知 id 就改谁的。</p>
+     *
+     * <p>未命中的 id 一律忽略、不报错：返回 403/404 会让这个接口变成
+     * “枚举任意通知 id 是否存在”的探测器。只记日志，便于发现越权探测。</p>
+     *
+     * @return 实际更新的条数（不含不属于当前用户的 id）
      */
-    public void markAsRead(String userId, List<String> notificationIds) {
+    public int markAsRead(String userId, List<String> notificationIds) {
         if (notificationIds == null || notificationIds.isEmpty()) {
-            return;
+            return 0;
         }
-        notificationRepository.updateReadByIds(notificationIds, true);
-        
+        int updated = notificationRepository.updateReadByIds(userId, notificationIds, true);
+        if (updated < notificationIds.size()) {
+            log.warn("markAsRead 有 {} 条未命中（id 不存在或不属于该用户，已忽略）: userId={}, requested={}, updated={}",
+                    notificationIds.size() - updated, userId, notificationIds.size(), updated);
+        }
+
         // 更新缓存
         // redisTemplate.opsForValue().set("unread:count:" + userId, getUnreadCount(userId));
+        return updated;
     }
 
     /**
      * 全部标记已读
+     *
+     * <p>id 已经由 {@code findUnreadByUserId} 限定在当前用户名下，这里仍然带上 userId ——
+     * 多一层属主条件不需要额外成本，却能挡住“上游查询条件被改坏”这类回归。</p>
+     *
+     * @return 实际更新的条数
      */
-    public void markAllAsRead(String userId) {
+    public int markAllAsRead(String userId) {
         List<Notification> unread = notificationRepository.findUnreadByUserId(userId, 1000);
-        if (!unread.isEmpty()) {
-            List<String> ids = unread.stream().map(Notification::getId).collect(Collectors.toList());
-            notificationRepository.updateReadByIds(ids, true);
+        if (unread.isEmpty()) {
+            return 0;
         }
+        List<String> ids = unread.stream().map(Notification::getId).collect(Collectors.toList());
+        return notificationRepository.updateReadByIds(userId, ids, true);
     }
 
     /**
