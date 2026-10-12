@@ -11,6 +11,60 @@ TripForge 的所有 Bug 修复都会记录在此文件中。
 
 ---
 
+## [1.38.34] - 2026-10-12
+
+### 修复 P1 前端-功能缺陷 ISSUE-034：SharePage 密码分享永远无法解锁（密码根本没传给后端）
+
+- **问题描述**：`fetchSharedTrip(pwd?: string)` 的签名收了 `pwd`，函数体里却完全没用；
+  提交密码时同样调 `tripApi.getSharedTrip(token)` 裸请求；api 层接口本身也不支持传密码。
+  结果密码保护功能 100% 不可用，用户无论输入什么都进不去，且前端把"授权失败"
+  误报成"密码错误"。
+- **原因分析**：
+  1. 参数"收了不用"是最典型的假实现 —— 签名看起来支持、调用方也传了，
+     但数据到函数体就断了。且这类缺陷**类型检查完全查不出来**（`pwd` 未使用只是 lint 警告）；
+  2. 状态码映射是拍脑袋写的：把 403 当"需要密码"，而后端
+     `TripShareService.validateShareAccess`（ISSUE-019）实际用 **401** 表示
+     "需要密码或密码不正确"、**404** 表示"链接无效/已过期"。于是密码链接被判成
+     "行程不存在"，提交密码后又把 401/404/网络故障一律报成"密码错误"；
+  3. **更隐蔽的一条**：响应拦截器见到 401 就走令牌刷新，匿名访客
+     （localStorage 里没有 refresh token）会被 `window.location.href = '/login'`
+     直接弹到登录页 —— 就算前面都修对了，用户也只看到跳登录。
+- **修复方案**：
+  1. `apiGet` 支持 `config.headers`；`getSharedTrip(token, password?)` 用
+     `X-Share-Password` 头传密码（不进 URL / 浏览器历史 / 网关日志）。
+     密码含非 Latin-1 字符时退回 query 参数 —— Tomcat 按 ISO-8859-1 解析请求头，
+     中文密码会变乱码，此时功能正确性优先于"不进 URL"；
+  2. `SharePage` 两处调用都把密码传下去；状态码按后端语义分流（401 → 密码，
+     404/403 → 链接失效，其余 → 加载失败）；提交密码后非 401 直接切到链接失效视图，
+     不再把链接失效误报成密码错误；
+  3. 拦截器新增 `SHARE_URL_RE`，分享链接的 401 不触发令牌刷新与强制跳转；
+  4. 网关 `CorsPolicyConfig.ALLOWED_HEADERS` 补 `X-Share-Password`
+     （跨域部署时自定义头会触发预检，不在允许列表里会被浏览器静默拦下）。
+- **验证方式**：新增 `scripts/verify-share-password.mjs`（14 项，退出码即结论）。
+  前端没有测试框架（package.json 无 vitest/jest），因此分两层：
+  - **行为测试（4 项）**：把 `src/api/trip.ts` 里 `LATIN1_SAFE_RE` 与
+    `sharePasswordTransport` 的**真实源码文本**抽出来执行（不是另写一份实现），
+    断言 ASCII/西欧密码走请求头、中文密码退回 query、空密码不产生任何字段；
+  - **契约测试（10 项）**：对 `SharePage.vue` / `api/trip.ts` / `api/index.ts` /
+    `CorsPolicyConfig.java` 断言密码有没有被传下去、401 有没有映射成"需要密码"、
+    分享 401 有没有排除在令牌刷新之外。
+  - 网关侧新增 `CorsPolicyConfigTest#sharePasswordHeaderIsAllowed` 1 例。
+  另外 `npm run build`（vue-tsc 类型检查 + vite 构建）通过，产物已 robocopy 到
+  `gateway/src/main/resources/static`。
+  **已反向验证**：4 个源文件还原到 HEAD 后 **0/14 通过**（退出码 1），
+  恢复修复版本后 14/14。
+  后端分享语义（401 密码 / 404 失效）由既有的 `TripShareServiceAccessPolicyTest`
+  覆盖（TC-02 404、TC-06/TC-07 401），本轮未改动后端校验逻辑。
+- **遗留**：
+  1. 未做真实浏览器端到端验证（无前端测试框架、本机未起 trip-service）。
+     建议上线前手工回归：设密码 → 无痕窗口打开 `/s/{token}` → 正确密码应直接进入，
+     错误密码应提示"密码错误"且**停留在密码页**（不跳登录），过期链接应显示"链接无效"。
+  2. 非 Latin-1 密码走 query 参数会进 URL；若后续要统一走头，需后端把
+     `X-Share-Password` 按 UTF-8 解码（或前端做百分号编码 + 后端解码）。
+  3. `SharePage` 未处理"分享链接要求登录用户才能访问"的情形（后端目前没有该模式）。
+
+---
+
 ## [1.38.33] - 2026-10-12
 
 ### 修复 P1 功能-正确性缺陷 ISSUE-033：HeuristicSolver 2-opt 操作的是副本，优化结果全部丢失且时间被污染

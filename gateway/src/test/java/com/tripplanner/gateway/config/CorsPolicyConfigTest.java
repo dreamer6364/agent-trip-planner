@@ -107,6 +107,14 @@ class CorsPolicyConfigTest {
         assertThat(config.getAllowedHeaders()).doesNotContain("X-User-Id", "X-User-Roles", "X-Internal-Token");
     }
 
+    @Test
+    @DisplayName("ISSUE-034：X-Share-Password 必须在允许列表里，否则跨域部署时分享密码会被预检拦下")
+    void sharePasswordHeaderIsAllowed() {
+        CorsConfiguration config = source(APP).getCorsConfiguration(exchange(HttpMethod.GET, APP, false));
+
+        assertThat(config.getAllowedHeaders()).contains("X-Share-Password");
+    }
+
     // ==================== 关键：不反射任意 Origin ====================
 
     @Test

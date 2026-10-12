@@ -38,7 +38,11 @@ public class CorsPolicyConfig {
             "Accept",
             "X-Device-Id",
             "X-Refresh-Token",
-            "X-Requested-With"
+            "X-Requested-With",
+            // ISSUE-034：分享密码走这个头而不是 URL（不进浏览器历史 / 网关访问日志）。
+            // 一旦前端被配成跨域部署，自定义头会触发预检，没在允许列表里就会被浏览器拦下，
+            // 而服务端完全无感 —— 属于"同源能跑、跨域静默失败"的那类坑。
+            "X-Share-Password"
     );
 
     static final List<String> ALLOWED_METHODS = List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS");

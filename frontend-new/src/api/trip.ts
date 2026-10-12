@@ -11,6 +11,23 @@ import type {
   CoverResponse,
 } from './types'
 
+/** 仅含 ISO-8859-1 可表示字符（含 ASCII 与常见西欧字符）的密码可以安全地放在请求头里 */
+const LATIN1_SAFE_RE = /^[\x20-\x7E\xA0-\xFF]*$/
+
+/**
+ * 决定分享密码走请求头还是 query 参数，见 {@link tripApi.getSharedTrip} 的说明。
+ * 导出是为了让校验脚本能直接对这个函数做行为测试，不必依赖 Vue 组件。
+ */
+export function sharePasswordTransport(password: string): {
+  headers?: Record<string, string>
+  params?: Record<string, unknown>
+} {
+  if (!password) return {}
+  return LATIN1_SAFE_RE.test(password)
+    ? { headers: { 'X-Share-Password': password } }
+    : { params: { password } }
+}
+
 export const tripApi = {
   // 行程 CRUD
   list(params?: { page?: number; size?: number; keyword?: string; status?: string }) {
@@ -123,8 +140,19 @@ export const tripApi = {
   },
 
   // 公开/分享
-  getSharedTrip(token: string) {
-    return apiGet<Trip>(`/api/trips/shared/${token}`)
+  /**
+   * ISSUE-034：第二个参数此前在函数体里被完全丢弃，密码保护的分享链接 100% 打不开。
+   *
+   * 传输通道的选择（后端 `TripController#getByShareToken` 两者都支持，query 优先）：
+   * - **默认走 `X-Share-Password` 头** —— 密码不进 URL，也就不会留在浏览器历史、
+   *   网关访问日志和 Referer 里；
+   * - 头值按 ISO-8859-1 解析（Tomcat 默认），中文密码会变乱码，因此**仅当密码含
+   *   非 Latin-1 字符时**才退回 query 参数（axios 会做百分号编码，Spring 按 UTF-8
+   *   解码 URI）。宁可在这一种情况下牺牲"不进 URL"，也不能让功能失效。
+   */
+  getSharedTrip(token: string, password?: string) {
+    const transport = password ? sharePasswordTransport(password) : {}
+    return apiGet<Trip>(`/api/trips/shared/${token}`, transport.params, { headers: transport.headers })
   },
 
   getPublicTrips(params?: { page?: number; size?: number; keyword?: string }) {

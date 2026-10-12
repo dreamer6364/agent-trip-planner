@@ -25,22 +25,38 @@ const password = ref('')
 const passwordError = ref('')
 const unlockLoading = ref(false)
 
+/**
+ * 后端语义（`TripShareService.validateShareAccess`，见 ISSUE-019）：
+ * - **401** = 该链接设了密码，而访问者未提供或密码不正确；
+ * - **404** = 链接无效 / 已过期 / 行程未公开或已删除；
+ * - **403** = 该行程不允许这样访问。
+ *
+ * ISSUE-034：原实现把 403 当成"需要密码"，而后端实际返回的是 401 ——
+ * 密码保护的链接会被误判成"行程不存在"；提交密码后又把 401/404/网络故障
+ * 一律报成"密码错误"，用户输入对了也永远进不去。
+ */
+function statusOf(err: unknown): number | undefined {
+  return (err as { response?: { status?: number } }).response?.status
+}
+
 async function fetchSharedTrip(pwd?: string) {
   loading.value = true
   notFound.value = false
   needsPassword.value = false
   try {
-    const data = await tripApi.getSharedTrip(token.value)
+    // ISSUE-034：pwd 此前收了却不用，密码保护链接永远打不开
+    const data = await tripApi.getSharedTrip(token.value, pwd)
     trip.value = data
   } catch (err: unknown) {
-    const axiosErr = err as { response?: { status?: number } }
-    if (axiosErr.response?.status === 404) {
-      notFound.value = true
-    } else if (axiosErr.response?.status === 403) {
+    const status = statusOf(err)
+    if (status === 401) {
       needsPassword.value = true
     } else {
+      // 404 链接失效、403 无权访问、以及网络/超时：都按"打不开"处理
       notFound.value = true
-      toast.error(t('sharePage.loadFailed'))
+      if (status !== 404 && status !== 403) {
+        toast.error(t('sharePage.loadFailed'))
+      }
     }
   } finally {
     loading.value = false
@@ -55,11 +71,19 @@ async function submitPassword() {
   unlockLoading.value = true
   passwordError.value = ''
   try {
-    const data = await tripApi.getSharedTrip(token.value)
+    const data = await tripApi.getSharedTrip(token.value, password.value)
     trip.value = data
     needsPassword.value = false
-  } catch {
-    passwordError.value = t('sharePage.passwordWrong')
+  } catch (err: unknown) {
+    const status = statusOf(err)
+    if (status === 401) {
+      passwordError.value = t('sharePage.passwordWrong')
+    } else {
+      // 链接已失效/被取消分享/网络故障：不是"密码对不对"的问题，
+      // 再让用户重试密码只会误导，直接切到链接失效视图
+      needsPassword.value = false
+      notFound.value = true
+    }
   } finally {
     unlockLoading.value = false
   }

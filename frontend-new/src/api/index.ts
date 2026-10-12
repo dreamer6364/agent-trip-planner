@@ -100,6 +100,14 @@ function processQueue(error: unknown) {
 // 认证类请求的 401 是业务失败（密码错误/邮箱已注册），不能触发 Token 刷新与强制跳转
 const AUTH_URL_RE = /\/api\/auth\/(login|register|refresh|logout)/
 
+/**
+ * ISSUE-034：分享访问的 401 同样是**业务失败** —— 后端
+ * `TripShareService.validateShareAccess` 用 401 表示"需要密码或密码不正确"。
+ * 若让它走进令牌刷新分支，匿名访客（localStorage 里没有 refresh token）
+ * 会被 `window.location.href = '/login'` 直接弹到登录页，连"密码错误"都看不到。
+ */
+const SHARE_URL_RE = /\/api\/trips\/shared\//
+
 instance.interceptors.response.use(
   (response) => response,
   async (error) => {
@@ -107,8 +115,9 @@ instance.interceptors.response.use(
     const status: number | undefined = error.response?.status
     const requestUrl: string = originalRequest?.url ?? ''
     const isAuthCall = AUTH_URL_RE.test(requestUrl)
+    const isShareCall = SHARE_URL_RE.test(requestUrl)
 
-    if (status === 401 && !isAuthCall && originalRequest && !originalRequest._retry) {
+    if (status === 401 && !isAuthCall && !isShareCall && originalRequest && !originalRequest._retry) {
       if (isRefreshing) {
         return new Promise((resolve, reject) => {
           failedQueue.push({ resolve, reject })
@@ -155,8 +164,12 @@ instance.interceptors.response.use(
 )
 
 // 通用 API 调用
-export async function apiGet<T>(url: string, params?: Record<string, unknown>): Promise<T> {
-  const response = await instance.get<ApiResponse<T>>(url, { params })
+export async function apiGet<T>(
+  url: string,
+  params?: Record<string, unknown>,
+  config?: { headers?: Record<string, string>; timeout?: number }
+): Promise<T> {
+  const response = await instance.get<ApiResponse<T>>(url, { params, ...config })
   return response.data.data
 }
 
