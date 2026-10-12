@@ -65,7 +65,7 @@ class ReplanJobConsumerDlqTest {
     }
 
     private static Map<String, Object> job() {
-        return Map.of("taskId", "T1", "tripId", "TR1", "versionId", "V2",
+        return Map.of("taskId", "T1", "tripId", "TR1", "versionId", "V2", "userId", "U1",
                 "baseVersionId", "V1", "feedback", "不去故宫");
     }
 
@@ -80,7 +80,7 @@ class ReplanJobConsumerDlqTest {
 
         verify(ack, never()).acknowledge();
         verify(progressPublisher).publishFailedEvent(
-                eq("REPLAN_FAILED"), eq("T1"), eq("TR1"), eq("V2"), anyString(), eq(false));
+                eq("REPLAN_FAILED"), eq("T1"), eq("TR1"), eq("V2"), eq("U1"), anyString(), eq(false));
         verify(idempotency).release(eq("T1"), anyString());
     }
 
@@ -96,7 +96,7 @@ class ReplanJobConsumerDlqTest {
 
         verify(ack, never()).acknowledge();
         verify(progressPublisher).publishFailedEvent(
-                eq("REPLAN_FAILED"), eq("T1"), eq("TR1"), eq("V2"), anyString(), eq(true));
+                eq("REPLAN_FAILED"), eq("T1"), eq("TR1"), eq("V2"), eq("U1"), anyString(), eq(true));
     }
 
     @Test

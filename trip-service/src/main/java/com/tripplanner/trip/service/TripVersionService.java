@@ -100,8 +100,8 @@ public class TripVersionService {
         trip.setStatus("planning");
         tripRepository.updateById(trip);
 
-        // 发送重新规划任务
-        eventPublisher.publishReplanTask(tripId, newVersion.getId(), request);
+        // 发送重新规划任务（ISSUE-030：带上归属用户，否则下游无从知道该把进度推给谁）
+        eventPublisher.publishReplanTask(userId, tripId, newVersion.getId(), request);
 
         log.info("基于反馈创建新版本: tripId={}, versionNum={}, baseVersionId={}", tripId, nextVersionNum, request.getBaseVersionId());
 

@@ -2,6 +2,7 @@ package com.tripplanner.worker.consumer;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.tripplanner.common.messaging.NonRetryableMessageException;
+import com.tripplanner.common.messaging.PlanningTaskKeys;
 import com.tripplanner.common.util.JsonUtils;
 import com.tripplanner.common.model.ParsedInput;
 import com.tripplanner.worker.dto.SolverResult;
@@ -65,8 +66,11 @@ public class PlanningJobConsumer {
         String taskId = (String) job.get("taskId");
         String tripId = (String) job.get("tripId");
         String versionId = (String) job.get("versionId");
-        
-        log.info("收到规划任务: taskId={}, tripId={}, versionId={}", taskId, tripId, versionId);
+        // ISSUE-030：归属用户由 trip-service 下发任务时写进消息；缺失时下游只能靠
+        // taskId→userId 映射兜底，再查不到就真的推不出去（日志会明确记录，不再静默丢弃）
+        String userId = PlanningTaskKeys.userIdOf(job);
+
+        log.info("收到规划任务: taskId={}, tripId={}, versionId={}, userId={}", taskId, tripId, versionId, userId);
 
         // 0. ISSUE-016：幂等守卫。Kafka 是 MANUAL_IMMEDIATE，落库后、ack 前崩溃或重平衡
         //    会重投同一条消息；不去重就会为同一任务再造一份内容相同、ID 全异的版本。
@@ -84,7 +88,7 @@ public class PlanningJobConsumer {
 
         try {
             // 1. 发布进度: 开始
-            progressPublisher.publishProgress(taskId, tripId, 5, "PARSE_INPUT", "解析输入数据");
+            progressPublisher.publishProgress(taskId, tripId, userId, 5, "PARSE_INPUT", "解析输入数据");
 
             // 2. 调用LLM解析原始输入为结构化数据
             String inputJson = (String) job.get("input");
@@ -95,7 +99,7 @@ public class PlanningJobConsumer {
             String timeEnd = (String) inputMap.getOrDefault("timeEnd", "");
             String transportMode = (String) inputMap.getOrDefault("transportMode", "mixed");
 
-            progressPublisher.publishProgress(taskId, tripId, 10, "LLM_PARSE", "AI解析旅行需求");
+            progressPublisher.publishProgress(taskId, tripId, userId, 10, "LLM_PARSE", "AI解析旅行需求");
             Map<String, Object> parsedResult = inputParsingClient.parseInput(rawInput, timeStart, timeEnd, transportMode);
 
             // 提取城市信息
@@ -108,18 +112,18 @@ public class PlanningJobConsumer {
             PlanningProblem problem = buildProblem(job, parsedResult);
 
             // 4. 地理编码
-            progressPublisher.publishProgress(taskId, tripId, 15, "GEOCODE", "解析地点坐标");
+            progressPublisher.publishProgress(taskId, tripId, userId, 15, "GEOCODE", "解析地点坐标");
             List<ActivityVar> geocodedActivities = geocodeActivities(problem.getActivities(), city);
 
             // 5. 获取距离矩阵
-            progressPublisher.publishProgress(taskId, tripId, 25, "BUILD_MATRIX", "计算距离矩阵");
+            progressPublisher.publishProgress(taskId, tripId, userId, 25, "BUILD_MATRIX", "计算距离矩阵");
             TravelMatrix travelMatrix = geocodeClient.getDistanceMatrix(geocodedActivities, city);
 
             // 6. 格式化距离矩阵为LLM可读的字符串
             String distanceMatrixStr = formatDistanceMatrix(geocodedActivities, travelMatrix);
 
             // 7. LLM 生成完整行程规划
-            progressPublisher.publishProgress(taskId, tripId, 40, "LLM_PLAN", "AI生成完整行程");
+            progressPublisher.publishProgress(taskId, tripId, userId, 40, "LLM_PLAN", "AI生成完整行程");
             @SuppressWarnings("unchecked")
             List<Map<String, Object>> places = (List<Map<String, Object>>) parsedResult.getOrDefault("places", List.of());
             @SuppressWarnings("unchecked")
@@ -141,7 +145,7 @@ public class PlanningJobConsumer {
             //    ISSUE-014：此前不看 success —— InputParsingClient 超时/异常返回的
             //    {success:false, activities:[]} 也会被当成一次成功的规划原样落库，
             //    用户看到"规划完成"却是空白行程。
-            progressPublisher.publishProgress(taskId, tripId, 70, "CONVERT", "转换规划结果");
+            progressPublisher.publishProgress(taskId, tripId, userId, 70, "CONVERT", "转换规划结果");
             @SuppressWarnings("unchecked")
             List<Map<String, Object>> llmActivities = (List<Map<String, Object>>) itineraryResult.getOrDefault("activities", List.of());
             boolean llmSuccess = Boolean.TRUE.equals(itineraryResult.get("success")) && !llmActivities.isEmpty();
@@ -165,7 +169,7 @@ public class PlanningJobConsumer {
             // 8.2 降级：LLM 不可用（超时/解析失败/结果被筛空）时退回启发式求解，
             //     而不是把空行程当成"规划完成"糊弄过去
             if (scheduledActivities.isEmpty()) {
-                progressPublisher.publishProgress(taskId, tripId, 75, "FALLBACK_SOLVE", "AI 结果不可用，改用启发式求解");
+                progressPublisher.publishProgress(taskId, tripId, userId, 75, "FALLBACK_SOLVE", "AI 结果不可用，改用启发式求解");
                 scheduledActivities = itinerarySanitizer.sanitizeByDay(tripId,
                         solveWithHeuristic(problem, geocodedActivities, travelMatrix, taskId, tripId), tripStartAbsMin);
                 plannerMethod = "heuristic-fallback";
@@ -178,11 +182,11 @@ public class PlanningJobConsumer {
             }
 
             // 8.5 VERIFY_CITY: 校验推荐景点是否在目标城市范围内
-            progressPublisher.publishProgress(taskId, tripId, 85, "VERIFY_CITY", "校验景点城市归属");
+            progressPublisher.publishProgress(taskId, tripId, userId, 85, "VERIFY_CITY", "校验景点城市归属");
             scheduledActivities = verifyCityOwnership(scheduledActivities, city, taskId, tripId);
 
             // 9. 持久化
-            progressPublisher.publishProgress(taskId, tripId, 90, "PERSIST", "保存规划结果");
+            progressPublisher.publishProgress(taskId, tripId, userId, 90, "PERSIST", "保存规划结果");
             Map<String, Object> stats = Map.of(
                     "algorithm", "LLM-ITINERARY",
                     "totalActivities", scheduledActivities.size(),
@@ -195,8 +199,8 @@ public class PlanningJobConsumer {
             idempotency.markDone(taskId, resultVersionId);
 
             // 10. 完成
-            publishCompletedEvent(taskId, tripId, versionId, resultVersionId, stats);
-            progressPublisher.publishProgress(taskId, tripId, 100, "COMPLETED", "规划完成");
+            publishCompletedEvent(taskId, tripId, versionId, userId, resultVersionId, stats);
+            progressPublisher.publishProgress(taskId, tripId, userId, 100, "COMPLETED", "规划完成");
 
             log.info("LLM行程规划完成: taskId={}, versionId={}, activities={}",
                     taskId, resultVersionId, scheduledActivities.size());
@@ -210,8 +214,8 @@ public class PlanningJobConsumer {
             idempotency.release(taskId, claim.token());
 
             // 发布失败事件
-            publishFailedEvent(taskId, tripId, versionId, e.getMessage(), retryable);
-            progressPublisher.publishProgress(taskId, tripId, 0, "FAILED", "规划失败: " + e.getMessage());
+            publishFailedEvent(taskId, tripId, versionId, userId, e.getMessage(), retryable);
+            progressPublisher.publishProgress(taskId, tripId, userId, 0, "FAILED", "规划失败: " + e.getMessage());
 
             // ISSUE-029：无论可重试与否都<b>不 ack</b>，统一抛给容器错误处理器 ——
             // 可重试的退避重投（最多 kafka.retry.max-retries 次），不可重试的直接投死信主题。
@@ -624,16 +628,16 @@ public class PlanningJobConsumer {
      * Kafka 从未发送 —— planning.events 永远为空，任务状态机卡在 running。
      * 现在委托给 {@link ProgressPublisher}，真正投递到 planning.events。</p>
      */
-    private void publishCompletedEvent(String taskId, String tripId, String versionId,
+    private void publishCompletedEvent(String taskId, String tripId, String versionId, String userId,
                                        String resultVersionId, Map<String, Object> stats) {
-        progressPublisher.publishCompletedEvent(taskId, tripId, versionId, resultVersionId, stats);
+        progressPublisher.publishCompletedEvent(taskId, tripId, versionId, userId, resultVersionId, stats);
     }
 
     /**
      * 发布失败事件（ISSUE-011：原实现只打日志，从不投递）
      */
-    private void publishFailedEvent(String taskId, String tripId, String versionId,
+    private void publishFailedEvent(String taskId, String tripId, String versionId, String userId,
                                     String error, boolean retryable) {
-        progressPublisher.publishFailedEvent(taskId, tripId, versionId, error, retryable);
+        progressPublisher.publishFailedEvent(taskId, tripId, versionId, userId, error, retryable);
     }
 }

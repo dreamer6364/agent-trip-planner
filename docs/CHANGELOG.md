@@ -11,6 +11,30 @@ TripForge 的所有重要变更都会记录在此文件中。
 
 ---
 
+## [1.38.30] - 2026-10-12
+
+### 功能修复（ISSUE-030，P1）：WebSocket 实时进度推送真正上线
+
+- **会话开始被登记**：新增 `WebSocketSessionLifecycleListener`，在
+  `SessionConnectEvent` / `SessionDisconnectEvent` 上调用 `registerSession` /
+  `unregisterSession`。此前 `registerSession` 全仓无调用点，`userSessions` 恒空，
+  `isUserOnline()` 恒 false，所有"实时推送"分支从未执行过。
+- **进度消息带上归属用户**：`ProgressPublisher` 的进度、完成、失败事件一律写入 `userId`；
+  `userId` 由 trip-service 下发任务时写进消息体（`TripEventPublisher`），
+  planning-worker 两个消费端透传。此前发布体里根本没有这个字段。
+- **归属可兜底反查**：消息缺 `userId` 时按 `taskId` 反查 —— 映射由**推送侧**
+  （`TaskUserResolver`）记录。注意 planning-worker 用 Redis db 3、notification-service
+  用 db 4，映射不能由发布方写，写了也读不到。
+- **监听器真正挂上容器**：`ProgressEventListener` 实现了 `MessageListener` 却从未被注册到
+  任何 `RedisMessageListenerContainer`，`onMessage` 一次都没被调用过；新增
+  `RedisProgressListenerConfig` 完成挂载。
+- **握手阶段绑定 Principal**：`/user/**` 按会话 Principal 名字路由，名为空就静默丢弃。
+  改为直接采用握手阶段已验签的 userId 作为 Principal，不再依赖 Spring Security
+  恰好设好身份（绕过网关直连、网关漏转发时都会设不上）。
+- **修掉 `/user` 被注册成 broker 前缀**：`enableSimpleBroker` 里多了一个 `/user`，
+  导致订阅注册在 `/user/queue/progress`、推送却发往 `/queue/progress-user{sessionId}`，
+  消息全部落进空订阅 —— 日志干净、连接正常、用户在线，客户端一条都收不到。
+
 ## [1.38.29] - 2026-10-11
 
 ### 可靠性修复（ISSUE-029，P1）：Kafka 消费失败进死信队列，重试有上限

@@ -86,7 +86,7 @@ class PlanningEventConsumerDlqTest {
     }
 
     @Test
-    @DisplayName("缺少 userId：无法确定推送目标，进死信而不是静默丢弃（上游未写 userId 由 ISSUE-030 跟踪）")
+    @DisplayName("缺少 userId：进死信而不是静默丢弃（ISSUE-030 后由上游写入，仍缺失说明链路又断了）")
     void missingUserIdGoesToDlq() {
         Map<String, Object> e = new java.util.HashMap<>(event("PLANNING_COMPLETED", null));
         e.remove("userId");

@@ -80,7 +80,7 @@ class PlanningJobConsumerDlqTest {
     }
 
     private static Map<String, Object> job() {
-        return Map.of("taskId", "T1", "tripId", "TR1", "versionId", "V1", "input", INPUT_JSON);
+        return Map.of("taskId", "T1", "tripId", "TR1", "versionId", "V1", "userId", "U1", "input", INPUT_JSON);
     }
 
     @Test
@@ -94,7 +94,7 @@ class PlanningJobConsumerDlqTest {
 
         verify(ack, never()).acknowledge();
         // 失败事件带上 retryable=false，前端不再显示"系统将自动重试"
-        verify(progressPublisher).publishFailedEvent(eq("T1"), eq("TR1"), eq("V1"), anyString(), eq(false));
+        verify(progressPublisher).publishFailedEvent(eq("T1"), eq("TR1"), eq("V1"), eq("U1"), anyString(), eq(false));
         verify(idempotency).release(eq("T1"), anyString());
     }
 
@@ -109,7 +109,7 @@ class PlanningJobConsumerDlqTest {
 
         verify(ack, never()).acknowledge();
         // 未标记 = 可重试，退避重投（有上限），用尽后由容器转死信
-        verify(progressPublisher).publishFailedEvent(eq("T1"), eq("TR1"), eq("V1"), anyString(), eq(true));
+        verify(progressPublisher).publishFailedEvent(eq("T1"), eq("TR1"), eq("V1"), eq("U1"), anyString(), eq(true));
     }
 
     @Test

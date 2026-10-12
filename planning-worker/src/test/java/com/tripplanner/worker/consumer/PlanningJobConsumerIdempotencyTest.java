@@ -95,7 +95,7 @@ class PlanningJobConsumerIdempotencyTest {
     }
 
     private static Map<String, Object> job() {
-        return Map.of("taskId", "T1", "tripId", "TR1", "versionId", "V1", "input", INPUT_JSON);
+        return Map.of("taskId", "T1", "tripId", "TR1", "versionId", "V1", "userId", "U1", "input", INPUT_JSON);
     }
 
     private static PlanningIdempotencyService.Claim claim(PlanningIdempotencyService.Status status, String versionId) {
@@ -112,7 +112,7 @@ class PlanningJobConsumerIdempotencyTest {
         verify(persistService, never()).persistResult(anyString(), anyString(), anyString(), any(), any());
         verify(ack).acknowledge();
         // 完成事件也不该再发一次，否则前端会收到两次"规划完成"
-        verify(progressPublisher, never()).publishCompletedEvent(anyString(), anyString(), anyString(), anyString(), any());
+        verify(progressPublisher, never()).publishCompletedEvent(anyString(), anyString(), anyString(), anyString(), anyString(), any());
     }
 
     @Test

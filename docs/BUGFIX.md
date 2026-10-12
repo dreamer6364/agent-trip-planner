@@ -11,6 +11,53 @@ TripForge 的所有 Bug 修复都会记录在此文件中。
 
 ---
 
+## [1.38.30] - 2026-10-12
+
+### 修复 P1 功能-阻塞缺陷 ISSUE-030：WebSocket 推送链路整体不可用（会话从不注册 + 进度消息无 userId）
+
+- **问题描述**：`WebSocketSessionManager.registerSession` 全仓 grep 无调用点，`userSessions`
+  恒空 → `isUserOnline()` 恒 false → 实时推送分支永不执行；`ProgressEventListener` 取
+  `progress.getData().get("userId")`，而 `ProgressPublisher` 发布体只有
+  taskId/tripId/percent/stage/message/timestamp，既无 `data` 也无 `userId`，100% 走进
+  null 分支丢弃。WebSocket 实时推送等于未上线。
+- **原因分析**：这条链路上断着**四处**，任意一处就足以让推送归零：
+  1. `ProgressEventListener` 实现了 `MessageListener`，却从未被挂到任何
+     `RedisMessageListenerContainer` 上 —— `onMessage` 一次都没调用过，类是死代码；
+  2. 发布体里没有 `userId`，即使监听器被唤醒也必然走进 null 分支；
+  3. `registerSession` 没有调用方，在线表永远是空的；
+  4. `enableSimpleBroker` 把 `/user` 也注册成了 broker 目标前缀 —— broker 抢先认领
+     `/user/**`，于是订阅落在 `/user/queue/progress`、推送发往
+     `/queue/progress-user{sessionId}`，消息进了空订阅。
+  第 4 条最阴：它不抛异常、不写日志，broker 只是"没有订阅者"，连接正常、用户在线，
+  客户端就是一条消息都收不到。它是靠端到端冒烟才暴露出来的 —— 服务端日志一路显示
+  "Processing MESSAGE ... /queue/progress-user{sessionId}"，看上去完全正常。
+- **修复方案**：
+  - `WebSocketSessionLifecycleListener`：在 `SessionConnectEvent` /
+    `SessionDisconnectEvent` 上登记 / 注销会话。用 CONNECT 而不是 CONNECTED，
+    因为 CONNECTED 触发时订阅可能已建立，登记晚于订阅会漏掉早到的消息；
+    而 CONNECT 失败时后续的 DISCONNECT 会配对注销，不会留幽灵会话。
+  - common-module 新增 `PlanningTaskKeys`：统一 `userId` 字段名、`taskId→userId`
+    映射键与进度频道名。三个服务共用，避免"这边写 userId、那边读 user_id"。
+  - `ProgressPublisher` 的所有发布方法补 `userId`；两个消费端从任务消息里取出并透传。
+    `userId` 的源头是 trip-service：`TripEventPublisher` 下发任务时写入，
+    `TripVersionService` 发布重规划任务时带上归属用户。
+  - `TaskUserResolver`：兜底反查并**记住**见过的映射。映射必须由推送侧写 ——
+    planning-worker 用 Redis db 3、notification-service 用 db 4，
+    发布方写的映射消费方根本看不到。
+  - `WebSocketConfig`：握手 handler 以已验签的 userId 作为 Principal（`/user/**`
+    按 Principal 名字路由，名为空即静默丢弃）；并把 `/user` 从
+    `enableSimpleBroker` 中移除。
+  - `ProgressEventListener`：归属取「顶层 userId → 老的 `data.userId` → 按 taskId
+    反查」，三者都取不到才丢弃，且必须留 WARN —— 推不出去必须是看得见的事件。
+- **验证方式**：
+  - 端到端冒烟（真实 Redis + 真实 STOMP 客户端，走生产端点 `/ws/notify` 的 SockJS 传输）：
+    客户端连上 → 会话登记进在线表 → 往真实频道发进度 → 客户端收到含 taskId 与 userId
+    的推送；断开后在线数归零。反例：消息里没有 `userId` 时客户端一条都收不到。
+  - 全仓库回归 BUILD SUCCESS：common 94 / auth 94 / trip 153 / plan 124 /
+    worker 66 / notification 65 / gateway 74。
+- **遗留**：`PlanningEventConsumer` 里"事件缺 userId 就进死信"的分支仍成立，但现在
+  事件已带 userId，该分支只在真正漏传时触发。
+
 ## [1.38.29] - 2026-10-11
 
 ### 修复 P1 可靠性缺陷 ISSUE-029：Kafka 无死信队列、无重试上限，非网络异常被静默 ack 丢弃

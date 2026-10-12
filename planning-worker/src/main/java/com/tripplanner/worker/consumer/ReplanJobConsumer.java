@@ -1,6 +1,7 @@
 package com.tripplanner.worker.consumer;
 
 import com.tripplanner.common.messaging.NonRetryableMessageException;
+import com.tripplanner.common.messaging.PlanningTaskKeys;
 import com.tripplanner.common.util.JsonUtils;
 import com.tripplanner.worker.dto.SolverResult;
 import com.tripplanner.worker.service.GeocodeClient;
@@ -54,8 +55,11 @@ public class ReplanJobConsumer {
         String baseVersionId = (String) job.get("baseVersionId");
         String feedback = (String) job.get("feedback");
         Object changes = job.get("changes");
+        // ISSUE-030：归属用户由 trip-service 下发任务时写进消息，缺了下游就推不出去
+        String userId = PlanningTaskKeys.userIdOf(job);
 
-        log.info("收到重规划任务: taskId={}, tripId={}, baseVersionId={}", taskId, tripId, baseVersionId);
+        log.info("收到重规划任务: taskId={}, tripId={}, baseVersionId={}, userId={}",
+                taskId, tripId, baseVersionId, userId);
 
         // 0. ISSUE-016：幂等守卫（与 PlanningJobConsumer 同一套语义）
         PlanningIdempotencyService.Claim claim = idempotency.tryClaim(taskId);
@@ -72,7 +76,7 @@ public class ReplanJobConsumer {
 
         try {
             // 1. 发布进度
-            progressPublisher.publishProgress(taskId, 10, "LOAD_BASE", "加载基础版本");
+            progressPublisher.publishProgress(taskId, null, userId, 10, "LOAD_BASE", "加载基础版本");
             // 先加载基础版本（parseFeedback 需要基础活动做名称匹配；原顺序为空壳会 NPE）
             PlanningProblem baseProblem = orchestrator.loadBaseProblem(tripId, baseVersionId);
 
@@ -84,7 +88,7 @@ public class ReplanJobConsumer {
                             .collect(java.util.stream.Collectors.joining(",")));
 
             // 3. 发布进度: 地理编码新增地点
-            progressPublisher.publishProgress(taskId, 25, "GEOCODE", "解析新增地点坐标");
+            progressPublisher.publishProgress(taskId, null, userId, 25, "GEOCODE", "解析新增地点坐标");
             List<ActivityVar> newActivities = changeList.stream()
                     .filter(c -> c.type() == IncrementalReplanner.ChangeType.ADD)
                     .map(IncrementalReplanner.Change::activity)
@@ -95,7 +99,7 @@ public class ReplanJobConsumer {
             }
 
             // 5. 发布进度: 增量求解
-            progressPublisher.publishProgress(taskId, 50, "INCREMENTAL_SOLVE", "增量重规划");
+            progressPublisher.publishProgress(taskId, null, userId, 50, "INCREMENTAL_SOLVE", "增量重规划");
             
             SolverResult result = incrementalReplanner.replan(baseProblem, changeList);
 
@@ -104,21 +108,21 @@ public class ReplanJobConsumer {
             }
 
             // 6. 发布进度: 路线生成
-            progressPublisher.publishProgress(taskId, 80, "ROUTE", "生成详细路线");
+            progressPublisher.publishProgress(taskId, null, userId, 80, "ROUTE", "生成详细路线");
             List<ActivityVar> routedActivities = geocodeClient.enrichRoutes(
                     result.getScheduled(), baseProblem.getTravelMatrix()
             );
 
             // 6.5 VERIFY_CITY: 校验景点是否在目标城市
-            progressPublisher.publishProgress(taskId, tripId, 85, "VERIFY_CITY", "校验景点城市归属");
+            progressPublisher.publishProgress(taskId, tripId, userId, 85, "VERIFY_CITY", "校验景点城市归属");
             routedActivities = verifyCityOwnership(routedActivities, baseProblem, taskId, tripId);
 
             // 6.7 CHECK_MEALS: 餐次时间窗校验进度（1.31.0；plan-service 管线末位
             // checkMealWindowsStep 已强制修复，落库侧 trip-service MealWindowGuard 兜底告警）
-            progressPublisher.publishProgress(taskId, tripId, 88, "CHECK_MEALS", "校验正餐时间窗");
+            progressPublisher.publishProgress(taskId, tripId, userId, 88, "CHECK_MEALS", "校验正餐时间窗");
 
             // 7. 发布进度: 持久化（job.versionId = createVersionFromFeedback 预建的目标版本 → 原地更新）
-            progressPublisher.publishProgress(taskId, tripId, 90, "PERSIST", "保存规划结果");
+            progressPublisher.publishProgress(taskId, tripId, userId, 90, "PERSIST", "保存规划结果");
             String resultVersionId;
             if (versionId != null && !versionId.isBlank()) {
                 resultVersionId = persistService.persistResultToTarget(
@@ -134,10 +138,10 @@ public class ReplanJobConsumer {
             idempotency.markDone(taskId, resultVersionId);
 
             // 8. 发布完成事件
-            publishCompletedEvent(taskId, tripId, versionId, resultVersionId, result.getStats());
+            publishCompletedEvent(taskId, tripId, versionId, userId, resultVersionId, result.getStats());
 
             // 9. 完成
-            progressPublisher.publishProgress(taskId, 100, "COMPLETED", "重规划完成");
+            progressPublisher.publishProgress(taskId, null, userId, 100, "COMPLETED", "重规划完成");
 
             log.info("重规划任务完成: taskId={}, versionId={}", taskId, resultVersionId);
             ack.acknowledge();
@@ -147,8 +151,8 @@ public class ReplanJobConsumer {
             log.error("重规划任务失败: taskId={}, retryable={}, error={}", taskId, retryable, e.getMessage(), e);
             // ISSUE-016：释放租约，保证可重试的错误能被真正重试
             idempotency.release(taskId, claim.token());
-            publishFailedEvent(taskId, tripId, versionId, e.getMessage(), retryable);
-            progressPublisher.publishProgress(taskId, 0, "FAILED", "重规划失败: " + e.getMessage());
+            publishFailedEvent(taskId, tripId, versionId, userId, e.getMessage(), retryable);
+            progressPublisher.publishProgress(taskId, null, userId, 0, "FAILED", "重规划失败: " + e.getMessage());
 
             // ISSUE-029：统一抛给容器错误处理器 —— 可重试的退避重投（有次数上限），
             // 不可重试的直接投死信主题。修复前的 else 分支是 ack 丢弃，消息就此消失。
@@ -317,18 +321,18 @@ public class ReplanJobConsumer {
      * notification-service 与 plan-service 都按事件类型分支，若误用 PLANNING_COMPLETED
      * 会让重规划任务的终端通知与状态落库对不上。</p>
      */
-    private void publishCompletedEvent(String taskId, String tripId, String versionId,
+    private void publishCompletedEvent(String taskId, String tripId, String versionId, String userId,
                                        String resultVersionId, Map<String, Object> stats) {
         progressPublisher.publishCompletedEvent(
-                ProgressPublisher.REPLAN_COMPLETED, taskId, tripId, versionId, resultVersionId, stats);
+                ProgressPublisher.REPLAN_COMPLETED, taskId, tripId, versionId, userId, resultVersionId, stats);
     }
 
     /**
      * 发布重规划失败事件（ISSUE-011：原实现只打日志）
      */
-    private void publishFailedEvent(String taskId, String tripId, String versionId,
+    private void publishFailedEvent(String taskId, String tripId, String versionId, String userId,
                                     String error, boolean retryable) {
         progressPublisher.publishFailedEvent(
-                ProgressPublisher.REPLAN_FAILED, taskId, tripId, versionId, error, retryable);
+                ProgressPublisher.REPLAN_FAILED, taskId, tripId, versionId, userId, error, retryable);
     }
 }

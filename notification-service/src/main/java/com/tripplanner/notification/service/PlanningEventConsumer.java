@@ -54,9 +54,8 @@ public class PlanningEventConsumer {
 
             if (userId == null) {
                 // ISSUE-029：没有 userId 就永远推不出去，重试没有意义 —— 进死信而不是静默丢弃。
-                // 注意：上游 ProgressPublisher 目前并未写入 userId（ISSUE-030 的根因之一），
-                // 在 ISSUE-030 修复前本分支会成为死信主题的主要来源 —— 这正是建 DLQ 的目的：
-                // 把"事件全被静默丢弃"这件事从无人知晓变成看得见的堆积。
+                // ISSUE-030 之后上游（trip-service → planning-worker）已经全程携带 userId，
+                // 这里再命中就说明链路又被改断了，堆积在死信里正是给人看的信号。
                 throw new NonRetryableMessageException(
                         "规划事件缺少 userId，无法确定推送目标（eventType=" + eventType
                                 + ", taskId=" + taskId + "），转入死信队列");

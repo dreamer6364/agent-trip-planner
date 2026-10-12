@@ -101,7 +101,7 @@ class PlanningJobConsumerLlmFailureTest {
     }
 
     private static Map<String, Object> job() {
-        return Map.of("taskId", "T1", "tripId", "TR1", "versionId", "V1", "input", INPUT_JSON);
+        return Map.of("taskId", "T1", "tripId", "TR1", "versionId", "V1", "userId", "U1", "input", INPUT_JSON);
     }
 
     private static ActivityVar fallbackActivity() {
@@ -128,8 +128,8 @@ class PlanningJobConsumerLlmFailureTest {
         // 降级产物同样过一遍 sanitize：保留景点，并补上缺失的午/晚餐
         assertThat(captor.getValue()).extracting(ActivityVar::getName).contains("故宫", "午餐", "晚餐");
 
-        verify(progressPublisher).publishProgress("T1", "TR1", 75, "FALLBACK_SOLVE", "AI 结果不可用，改用启发式求解");
-        verify(progressPublisher).publishProgress("T1", "TR1", 100, "COMPLETED", "规划完成");
+        verify(progressPublisher).publishProgress("T1", "TR1", "U1", 75, "FALLBACK_SOLVE", "AI 结果不可用，改用启发式求解");
+        verify(progressPublisher).publishProgress("T1", "TR1", "U1", 100, "COMPLETED", "规划完成");
         verify(ack).acknowledge();
         // ISSUE-016：成功后写入完成标记，重投时据此跳过
         verify(idempotency).markDone("T1", "V2");
@@ -148,7 +148,7 @@ class PlanningJobConsumerLlmFailureTest {
                 .satisfies(e -> assertThat(((LlmPlanningException) e).isRetryable()).isTrue());
 
         verify(persistService, never()).persistResult(anyString(), anyString(), anyString(), any(), any());
-        verify(progressPublisher).publishFailedEvent(eq("T1"), eq("TR1"), eq("V1"), anyString(), eq(true));
+        verify(progressPublisher).publishFailedEvent(eq("T1"), eq("TR1"), eq("V1"), eq("U1"), anyString(), eq(true));
         verify(ack, never()).acknowledge();
         // ISSUE-016：失败必须释放租约，否则 Kafka 重投会被自己的 RUNNING 标记挡掉
         verify(idempotency).release(eq("T1"), anyString());

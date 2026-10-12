@@ -1,5 +1,6 @@
 package com.tripplanner.trip.event;
 
+import com.tripplanner.common.messaging.PlanningTaskKeys;
 import com.tripplanner.common.util.JsonUtils;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -15,6 +16,14 @@ import java.util.concurrent.Executors;
 /**
  * 行程事件发布器
  * 异步发送规划任务到 Kafka（Kafka不可用时不影响主流程）
+ *
+ * <p>ISSUE-030（1.38.30）：任务消息现在携带归属用户 {@code userId}。此前消息体里只有
+ * tripId / versionId，没有 userId，于是整条下游链路（planning-worker 发进度、
+ * notification-service 推 WebSocket）都无从知道这条任务该推给谁 —— 进度消息 100%
+ * 被 {@code userId == null} 分支丢弃，实时推送功能等于从未上线。</p>
+ *
+ * <p>userId 必须在这里写入：只有行程归属方（本服务）此刻确定地知道它是谁的行程，
+ * 越往后越难反查（worker 侧只有 tripId）。</p>
  */
 @Slf4j
 @Component
@@ -30,12 +39,16 @@ public class TripEventPublisher {
 
     /**
      * 异步发布规划任务（不阻塞主流程）
+     *
+     * @param userId 行程归属用户（ISSUE-030：下游推送链路靠它定位接收方）
      */
-    public void publishPlanningTask(String tripId, String versionId, com.tripplanner.trip.dto.request.CreateTripRequest request) {
+    public void publishPlanningTask(String userId, String tripId, String versionId,
+                                    com.tripplanner.trip.dto.request.CreateTripRequest request) {
         PlanningJob job = new PlanningJob();
         job.setTaskId(UUID.randomUUID().toString().replace("-", ""));
         job.setTripId(tripId);
         job.setVersionId(versionId);
+        job.setUserId(userId);
         job.setTaskType("plan");
         job.setCreatedAt(LocalDateTime.now());
 
@@ -64,12 +77,16 @@ public class TripEventPublisher {
 
     /**
      * 异步发布重新规划任务
+     *
+     * @param userId 行程归属用户（ISSUE-030：下游推送链路靠它定位接收方）
      */
-    public void publishReplanTask(String tripId, String versionId, com.tripplanner.trip.dto.request.CreateVersionRequest request) {
+    public void publishReplanTask(String userId, String tripId, String versionId,
+                                  com.tripplanner.trip.dto.request.CreateVersionRequest request) {
         PlanningJob job = new PlanningJob();
         job.setTaskId(UUID.randomUUID().toString().replace("-", ""));
         job.setTripId(tripId);
         job.setVersionId(versionId);
+        job.setUserId(userId);
         job.setTaskType("replan");
         job.setCreatedAt(LocalDateTime.now());
         job.setFeedback(request.getFeedback());
@@ -90,6 +107,8 @@ public class TripEventPublisher {
         private String taskId;
         private String tripId;
         private String versionId;
+        /** ISSUE-030：归属用户，字段名与 {@link PlanningTaskKeys#USER_ID_FIELD} 一致 */
+        private String userId;
         private String taskType;
         private String input;
         private String feedback;
@@ -103,6 +122,8 @@ public class TripEventPublisher {
         public void setTripId(String tripId) { this.tripId = tripId; }
         public String getVersionId() { return versionId; }
         public void setVersionId(String versionId) { this.versionId = versionId; }
+        public String getUserId() { return userId; }
+        public void setUserId(String userId) { this.userId = userId; }
         public String getTaskType() { return taskType; }
         public void setTaskType(String taskType) { this.taskType = taskType; }
         public String getInput() { return input; }

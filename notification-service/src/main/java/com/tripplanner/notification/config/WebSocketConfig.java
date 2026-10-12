@@ -3,15 +3,21 @@ package com.tripplanner.notification.config;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.http.server.ServerHttpRequest;
 import org.springframework.messaging.simp.config.ChannelRegistration;
 import org.springframework.messaging.simp.config.MessageBrokerRegistry;
 import org.springframework.util.StringUtils;
+import org.springframework.web.socket.WebSocketHandler;
 import org.springframework.web.socket.config.annotation.EnableWebSocketMessageBroker;
 import org.springframework.web.socket.config.annotation.StompEndpointRegistry;
 import org.springframework.web.socket.config.annotation.WebSocketMessageBrokerConfigurer;
+import org.springframework.web.socket.server.support.DefaultHandshakeHandler;
 
+import java.security.Principal;
 import java.util.LinkedHashSet;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -35,11 +41,24 @@ public class WebSocketConfig implements WebSocketMessageBrokerConfigurer {
     @Value("${websocket.allowed-origins:}")
     private String allowedOrigins;
 
+    /**
+     * 注意：{@code /user} 绝不能出现在 {@code enableSimpleBroker} 里（ISSUE-030）。
+     *
+     * <p>{@code /user} 是<b>用户目标前缀</b}，由 {@code UserDestinationMessageHandler} 负责解析：
+     * 客户端订阅 {@code /user/queue/progress} 会被改写成 {@code /queue/progress-user{sessionId}}，
+     * 服务端 {@code convertAndSendToUser} 同样按这个规则找目标。把它同时注册成 broker 目标前缀，
+     * broker 就会先把 {@code /user/**} 认领走，两套目的地从此对不上 —— 结果是订阅注册在
+     * {@code /user/queue/progress}、推送发往 {@code /queue/progress-user{...}}，消息落进空订阅。</p>
+     *
+     * <p>这类故障没有任何报错：broker 只是"没有订阅者"，日志干净、连接正常、用户在线，
+     * 客户端就是一条消息都收不到。端到端冒烟
+     * {@code WebSocketPushEndToEndSmokeTest} 专门盯住这一点。</p>
+     */
     @Override
     public void configureMessageBroker(MessageBrokerRegistry registry) {
         // 启用简单消息代理 (内存)
         // 生产环境建议使用 RabbitMQ/Redis 作为外部代理
-        registry.enableSimpleBroker("/queue", "/topic", "/user");
+        registry.enableSimpleBroker("/queue", "/topic");
 
         // 应用目标前缀
         registry.setApplicationDestinationPrefixes("/app");
@@ -54,7 +73,37 @@ public class WebSocketConfig implements WebSocketMessageBrokerConfigurer {
         registry.addEndpoint("/ws/notify")
                 .setAllowedOriginPatterns(parseAllowedOrigins(allowedOrigins))
                 .addInterceptors(jwtHandshakeInterceptor)
+                .setHandshakeHandler(authenticatedUserHandshakeHandler())
                 .withSockJS(); // SockJS 降级支持
+    }
+
+    /**
+     * 以握手阶段验签通过的 userId 作为会话 Principal（ISSUE-030）。
+     *
+     * <p>{@code /user/**} 是这么路由的：{@code convertAndSendToUser(userId, "/queue/progress", ...)}
+     * 被解析成 {@code /user/{principalName}/queue/progress}，再按会话的 Principal 名字匹配。
+     * <b>Principal 为空或名字对不上，消息就被静默丢弃</b> —— 没有异常、没有日志，
+     * 客户端只是永远收不到。</p>
+     *
+     * <p>此前 Principal 只能靠 Spring Security 恰好给握手请求设好（网关转发 X-User-Id，
+     * GatewayHeaderAuthFilter 再转成 Authentication）。这条链路上任一环节没设上
+     * （绕过网关直连、网关漏转发、/ws 被改成 permitAll），所有推送都会无声消失 ——
+     * 与本 issue 是同一类"静默归零"故障。这里改为直接采用握手阶段已验签的 userId，
+     * 不再依赖外部是否恰好设置了 Principal；取不到时回退到框架默认行为。</p>
+     */
+    @Bean
+    public DefaultHandshakeHandler authenticatedUserHandshakeHandler() {
+        return new DefaultHandshakeHandler() {
+            @Override
+            protected Principal determineUser(ServerHttpRequest request, WebSocketHandler wsHandler,
+                                              Map<String, Object> attributes) {
+                Object userId = attributes.get(JwtHandshakeInterceptor.SESSION_ATTR_USER_ID);
+                if (userId == null || !StringUtils.hasText(userId.toString())) {
+                    return super.determineUser(request, wsHandler, attributes);
+                }
+                return new JwtHandshakeInterceptor.StompPrincipal(userId.toString());
+            }
+        };
     }
 
     @Override

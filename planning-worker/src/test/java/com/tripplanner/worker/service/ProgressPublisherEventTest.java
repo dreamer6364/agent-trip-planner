@@ -62,7 +62,7 @@ class ProgressPublisherEventTest {
     void publishCompletedEvent_shouldSendToKafka() {
         stubKafkaSuccess();
 
-        publisher.publishCompletedEvent("T1", "TRIP1", "V1", "V2", Map.of("algorithm", "LLM"));
+        publisher.publishCompletedEvent("T1", "TRIP1", "V1", "U1", "V2", Map.of("algorithm", "LLM"));
 
         ArgumentCaptor<Map<String, Object>> event = ArgumentCaptor.forClass(Map.class);
         org.mockito.Mockito.verify(kafkaTemplate).send(eq(TOPIC), eq("TRIP1"), event.capture());
@@ -78,7 +78,7 @@ class ProgressPublisherEventTest {
     void publishFailedEvent_shouldSendToKafka() {
         stubKafkaSuccess();
 
-        publisher.publishFailedEvent("T1", "TRIP1", "V1", "LLM 超时", true);
+        publisher.publishFailedEvent("T1", "TRIP1", "V1", "U1", "LLM 超时", true);
 
         ArgumentCaptor<Map<String, Object>> event = ArgumentCaptor.forClass(Map.class);
         org.mockito.Mockito.verify(kafkaTemplate).send(eq(TOPIC), eq("TRIP1"), event.capture());
@@ -94,7 +94,7 @@ class ProgressPublisherEventTest {
         stubKafkaSuccess();
 
         publisher.publishCompletedEvent(ProgressPublisher.REPLAN_COMPLETED,
-                "T2", "TRIP2", "V1", "V2", Map.of());
+                "T2", "TRIP2", "V1", "U2", "V2", Map.of());
 
         ArgumentCaptor<Map<String, Object>> event = ArgumentCaptor.forClass(Map.class);
         org.mockito.Mockito.verify(kafkaTemplate).send(eq(TOPIC), eq("TRIP2"), event.capture());
@@ -107,7 +107,7 @@ class ProgressPublisherEventTest {
         stubKafkaSuccess();
 
         publisher.publishFailedEvent(ProgressPublisher.REPLAN_FAILED,
-                "T2", "TRIP2", "V1", "求解失败", false);
+                "T2", "TRIP2", "V1", "U2", "求解失败", false);
 
         ArgumentCaptor<Map<String, Object>> event = ArgumentCaptor.forClass(Map.class);
         org.mockito.Mockito.verify(kafkaTemplate).send(eq(TOPIC), eq("TRIP2"), event.capture());
@@ -121,8 +121,8 @@ class ProgressPublisherEventTest {
     void nullArguments_shouldNotThrow() {
         stubKafkaSuccess();
 
-        publisher.publishCompletedEvent("T3", "TRIP3", "V1", "V2", null);
-        publisher.publishFailedEvent("T3", "TRIP3", "V1", null, false);
+        publisher.publishCompletedEvent("T3", "TRIP3", "V1", "U3", "V2", null);
+        publisher.publishFailedEvent("T3", "TRIP3", "V1", "U3", null, false);
 
         org.mockito.Mockito.verify(kafkaTemplate, org.mockito.Mockito.times(2))
                 .send(eq(TOPIC), eq("TRIP3"), org.mockito.ArgumentMatchers.any(Map.class));
@@ -134,7 +134,7 @@ class ProgressPublisherEventTest {
         given(kafkaTemplate.send(anyString(), anyString(), org.mockito.ArgumentMatchers.any()))
                 .willThrow(new IllegalStateException("Kafka 不可用"));
 
-        publisher.publishCompletedEvent("T4", "TRIP4", "V1", "V2", Map.of());
+        publisher.publishCompletedEvent("T4", "TRIP4", "V1", "U4", "V2", Map.of());
 
         // 未抛出即为通过：事件发送失败不应让已落库的结果回滚
     }
