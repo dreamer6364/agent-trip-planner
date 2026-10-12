@@ -36,7 +36,7 @@
 | [ISSUE-030](closed/ISSUE-030.md) | P1 | notification-service / planning-worker / common-module / trip-service | WebSocket 推送链路整体不可用：会话从不注册 + 进度消息无 userId（**已关闭**，1.38.30） |
 | [ISSUE-031](closed/ISSUE-031.md) | P1 | notification-service | 通知 markAsRead 存在 IDOR，任意用户可将他人通知置为已读（**已关闭**，1.38.31） |
 | [ISSUE-032](closed/ISSUE-032.md) | P1 | planning-worker | GeocodeClient 无界缓存 + 高德调用无超时，worker 存在 OOM 与线程挂起风险（**已关闭**，1.38.32） |
-| [ISSUE-033](open/ISSUE-033.md) | P1 | planning-worker | HeuristicSolver 2-opt 操作的是副本，优化结果全部丢失且时间被污染 |
+| [ISSUE-033](closed/ISSUE-033.md) | P1 | planning-worker | HeuristicSolver 2-opt 操作的是副本，优化结果全部丢失且时间被污染（**已关闭**，1.38.33） |
 | [ISSUE-034](open/ISSUE-034.md) | P1 | frontend-new | SharePage 密码分享永远无法解锁（密码根本没传给后端） |
 | [ISSUE-035](open/ISSUE-035.md) | P1 | frontend-new | 行程拖拽排序三宗罪：不落库 / setData 缺失导致移错对象 / 天号 NaN 导致活动翻倍 |
 | [ISSUE-036](open/ISSUE-036.md) | P1 | frontend-new | 通知面板『查看全部』跳转到不存在的路由，且全站无 404 兜底 |

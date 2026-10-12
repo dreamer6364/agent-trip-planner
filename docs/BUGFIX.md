@@ -11,6 +11,63 @@ TripForge 的所有 Bug 修复都会记录在此文件中。
 
 ---
 
+## [1.38.33] - 2026-10-12
+
+### 修复 P1 功能-正确性缺陷 ISSUE-033：HeuristicSolver 2-opt 操作的是副本，优化结果全部丢失且时间被污染
+
+- **问题描述**：`tryTwoOpt` 里 `seq = solution.getScheduled()` 拿到的是防御性拷贝
+  （`new ArrayList<>(scheduled)`），反转的只是副本，全程未调用 `solution.setScheduled(...)`
+  （对比 `tryRelocate:230` 有调用）。紧接着的 `recomputeSchedule` 又直接
+  `act.setEarliestMin(start)` 修改共享对象 —— 于是**按反转顺序算出的时刻被贴回原顺序的活动**，
+  行程时间自相矛盾。此外模拟退火没有 wall-clock 上限，与 `SolverConfig.maxTimeSeconds=30` 脱节。
+- **原因分析**：三个独立的错误叠在同一个方法里。
+  1. `getScheduled()` 返回拷贝这件事本身没错（防御性），错在**改完不写回**；
+  2. 浅拷贝 + 原地 `set` 的组合最危险：拷贝挡住了"顺序"的写回，却挡不住"字段"的写回，
+     于是顺序和时间**朝两个不同方向**变化 —— 这种 bug 不抛异常、结果看起来也"排满了"，
+     只有比对时间点顺序才会发现前后倒流；
+  3. 时间窗字段被复用：`earliestMin/latestMin` 排定后分别变成"开始"和"结束"，
+     原实现拿这些被写窄的值当窗口重算，任何换序都会判为不可行 ——
+     这是 2-opt 即使写回也推不动的**第二层原因**（只修第 1 条仍然无效）；
+  4. "改进"判定用的是目标函数，而它只累加优先级权重、与顺序无关，
+     于是 `tryTwoOpt` 返回真值恒为 `true`，局部搜索反复 `continue` 空转 1000 次。
+- **修复方案**：
+  1. `tryTwoOpt` 改为遍历所有区段、挑总在途时间下降最多的那个，确认严格更优才写回；
+  2. `recomputeSchedule` 改为**纯函数**：返回新对象列表（`toBuilder()`），
+     入参一个字段都不动；不可行（超出时间窗）返回 `null` 而不是硬写；
+  3. 新增 `Solution.baseWindow(act)`，在构造时把 `problem.getActivities()` 的
+     原始时间窗快照下来，重算一律以原始窗口为准，保证结果与当前排定顺序无关；
+  4. `tryRelocate` 同步改为"总在途时间严格下降才接受"，`tryInsertAt` 也改用原始窗口
+     （原来用被写窄的 `latestMin`，活动只能原地不动，relocate 永远找不到改进）；
+  5. 局部搜索与模拟退火共用同一个 wall-clock 截止时间（取自 `maxTimeSeconds`，
+     缺失或非法值回退 30s），stats 新增 `timeBudgetExceeded`。
+- **验证方式**：新增 `HeuristicSolverTwoOptTest` 4 例（全模块首次覆盖求解器）。
+  构造一个几何上存在交叉的小规模问题（贪心得到 0→1→2→3→4，总在途 305 分钟；
+  反转 [1..2] 后是 125 分钟，是 2-opt 必须抓到的改进）：
+  - `twoOptImprovementIsPersisted`：输出总在途 < 305 —— 修复前恒等于 305；
+  - `scheduledTimesAreConsistentWithOutputOrder`：输出序列里每个活动的
+    `latestMin == earliestMin + 时长`，且开始时刻按输出顺序**严格递增**
+    —— 修复前 transit 活动仍是未排定的原始窗口（`expected: 30 but was: 1440`），
+    且时间点在行程中前后倒流；
+  - `trialMustNotMutateOriginalActivities`：求解后 `problem.getActivities()` 里
+    所有活动的原始时间窗保持不变（transit 是按引用加入 `scheduled` 的，
+    一旦 `recomputeSchedule` 恢复成原地 `set` 就会立刻变红）；
+  - `simulatedAnnealingRespectsTimeBudget`：`maxTimeSeconds=1`、80 个活动，
+    断言 `stats.timeBudgetExceeded == true` 且实际耗时 < 4s
+    —— 修复前同一份输入耗时 **6892 ms**。
+  **已反向验证**：主代码还原到 HEAD 后 `Tests run: 4, Failures: 3`（耗时、时间自洽、
+  总在途三条全红），恢复修复后 4/4 通过。
+  planning-worker 77/77 通过。
+- **遗留**：
+  1. 模拟退火的接受准则仍用"优先级权重之和"作目标函数，与顺序无关 ——
+     换序邻域的 `delta` 恒为 0，`Math.exp(0/T) == 1` 导致**任何邻域解都会被接受**，
+     退火退化成随机游走，只有 `tryInsertUnscheduled`（增加已排活动数）能真正抬高目标值。
+     本轮按 issue 范围只补了时间预算，未改目标函数；若要让退火真正有意义，
+     目标函数应改为"优先级权重 − 在途时间成本"。
+  2. 2-opt 允许反转包含 transit / buffer 活动的区段，语义上可以把交通段挪到行程开头。
+     属既有行为，本轮未改动。
+
+---
+
 ## [1.38.32] - 2026-10-12
 
 ### 修复 P1 稳定性-性能缺陷 ISSUE-032：GeocodeClient 无界缓存 + 外部调用无超时，worker 存在 OOM 与线程挂起风险

@@ -11,6 +11,31 @@ TripForge 的所有重要变更都会记录在此文件中。
 
 ---
 
+## [1.38.33] - 2026-10-12
+
+### 功能修复（ISSUE-033，P1）：路径优化（2-opt）结果全部丢失且行程时间自相矛盾
+
+- **2-opt 的顺序改进现在真的会写回解**：`tryTwoOpt` 此前取 `solution.getScheduled()`
+  的防御性拷贝、只反转副本、从不 `setScheduled`，顺序改进 100% 丢失 —— 优化跑完之后
+  路径和贪心构造的结果一模一样。改为找到严格更优的区段反转后写回。
+- **试算不再污染共享的活动对象**：`recomputeSchedule` 此前直接 `act.setEarliestMin(...)`
+  修改入参里的 ActivityVar，而这些对象同时被 `solution.scheduled` 和
+  `problem.getActivities()`（transit/buffer 是按引用加入的）持有。一次被放弃的试算
+  也会把"试算顺序"的时刻写进真实解，**行程时间点前后倒流**。改为纯函数：返回新对象
+  列表，入参一个字段都不动。
+- **时间窗统一取原始快照**：求解过程中 `earliestMin/latestMin` 被复写为"排定时刻"
+  （`earliestMin` = 开始、`latestMin` = 结束），原实现拿这些被污染的值当时间窗重算，
+  导致任何换序都判定为不可行 —— 这是 2-opt 即使写回也推不动的第二层原因。
+  新增 `Solution.baseWindow()` 保存 `problem.getActivities()` 的原始窗口快照。
+- **"改进"改为真实判断**：`tryTwoOpt` / `tryRelocate` 此前只要"能换/能插"就返回
+  `true`，而目标函数只累加优先级权重、与顺序无关，于是改进恒为假、局部搜索反复
+  `continue` 空转到 `MAX_ITERATIONS=1000`。改为按**总在途时间**严格下降才接受。
+- **模拟退火对齐 `SolverConfig.maxTimeSeconds`**：此前只等温度从 100 降到 0.1
+  （约 1378 档 × 10 次邻域试算），与该配置完全脱节。局部搜索与模拟退火现在共用
+  同一个 wall-clock 截止时间，并在 stats 中新增 `timeBudgetExceeded` 便于观测。
+
+---
+
 ## [1.38.32] - 2026-10-12
 
 ### 稳定性修复（ISSUE-032，P1）：worker 无界缓存与无限阻塞
