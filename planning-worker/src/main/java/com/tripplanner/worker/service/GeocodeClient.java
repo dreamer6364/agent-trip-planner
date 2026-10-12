@@ -1,39 +1,106 @@
 package com.tripplanner.worker.service;
 
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
 import com.tripplanner.common.util.JsonUtils;
 import com.tripplanner.worker.solver.model.ActivityVar;
 import com.tripplanner.worker.solver.model.TravelMatrix;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
 import org.springframework.web.reactive.function.client.WebClient;
-import reactor.core.publisher.Mono;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Plan Service 客户端
  * 调用地理编码、路线规划、距离矩阵 API
+ *
+ * <p>ISSUE-032：两个缓存原本是无 TTL、无淘汰、无上限的 {@code ConcurrentHashMap}，
+ * worker 长期运行只增不减直至 OOM。更糟的是矩阵缓存的 key 拼的是活动 id，
+ * 而活动 id 在 {@code PlanningOrchestrator} 里默认取
+ * {@code UUID.randomUUID()} —— 每个任务都是全新 key，
+ * 于是这个缓存一边无限增长、一边命中率恒为 0。</p>
+ *
+ * <p>三处改动：</p>
+ * <ol>
+ *     <li>改用 Caffeine：有容量上限 + 写入后过期。矩阵缓存按<b>格子数</b>而不是条目数限容 ——
+ *         一个 100×100 的矩阵与 10×10 的矩阵内存差两个数量级，按条目数限容等于没有上限；</li>
+ *     <li>矩阵 key 改为"请求本身"（坐标 + 城市 + 出行方式）的稳定哈希 ——
+ *         坐标是跨任务稳定的，重规划同一批 POI 能真正命中；</li>
+ *     <li>所有 {@code .block()} 之前补 {@code .timeout()}。高德侧挂起时
+ *         {@code block()} 会无限阻塞，消费线程卡过 {@code max.poll.interval.ms}
+ *         （10 分钟）就会触发反复重平衡。</li>
+ * </ol>
  */
 @Slf4j
 @Service
-@RequiredArgsConstructor
 public class GeocodeClient {
 
-    @Value("${plan-service.url:http://localhost:8083}")
-    private String planServiceUrl;
-
+    private final String planServiceUrl;
     private final WebClient webClient;
     private final JsonUtils jsonUtils;
 
-    // 本地缓存
-    private final Map<String, ActivityVar> geocodeCache = new ConcurrentHashMap<>();
-    private final Map<String, TravelMatrix> matrixCache = new ConcurrentHashMap<>();
+    /** 有界 + 会过期的缓存（原来的 ConcurrentHashMap 三者皆无） */
+    private final Cache<String, ActivityVar> geocodeCache;
+    private final Cache<String, TravelMatrix> matrixCache;
+
+    private final Duration geocodeTimeout;
+    private final Duration matrixTimeout;
+    private final Duration routeTimeout;
+
+    public GeocodeClient(WebClient webClient,
+                         JsonUtils jsonUtils,
+                         @Value("${plan-service.url:http://localhost:8083}") String planServiceUrl,
+                         @Value("${geocode.cache.max-size:10000}") long geocodeCacheMaxSize,
+                         @Value("${geocode.cache.ttl-hours:24}") long geocodeCacheTtlHours,
+                         @Value("${geocode.matrix-cache.max-cells:250000}") long matrixCacheMaxCells,
+                         @Value("${geocode.matrix-cache.ttl-hours:6}") long matrixCacheTtlHours,
+                         @Value("${geocode.timeout-seconds:15}") long geocodeTimeoutSeconds,
+                         @Value("${geocode.matrix-timeout-seconds:30}") long matrixTimeoutSeconds,
+                         @Value("${geocode.route-timeout-seconds:15}") long routeTimeoutSeconds) {
+        this.webClient = webClient;
+        this.jsonUtils = jsonUtils;
+        this.planServiceUrl = planServiceUrl;
+
+        this.geocodeCache = Caffeine.newBuilder()
+                .maximumSize(Math.max(1, geocodeCacheMaxSize))
+                .expireAfterWrite(Math.max(1, geocodeCacheTtlHours), TimeUnit.HOURS)
+                .build();
+
+        // 按格子上限而不是条目上限：TravelMatrix 的内存是 O(n²)，按条目数限容等于没有上限
+        this.matrixCache = Caffeine.newBuilder()
+                .maximumWeight(Math.max(1, matrixCacheMaxCells))
+                .weigher((String key, TravelMatrix m) -> (int) Math.min(
+                        (long) m.getSize() * m.getSize(), Integer.MAX_VALUE))
+                .expireAfterWrite(Math.max(1, matrixCacheTtlHours), TimeUnit.HOURS)
+                .build();
+
+        this.geocodeTimeout = Duration.ofSeconds(geocodeTimeoutSeconds);
+        this.matrixTimeout = Duration.ofSeconds(matrixTimeoutSeconds);
+        this.routeTimeout = Duration.ofSeconds(routeTimeoutSeconds);
+    }
+
+    /**
+     * 缓存当前条目数（监控 / 回归用）
+     *
+     * <p>Caffeine 的 {@code estimatedSize()} 不保证精确，且淘汰是异步的 ——
+     * 断言"有没有超上限"要留一点收敛时间，不能刚写完就读。</p>
+     */
+    public long geocodeCacheSize() {
+        return geocodeCache.estimatedSize();
+    }
+
+    public long matrixCacheSize() {
+        return matrixCache.estimatedSize();
+    }
 
     /**
      * 批量地理编码
@@ -50,7 +117,7 @@ public class GeocodeClient {
         String cityKey = city == null ? "" : city;
         List<ActivityVar> toGeocode = activities.stream()
                 .filter(a -> a.getLat() == 0 && a.getLng() == 0)
-                .filter(a -> !geocodeCache.containsKey(cityKey + "|" + a.getName()))
+                .filter(a -> geocodeCache.getIfPresent(cityKey + "|" + a.getName()) == null)
                 .toList();
 
         if (!toGeocode.isEmpty()) {
@@ -67,6 +134,7 @@ public class GeocodeClient {
                         .bodyValue(request)
                         .retrieve()
                         .bodyToMono(Map.class)
+                        .timeout(geocodeTimeout)
                         .block();
 
                 if (response != null) {
@@ -93,7 +161,7 @@ public class GeocodeClient {
         // 合并结果
         return activities.stream().map(act -> {
             if (act.getLat() == 0 && act.getLng() == 0) {
-                ActivityVar cached = geocodeCache.get(cityKey + "|" + act.getName());
+                ActivityVar cached = geocodeCache.getIfPresent(cityKey + "|" + act.getName());
                 if (cached != null) {
                     return act.toBuilder().lat(cached.getLat()).lng(cached.getLng()).build();
                 }
@@ -106,8 +174,8 @@ public class GeocodeClient {
      * 获取距离矩阵
      */
     public TravelMatrix getDistanceMatrix(List<ActivityVar> activities, String city) {
-        String cacheKey = buildMatrixCacheKey(activities);
-        TravelMatrix cached = matrixCache.get(cacheKey);
+        String cacheKey = buildMatrixCacheKey(activities, city, "drive");
+        TravelMatrix cached = matrixCache.getIfPresent(cacheKey);
         if (cached != null) {
             return cached;
         }
@@ -131,6 +199,7 @@ public class GeocodeClient {
                     .bodyValue(request)
                     .retrieve()
                     .bodyToMono(Map.class)
+                    .timeout(matrixTimeout)
                     .block();
 
             TravelMatrix matrix = parseMatrixResponse(response, activities.size());
@@ -189,6 +258,7 @@ public class GeocodeClient {
                             ))
                             .retrieve()
                             .bodyToMono(Map.class)
+                            .timeout(routeTimeout)
                             .block();
 
                     if (routeResp != null) {
@@ -328,11 +398,41 @@ public class GeocodeClient {
         ));
     }
 
-    private String buildMatrixCacheKey(List<ActivityVar> activities) {
-        StringBuilder sb = new StringBuilder();
+    /**
+     * 矩阵缓存 key
+     *
+     * <p>此前拼的是活动 id，而活动 id 在 {@code PlanningOrchestrator} 里默认是
+     * {@code UUID.randomUUID()} —— 每个任务都是全新 key，缓存只增不减且命中率恒为 0。
+     * 改为对"请求本身"取稳定哈希：距离矩阵只取决于坐标序列 + 城市 + 出行方式，
+     * 这些跨任务稳定，重规划同一批 POI 能真正命中。</p>
+     *
+     * <p>坐标取 6 位小数（约 0.1 米）后再拼接，避免浮点尾数差异造成同一地点算出不同 key；
+     * 整体做一次 SHA-256 —— 50 个活动的坐标串有一千多字符，直接当 key 太占内存。</p>
+     */
+    private String buildMatrixCacheKey(List<ActivityVar> activities, String city, String mode) {
+        StringBuilder sb = new StringBuilder(32);
+        sb.append(mode == null ? "drive" : mode).append('|').append(city == null ? "" : city).append('|');
         for (ActivityVar a : activities) {
-            sb.append(a.getId()).append(":");
+            sb.append(String.format("%.6f,%.6f;", a.getLat(), a.getLng()));
         }
-        return sb.toString();
+        return sha256Hex(sb.toString());
+    }
+
+    private static String sha256Hex(String input) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            byte[] hash = digest.digest(input.getBytes(StandardCharsets.UTF_8));
+            StringBuilder hex = new StringBuilder(hash.length * 2);
+            for (byte b : hash) {
+                hex.append(Character.forDigit((b >> 4) & 0xF, 16))
+                        .append(Character.forDigit(b & 0xF, 16));
+            }
+            return hex.toString();
+        } catch (NoSuchAlgorithmException e) {
+            // SHA-256 是 JDK 强制实现的算法，走到这里说明运行时被裁剪过。
+            // 退回原始串当 key：key 变长、缓存效率下降，但绝不影响正确性。
+            log.warn("SHA-256 不可用，矩阵缓存改用原始串作为 key: {}", e.getMessage());
+            return input;
+        }
     }
 }

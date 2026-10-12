@@ -11,6 +11,26 @@ TripForge 的所有重要变更都会记录在此文件中。
 
 ---
 
+## [1.38.32] - 2026-10-12
+
+### 稳定性修复（ISSUE-032，P1）：worker 无界缓存与无限阻塞
+
+- **两个缓存改为有界**：`geocodeCache` / `matrixCache` 由无 TTL、无淘汰、无上限的
+  `ConcurrentHashMap` 换成 Caffeine（容量上限 + 写入后过期）。矩阵缓存按**格子数**
+  而不是条目数限容 —— `TravelMatrix` 的内存是 O(n²)，按条目数限容等于没有上限。
+- **矩阵缓存 key 改为"请求本身"的稳定哈希**：此前拼的是活动 id，而活动 id 在
+  `PlanningOrchestrator` 里默认是 `UUID.randomUUID()`，每个任务都是全新 key ——
+  缓存一边无限增长、一边命中率恒为 0。改为按（坐标 + 城市 + 出行方式）取 SHA-256，
+  跨任务稳定，重规划同一批 POI 能真正命中。
+- **所有外部调用补超时**：`GeocodeClient` 三处（批量地理编码 / 距离矩阵 / 路线详情）
+  与 `ResultPersistService` 三处 `.block()` 前都加 `.timeout()`。
+  下游挂起时 `block()` 原本会无限阻塞，消费线程卡过 `max.poll.interval.ms`（10 分钟）
+  就会触发反复重平衡。超时后走既有降级分支，不影响主流程。
+- 新增 Caffeine 依赖（版本由父 pom 的 Spring Boot BOM 管理；
+  `spring-boot-starter-cache` 只把它列为 optional，不会传递进来）。
+
+---
+
 ## [1.38.31] - 2026-10-12
 
 ### 安全修复（ISSUE-031，P1）：通知越权（IDOR）+ 调试端点可向全体用户广播

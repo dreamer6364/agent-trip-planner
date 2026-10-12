@@ -9,6 +9,7 @@ import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
 import org.springframework.web.reactive.function.client.WebClient;
 
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
@@ -28,6 +29,15 @@ public class ResultPersistService {
     /** ISSUE-010：/api/internal/** 已改为令牌鉴权，内部调用必须携带 */
     @Value("${gateway.internal-token:}")
     private String internalToken;
+
+    /**
+     * ISSUE-032：内部调用同样要限时。{@code .block()} 前没有 {@code .timeout()} 时，
+     * 下游不响应会让消费线程无限阻塞，卡过 {@code max.poll.interval.ms}（10 分钟）
+     * 就触发反复重平衡。默认值写在字段上 —— 否则脱离 Spring 直接 new 出来时是 0，
+     * 一调用就立刻超时。
+     */
+    @Value("${trip-service.timeout-seconds:30}")
+    private long tripServiceTimeoutSeconds = 30L;
 
     private final WebClient webClient;
     private final JsonUtils jsonUtils;
@@ -87,6 +97,7 @@ public class ResultPersistService {
                     .bodyValue(versionData)
                     .retrieve()
                     .bodyToMono(Map.class)
+                    .timeout(tripServiceTimeout())
                     .block();
 
             String resultVersionId = (String) response.get("versionId");
@@ -118,6 +129,7 @@ public class ResultPersistService {
                     .bodyValue(update)
                     .retrieve()
                     .toBodilessEntity()
+                    .timeout(tripServiceTimeout())
                     .block();
         } catch (Exception e) {
             log.warn("更新任务状态失败: taskId={}, error={}", taskId, e.getMessage());
@@ -197,6 +209,10 @@ public class ResultPersistService {
         );
     }
 
+    private Duration tripServiceTimeout() {
+        return Duration.ofSeconds(tripServiceTimeoutSeconds > 0 ? tripServiceTimeoutSeconds : 30L);
+    }
+
     private String toIsoTime(int minutesFromStart, LocalDateTime tripStart) {
         if (tripStart == null) {
             tripStart = LocalDateTime.now().withHour(0).withMinute(0).withSecond(0).withNano(0);
@@ -211,6 +227,7 @@ public class ResultPersistService {
                     .header("X-Internal-Token", internalToken)
                     .retrieve()
                     .bodyToMono(Map.class)
+                    .timeout(tripServiceTimeout())
                     .block();
             
             if (response != null && response.get("timeStart") != null) {

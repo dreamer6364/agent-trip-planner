@@ -35,7 +35,7 @@
 | 29 | ~~ISSUE-029~~ | P1 | planning-worker / notification-service / common-module | ~~Kafka 无死信队列、无重试上限，非网络异常被静默 ack 丢弃~~ → **已修复 1.38.29**（DefaultErrorHandler + DLQ `<topic>.DLT`，重试上限 3 次 × 指数退避） | [归档](../closed/ISSUE-029.md) |
 | 30 | ~~ISSUE-030~~ | P1 | notification-service / planning-worker / common-module / trip-service | ~~WebSocket 推送链路整体不可用：会话从不注册 + 进度消息无 userId~~ → **已修复 1.38.30**（监听器挂载 + userId 全链路 + 会话生命周期 + 去掉 `/user` broker 前缀） | [归档](../closed/ISSUE-030.md) |
 | 31 | ~~ISSUE-031~~ | P1 | notification-service | ~~通知 markAsRead 存在 IDOR，任意用户可将他人通知置为已读~~ → **已修复 1.38.31**（UPDATE 加 user_id 属主条件 + /api/ws-test/** 收口 ADMIN 且默认不注册） | [归档](../closed/ISSUE-031.md) |
-| 32 | ISSUE-032 | P1 | planning-worker | GeocodeClient 无界缓存 + 高德调用无超时，worker 存在 OOM 与线程挂起风险 | [打开](prompts/ISSUE-032.md) |
+| 32 | ~~ISSUE-032~~ | P1 | planning-worker | ~~GeocodeClient 无界缓存 + 高德调用无超时，worker 存在 OOM 与线程挂起风险~~ → **已修复 1.38.32**（Caffeine 有界缓存 + 坐标/城市/出行方式的等价类键 + 三处 `.timeout()` 收口） | [归档](../closed/ISSUE-032.md) |
 | 33 | ISSUE-033 | P1 | planning-worker | HeuristicSolver 2-opt 操作的是副本，优化结果全部丢失且时间被污染 | [打开](prompts/ISSUE-033.md) |
 | 34 | ISSUE-034 | P1 | frontend-new | SharePage 密码分享永远无法解锁（密码根本没传给后端） | [打开](prompts/ISSUE-034.md) |
 | 35 | ISSUE-035 | P1 | frontend-new | 行程拖拽排序三宗罪：不落库 / setData 缺失导致移错对象 / 天号 NaN 导致活动翻倍 | [打开](prompts/ISSUE-035.md) |

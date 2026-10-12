@@ -11,6 +11,46 @@ TripForge 的所有 Bug 修复都会记录在此文件中。
 
 ---
 
+## [1.38.32] - 2026-10-12
+
+### 修复 P1 稳定性-性能缺陷 ISSUE-032：GeocodeClient 无界缓存 + 外部调用无超时，worker 存在 OOM 与线程挂起风险
+
+- **问题描述**：`geocodeCache` / `matrixCache` 都是无 TTL、无淘汰、无容量上限的
+  `ConcurrentHashMap`，只增不减。`matrixCache` 的 key 拼的是全部活动 id，而活动 id 在
+  `PlanningOrchestrator:177` 默认是 `pickStr(m, "id", UUID.randomUUID())` ——
+  每个任务都产生一个永不复用的新 key，于是这个缓存无限膨胀且命中率恒为 0
+  （既不复用、又不释放）。同时 `GeocodeClient` 三处 `.block()` 前都没有 `.timeout()`
+  （对比 `InputParsingClient` 有 60s/120s、`TripServiceClient` 有 15s）。
+- **原因分析**：
+  1. 缓存只写了"存"，没写"什么时候丢" —— 无界 Map 在长驻进程里等价于内存泄漏；
+  2. key 选了**随任务变化**的字段（随机 UUID）而不是**决定结果**的字段（坐标）。
+     缓存 key 必须等于"请求的等价类"，选错字段会让缓存退化成只写不读的垃圾堆；
+  3. `block()` 把响应式链路的"无限等待"直接搬到线程上 —— 没有 timeout 就等于
+     把 worker 的存亡交给下游的响应时间。
+- **修复方案**：
+  1. 两个缓存换 Caffeine。`matrixCache` 用 `maximumWeight` + weigher（权重 = size²），
+     按格子数限容；默认 25 万格 ≈ 5MB 上界。均设 `expireAfterWrite`；
+  2. 矩阵 key 改为（mode + city + 坐标序列，坐标取 6 位小数）的 SHA-256 ——
+     决定矩阵的只有这些，跨任务稳定；
+  3. `GeocodeClient` 三处 + `ResultPersistService` 三处补 `.timeout()`，
+     超时后走既有降级分支（地理编码用本地估算、矩阵用直线距离、路线详情跳过）；
+  4. `ResultPersistService` 的超时秒数字段**带默认值**（`= 30L`）——
+     否则脱离 Spring 直接 new 出来时是 0，一调用就立刻超时。
+- **验证方式**：新增 7 例。用 `WebClient.builder().exchangeFunction(...)` 打桩，
+  不需要网络也不必 mock 一长串流式 API；返回 `Mono.never()` 即真实复现"下游不响应"。
+  - `matrixCacheHitsWhenOnlyActivityIdsDiffer`：同坐标、仅 id 不同的两个任务，
+    下游只被调用 1 次（修复前必然是 2）；
+  - `matrixCacheIsBounded` / `geocodeCacheIsBounded`：30 / 40 次写入后条目数回到上限内；
+  - 三处超时用例：调用在独立线程里跑并设截止时间，超时即断言失败
+    ——直接在本线程调用的话，一旦超时约束被改坏，测试会**永久挂住**而不是失败，
+    那种"红不起来"的守卫等于没有。
+  **已反向验证**：把 key 改回按 id、把 `.timeout()` 摘掉，两个用例立刻变红。
+  planning-worker 73/73 通过。
+- **遗留**：issue 第 4 条"JVM 堆监控告警"属部署侧事项（actuator/health 已具备，
+  堆使用率告警需在监控侧配置），代码侧未改动。
+
+---
+
 ## [1.38.31] - 2026-10-12
 
 ### 修复 P1 安全-越权缺陷 ISSUE-031：通知 markAsRead 存在 IDOR，任意用户可将他人通知置为已读
