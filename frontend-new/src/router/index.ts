@@ -12,6 +12,10 @@ const routes: RouteRecordRaw[] = [
       { path: 'trips/:id', name: 'trip-detail', component: () => import('@/views/TripDetailPage.vue'), meta: { requiresAuth: true } },
       { path: 'trips/:id/planning', name: 'planning', component: () => import('@/views/PlanningPage.vue'), meta: { requiresAuth: true } },
       { path: 'profile', name: 'profile', component: () => import('@/views/ProfilePage.vue'), meta: { requiresAuth: true } },
+      { path: 'notifications', name: 'notifications', component: () => import('@/views/NotificationPage.vue'), meta: { requiresAuth: true } },
+      // ISSUE-036：必须放在 DefaultLayout 的**最后一个**子路由 —— 匹配不到任何记录时
+      // 至少还有导航栏，用户不至于被留在纯白屏里。
+      { path: ':pathMatch(.*)*', name: 'not-found', component: () => import('@/views/NotFoundPage.vue') },
     ],
   },
   {

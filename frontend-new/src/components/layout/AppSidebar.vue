@@ -20,15 +20,20 @@ const router = useRouter()
 const authStore = useAuthStore()
 const { t } = useI18n()
 
+/**
+ * ISSUE-036 顺带修掉：`/trips/new` 会被 `/trips/:id` 吃掉（id="new"），
+ * 于是打开的是「id 为 new 的行程详情」，后端 404；`/trips` 则根本没有对应记录。
+ * 侧边栏的四个入口此前有两个是坏的，改成真实存在的路由并按名字跳转。
+ */
 const navLinks = computed(() => [
-  { label: t('nav.dashboard'), to: '/dashboard', icon: '📊' },
-  { label: t('nav.newTrip'), to: '/trips/new', icon: '✨' },
-  { label: t('nav.myTrips'), to: '/trips', icon: '🗺️' },
-  { label: t('nav.profile'), to: '/profile', icon: '👤' },
+  { label: t('nav.dashboard'), to: 'dashboard', icon: '📊' },
+  { label: t('nav.newTrip'), to: 'trip-create', icon: '✨' },
+  { label: t('nav.myTrips'), to: 'dashboard', icon: '🗺️' },
+  { label: t('nav.profile'), to: 'profile', icon: '👤' },
 ])
 
 function navigate(to: string) {
-  router.push(to)
+  router.push({ name: to })
   emit('close')
 }
 
@@ -115,7 +120,7 @@ function handleLogout() {
                 <nav class="space-y-1">
                   <button
                     v-for="link in navLinks"
-                    :key="link.to"
+                    :key="link.label"
                     class="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium text-gray-600 transition-all hover:bg-brand-50 hover:text-brand-600"
                     @click="navigate(link.to)"
                   >

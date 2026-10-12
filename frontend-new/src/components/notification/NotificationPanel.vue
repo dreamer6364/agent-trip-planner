@@ -36,7 +36,8 @@ function handleRead(id: string) {
 
 function handleViewAll() {
   emit('close')
-  router.push('/notifications')
+  // 按名字跳转：路由一旦被改名/删除，这里是 undefined 而不是一个静默白屏的裸字符串
+  router.push({ name: 'notifications' })
 }
 
 function handleKeydown(e: KeyboardEvent) {

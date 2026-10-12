@@ -11,6 +11,27 @@ TripForge 的所有重要变更都会记录在此文件中。
 
 ---
 
+## [1.38.36] - 2026-10-12
+
+### 功能修复（ISSUE-036，P1）：通知『查看全部』跳到不存在的路由，且全站无 404 兜底
+
+- **新增通知中心页面与路由**：`views/NotificationPage.vue` + `/notifications`
+  （复用此前零引用的孤儿组件 `NotificationList.vue`）。原实现
+  `router.push('/notifications')` 推的是一个路由表里根本不存在的地址 →
+  URL 变了、`<router-view>` 匹配不到任何组件 → 白屏，且没有任何返回入口。
+- **新增全站 404 兜底**：`views/NotFoundPage.vue` + catch-all 路由
+  `/:pathMatch(.*)*`（作为 `DefaultLayout` 的**最后一个**子路由，保证不会吃掉
+  其它路由）。挂在 DefaultLayout 下所以导航栏还在 —— 用户就算直接敲错 URL
+  进来也一定有出路。此前任意非法地址都是纯白屏。
+- **跳转改按路由名**：`NotificationPanel` 改为 `router.push({ name: 'notifications' })`，
+  路由改名/删除时是显式的 undefined，而不是一个静默白屏的裸字符串。
+- **顺带修掉侧边栏两个坏入口**（原文未提）：`AppSidebar` 的 `/trips/new` 会被
+  `/trips/:id` 吃掉（id 字面量 `"new"`）→ 打开的是「id 为 new 的行程详情」，后端 404；
+  `/trips` 则根本没有对应记录。现改为按名字跳 `trip-create` / `dashboard`，
+  并顺手把重复 key（两项都指向 dashboard，`:key="link.to"` 会告警）改成 `link.label`。
+
+---
+
 ## [1.38.35] - 2026-10-12
 
 ### 功能修复（ISSUE-035，P1）：行程拖拽排序三宗罪 —— 不落库 / 移错对象 / 活动翻倍

@@ -432,6 +432,13 @@
     "completed": "已完成",
     "archived": "已归档"
   },
+  "notFound": {
+    "code": "404",
+    "title": "页面不存在",
+    "desc": "这个地址没有对应的页面，可能是链接已失效或输入有误。",
+    "backHome": "返回首页",
+    "backDashboard": "我的行程"
+  },
   "aiIntro": {
     "stages": {
       "parse": {

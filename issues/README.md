@@ -39,7 +39,7 @@
 | [ISSUE-033](closed/ISSUE-033.md) | P1 | planning-worker | HeuristicSolver 2-opt 操作的是副本，优化结果全部丢失且时间被污染（**已关闭**，1.38.33） |
 | [ISSUE-034](closed/ISSUE-034.md) | P1 | frontend-new | SharePage 密码分享永远无法解锁（密码根本没传给后端）（**已关闭**，1.38.34） |
 | [ISSUE-035](closed/ISSUE-035.md) | P1 | frontend-new | 行程拖拽排序三宗罪：不落库 / setData 缺失导致移错对象 / 天号 NaN 导致活动翻倍（**已关闭**，1.38.35） |
-| [ISSUE-036](open/ISSUE-036.md) | P1 | frontend-new | 通知面板『查看全部』跳转到不存在的路由，且全站无 404 兜底 |
+| [ISSUE-036](closed/ISSUE-036.md) | P1 | frontend-new | 通知面板『查看全部』跳转到不存在的路由，且全站无 404 兜底（**已关闭**，1.38.36） |
 | [ISSUE-037](open/ISSUE-037.md) | P1 | init-sql | init-sql 与实体双向漂移：缺 notifications / geocode_cache 表，多表缺 version 列 |
 | [ISSUE-038](open/ISSUE-038.md) | P1 | docker-compose.yml | docker-compose 对外暴露无认证中间件，容器以 root 运行并挂载 docker.sock |
 | [ISSUE-039](open/ISSUE-039.md) | P1 | pom.xml | Spring Boot BOM 与显式覆盖版本混装两个大版本线，且 3.1.x 已 EOL |

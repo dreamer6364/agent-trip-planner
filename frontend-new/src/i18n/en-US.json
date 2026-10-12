@@ -432,6 +432,13 @@
     "completed": "Completed",
     "archived": "Archived"
   },
+  "notFound": {
+    "code": "404",
+    "title": "Page not found",
+    "desc": "This address doesn't match any page — the link may be broken or mistyped.",
+    "backHome": "Back to home",
+    "backDashboard": "My trips"
+  },
   "aiIntro": {
     "stages": {
       "parse": {

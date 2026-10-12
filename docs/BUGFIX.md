@@ -11,6 +11,66 @@ TripForge 的所有 Bug 修复都会记录在此文件中。
 
 ---
 
+## [1.38.36] - 2026-10-12
+
+### 修复 P1 前端-功能缺陷 ISSUE-036：通知『查看全部』跳到不存在的路由，且全站无 404 兜底
+
+- **问题描述**：`NotificationPanel.handleViewAll` 直接 `router.push('/notifications')`，
+  但路由表只有 landing / explore / dashboard / trip-create / trip-detail / planning /
+  profile / login / register / share，**既没有 `/notifications`，也没有任何 catch-all**。
+  点击后 URL 变成 `/notifications`、`<router-view>` 匹配不到记录 → 渲染空白，
+  用户没有任何返回入口，只能手动改地址栏；任意非法 URL 一律白屏。
+- **原因分析**：
+  1. **裸字符串跳转 + 无兜底 = 静默失败**：`router.push('/notifications')` 在运行时
+     不会报错（vue-router 匹配不到就渲染空 router-view），类型检查也完全查不出来。
+     这类"点了没反应"的缺陷只能靠"路由表与所有跳转点逐个对账"来发现。
+  2. **命令式跳转与声明式路由表脱节**：组件里写死路径字符串，路由表里写路由名，
+     两边没有编译期关联。改成 `push({ name })` 后，路由改名至少还能在运行时炸出来。
+  3. **顺带发现（原文未提）**：`AppSidebar` 的 `navLinks` 里 `/trips/new` 会被
+     `/trips/:id` 吃掉（id 字面量就是 `"new"`），于是打开的是「id 为 new 的行程详情」
+     → 后端 404；`/trips` 则压根没有记录。**四个侧边栏入口有两个是坏的**，
+     与 issue 描述的是同一类缺陷（跳转到不存在的路由）。
+- **修复方案**：
+  1. 新增 `views/NotificationPage.vue`（复用此前零引用的孤儿组件
+     `components/notification/NotificationList.vue`），路由表加
+     `{ path: 'notifications', name: 'notifications', meta: { requiresAuth: true } }`；
+  2. 新增 `views/NotFoundPage.vue`，并把它挂在 `DefaultLayout` 子路由的**最后一项**：
+     `{ path: ':pathMatch(.*)*', name: 'not-found' }`。放最后是关键 —— catch-all
+     优先级最低，放错位置会吃掉后面的路由；挂 DefaultLayout 下则保证导航栏仍在；
+  3. `NotificationPanel` 改为 `router.push({ name: 'notifications' })`；
+  4. `AppSidebar` 的四个入口改为按路由名跳（`trip-create` / `dashboard` / `profile`），
+     `:key` 从 `link.to` 改成 `link.label`（两项都指向 dashboard，原 key 重复）；
+  5. i18n 中英双语补 `notFound.*`（code / title / desc / backHome / backDashboard）。
+- **验证**：新增 `scripts/verify-route-404.mjs`（14 项，退出码即结论，`VERBOSE=1` 看细节）。
+  前端无测试框架，故分两层：
+  - **行为测试 7 项**：用 esbuild 把 `src/router/index.ts` 打包（`.vue` 用桩件替换，
+    只为拿到真实路由表），补一套最小 DOM 桩让 `createWebHistory()` 能构造 ——
+    然后**用真实的 vue-router 匹配器**去 resolve：`/notifications` 必须命中且带
+    `requiresAuth`；`/definitely-not-a-route`、`/trips`、`/notificationssss`
+    必须落到 `not-found`；`/`、`/login`、`/trips/abc`、`/s/token` 等 10 条既有路由
+    必须保持原样（catch-all 没抢走它们）；**并把源码里扫到的 18 个
+    `router.push('/xxx')` 字面量逐个 resolve**，断言没有一个会匹配不到组件 ——
+    这条正是本类缺陷的通用回归守卫，以后再新增坏跳转会立刻变红；
+    再校验 3 个 `push({ name })` 的名字都真实存在。
+  - **契约测试 7 项**：断言 `push({ name })`、catch-all 存在且位置在
+    `notifications`/`profile` 之后、侧边栏不再出现 `/trips/new` 与 `/trips`、
+    `:key="link.label"`、两个新视图存在、i18n 双语键齐全。
+  **反向验证**：5 个源文件 `git show HEAD:` 还原 + 删掉两个新视图后
+  **2/14 通过**（12 项变红），恢复修复版本后 **14/14**。
+  `npm run build`（vue-tsc + vite）通过，产物已 robocopy 到
+  `gateway/src/main/resources/static`；全仓 `mvn -o test` BUILD SUCCESS。
+- **遗留**：
+  1. `NotificationList` 只拉第一页（`page: 0, size: 50`）且**没有分页控件**，
+     通知超过 50 条时看不到更早的。后端 `GET /api/notifications` 已返回
+     `totalPages` / `totalElements`，补一个"加载更多"即可（另开 issue）。
+  2. `404` 页面区分不了"地址写错"和"资源不存在"（例如 `/trips/不存在的id`
+     会命中 `trip-detail`，由页面自己报错）。若要统一，需要页面层把
+     "资源不存在"转成 404 视图。
+  3. 未做真实浏览器回归（无前端测试框架、本机未起服务），建议上线前手工验证：
+     通知 → 查看全部能打开通知中心；随便敲一个 `/xxx` 能看到 404 页且导航栏还在。
+
+---
+
 ## [1.38.35] - 2026-10-12
 
 ### 修复 P1 前端-功能缺陷 ISSUE-035：行程拖拽排序不落库、移错对象、纯时间行程活动翻倍
