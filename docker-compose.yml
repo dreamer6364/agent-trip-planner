@@ -1,4 +1,19 @@
-version: '3.8'
+# ==========================================
+# 安全约定（ISSUE-038）
+#
+# 1. 所有 ports 一律写成 "127.0.0.1:HOST:CONTAINER"。Compose 里不写 IP 即绑定
+#    0.0.0.0（所有网卡），开发机一旦接入局域网/公网，MySQL / Redis / Kafka 就是
+#    裸奔的。这里全部只监听回环，需要外部访问时走反向代理或 SSH 隧道。
+# 2. Redis 必须带 --requirepass，口令从环境变量注入，不要写死在命令里。
+# 3. 任何服务都不要显式 user: root。jaegertracing/all-in-one 镜像默认 USER 10001，
+#    删掉 user: root 即可落到非 root。
+# 4. vector 需要 docker.sock 才能用 docker_logs 收集容器日志，而 docker.sock
+#    ≈ 宿主机 root。因此把它放到 observability profile 下，默认不启动；
+#    生产环境请改用 socket proxy（如 tecnativa/docker-socket-proxy，仅开放
+#    CONTAINERS=1）或改用文件日志采集。
+# 5. 不要把数据库口令放进容器命令行（`ps` / `docker inspect` 都能看到）。
+#    健康检查用"能连上即算活着"的方式，不携带口令。
+# ==========================================
 
 services:
   # ==========================================
@@ -18,14 +33,18 @@ services:
       - mysql_data:/var/lib/mysql
       - ./init-sql:/docker-entrypoint-initdb.d
     ports:
-      - "3307:3306"
+      # 只监听回环；原写法 "3307:3306" 等价于绑定 0.0.0.0
+      - "127.0.0.1:3307:3306"
     command:
       - --character-set-server=utf8mb4
       - --collation-server=utf8mb4_0900_ai_ci
       - --max_connections=1000
       - --innodb_buffer_pool_size=1G
     healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-p${MYSQL_ROOT_PASSWORD:?MYSQL_ROOT_PASSWORD not set}"]
+      # 不带口令：mysqladmin ping 只要服务器有响应就退出 0（Access denied 也算活着），
+      # 服务器不可达才退出 1。原先 -p${MYSQL_ROOT_PASSWORD} 会把 root 口令明文留在
+      # 容器命令行里，`ps` 与 `docker inspect` 都能读到。
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -36,12 +55,21 @@ services:
   redis:
     image: redis:7-alpine
     container_name: trip-planner-redis
-    command: redis-server --appendonly yes --maxmemory 512mb --maxmemory-policy allkeys-lru
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD not set - configure in .env}
+    # 口令由容器内的 sh 展开：'$$' 是 Compose 的转义，写成 '$' 会被 Compose 在本机
+    # 就地替换，口令就会明文出现在 `docker inspect` 的 Cmd 字段里。
+    command:
+      - sh
+      - -c
+      - 'exec redis-server --appendonly yes --maxmemory 512mb --maxmemory-policy allkeys-lru --requirepass "$$REDIS_PASSWORD"'
     volumes:
       - redis_data:/data
     ports:
-      - "6379:6379"
+      # 曾经是无密码 + 绑定 0.0.0.0 的 6379：局域网内可直连，写 RDB 即可提权
+      - "127.0.0.1:6379:6379"
     healthcheck:
+      # redis-cli 会自动读取 REDISCLI_AUTH 环境变量，命令行里不出现口令
       test: ["CMD", "redis-cli", "ping"]
       interval: 10s
       timeout: 3s
@@ -83,8 +111,8 @@ services:
       KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
       KAFKA_NUM_PARTITIONS: 12
     ports:
-      - "9092:9092"
-      - "29092:29092"
+      - "127.0.0.1:9092:9092"
+      - "127.0.0.1:29092:29092"
     volumes:
       - kafka_data:/var/lib/kafka/data
     depends_on:
@@ -113,7 +141,7 @@ services:
     volumes:
       - vm_data:/data
     ports:
-      - "8428:8428"
+      - "127.0.0.1:8428:8428"
     healthcheck:
       test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:8428/health"]
       interval: 15s
@@ -125,7 +153,9 @@ services:
   jaeger:
     image: jaegertracing/all-in-one:1.50
     container_name: trip-planner-jaeger
-    user: root
+    # 原先显式写了 user: root。该镜像本身就以 USER 10001 运行，删掉这行即可落到非 root。
+    # 注意：若此前已用 root 建过 jaeger_data 卷，卷内文件属主是 root，10001 无写权限，
+    # 需要重建卷（docker compose down -v）后再启动。
     environment:
       COLLECTOR_OTLP_ENABLED: "true"
       SPAN_STORAGE_TYPE: badger
@@ -135,9 +165,9 @@ services:
     volumes:
       - jaeger_data:/go/bin/data
     ports:
-      - "16686:16686"  # UI
-      - "4317:4317"    # OTLP gRPC
-      - "4318:4318"    # OTLP HTTP
+      - "127.0.0.1:16686:16686"  # UI
+      - "127.0.0.1:4317:4317"    # OTLP gRPC
+      - "127.0.0.1:4318:4318"    # OTLP HTTP
     healthcheck:
       test: ["CMD", "wget", "-q", "--spider", "http://localhost:16686/"]
       interval: 15s
@@ -149,9 +179,17 @@ services:
   vector:
     image: timberio/vector:0.38.0-alpine
     container_name: trip-planner-vector
+    # 默认不启动：vector 的 docker_logs 源必须挂 /var/run/docker.sock，
+    # 拿到它就等于拿到宿主机 root（可 run --privileged 新容器挂载宿主 /）。
+    # 需要日志收集时显式启用：docker compose --profile observability up -d
+    profiles: ["observability"]
+    security_opt:
+      - no-new-privileges:true
     volumes:
       - ./vector/vector.yaml:/etc/vector/vector.yaml:ro
       - /var/lib/docker/containers:/var/lib/docker/containers:ro
+      # 只有 docker_logs 源需要它；`:ro` 对套接字毫无意义（读写的是 API 不是文件权限），
+      # 不要被它误导以为已经安全。生产环境请改用 socket proxy，仅开放 CONTAINERS=1。
       - /var/run/docker.sock:/var/run/docker.sock:ro
     depends_on:
       - victoria-metrics

@@ -20,17 +20,18 @@ spring:
       idle-timeout: 600000
       max-lifetime: 1800000
 
-  redis:
-    host: ${REDIS_HOST:localhost}
-    port: ${REDIS_PORT:6379}
-    password: ${REDIS_PASSWORD:}
-    database: 0
-    timeout: 5000ms
-    lettuce:
-      pool:
-        max-active: 20
-        max-idle: 10
-        min-idle: 5
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:}
+      database: 0
+      timeout: 5000ms
+      lettuce:
+        pool:
+          max-active: 20
+          max-idle: 10
+          min-idle: 5
 
   servlet:
     multipart:
@@ -83,7 +84,7 @@ auth:
   token-blacklist:
     # ISSUE-026：登出 / 改密后的 access token 吊销名单所在 database。
     # 名单是「auth 写、gateway 与 notification 读」的共享数据，三个服务的取值必须一致，
-    # 否则就是「这边登出、那边照收」的假修复。这里刻意不复用 spring.redis.database
+    # 否则就是「这边登出、那边照收」的假修复。这里刻意不复用 spring.data.redis.database
     # （各服务分别是 0 / 5 / 4），独立配置以保证三处落在同一个库。
     redis-database: ${TOKEN_BLACKLIST_REDIS_DB:0}
 

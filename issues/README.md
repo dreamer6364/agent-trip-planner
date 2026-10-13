@@ -41,7 +41,7 @@
 | [ISSUE-035](closed/ISSUE-035.md) | P1 | frontend-new | 行程拖拽排序三宗罪：不落库 / setData 缺失导致移错对象 / 天号 NaN 导致活动翻倍（**已关闭**，1.38.35） |
 | [ISSUE-036](closed/ISSUE-036.md) | P1 | frontend-new | 通知面板『查看全部』跳转到不存在的路由，且全站无 404 兜底（**已关闭**，1.38.36） |
 | [ISSUE-037](closed/ISSUE-037.md) | P1 | init-sql | init-sql 与实体双向漂移：缺 notifications / geocode_cache 表，多表缺 version 列（**已关闭**，1.38.37） |
-| [ISSUE-038](open/ISSUE-038.md) | P1 | docker-compose.yml | docker-compose 对外暴露无认证中间件，容器以 root 运行并挂载 docker.sock |
+| [ISSUE-038](closed/ISSUE-038.md) | P1 | docker-compose.yml | docker-compose 对外暴露无认证中间件，容器以 root 运行并挂载 docker.sock（**已关闭**，1.38.38） |
 | [ISSUE-039](open/ISSUE-039.md) | P1 | pom.xml | Spring Boot BOM 与显式覆盖版本混装两个大版本线，且 3.1.x 已 EOL |
 | [ISSUE-040](open/ISSUE-040.md) | P1 | start-all.ps1 | start-all.ps1 把 API 密钥放在 JVM 命令行参数，本地任意用户可读明文 |
 | [ISSUE-041](open/ISSUE-041.md) | P1 | start-all.ps1 | 健康检查存在假就绪，数据库仅查端口监听就启动全部服务 |

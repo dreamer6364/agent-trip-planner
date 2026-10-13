@@ -64,7 +64,9 @@ $AmapKey = $null
 $LlmKey  = $null
 # Load secrets from .env (not committed, see .gitignore) - whitelisted keys only
 $envFile = Join-Path $Root '.env'
-$allowedEnvKeys = @('AMAP_API_KEY', 'ZHIPU_API_KEY', 'MYSQL_PASSWORD', 'GATEWAY_INTERNAL_TOKEN')
+# REDIS_PASSWORD 必须在此列表内：docker-compose 的 redis 带 --requirepass 启动，
+# 而服务侧的 spring.data.redis.password 取自该环境变量，没注入就连不上。
+$allowedEnvKeys = @('AMAP_API_KEY', 'ZHIPU_API_KEY', 'MYSQL_PASSWORD', 'GATEWAY_INTERNAL_TOKEN', 'REDIS_PASSWORD')
 if (Test-Path $envFile) {
     foreach ($line in Get-Content $envFile) {
         if ($line -match '^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$' -and $allowedEnvKeys -contains $Matches[1]) {

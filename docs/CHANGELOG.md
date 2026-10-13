@@ -11,6 +11,44 @@ TripForge 的所有重要变更都会记录在此文件中。
 
 ---
 
+## [1.38.38] - 2026-10-13
+
+### 安全修复（ISSUE-038，P1）：docker-compose 中间件对外裸奔、root 运行、挂载 docker.sock
+
+- **所有对外端口改为只监听回环**：`mysql` 3307、`redis` 6379、`kafka` 9092/29092、
+  `victoria-metrics` 8428、`jaeger` 16686/4317/4318 全部写成 `127.0.0.1:HOST:CONTAINER`。
+  此前一律省略 IP，等价于绑定 `0.0.0.0`（所有网卡），开发机接入局域网/公网时
+  MySQL / Kafka 可被直连、Redis 可被无口令任意读写。
+- **Redis 启用 `--requirepass`**：口令由 `REDIS_PASSWORD` 环境变量注入，
+  且**刻意写成 `$$REDIS_PASSWORD` 交给容器内 shell 展开** —— 若写成单个 `$`，
+  Compose 会在本机就地替换，明文口令将被烧进 `docker inspect` 的 `Cmd` 字段。
+- **jaeger 移除 `user: root`**：该镜像本身以 `USER 10001` 运行（已查镜像 Dockerfile 确认），
+  删掉这行即落到非 root，无需额外配置。
+- **vector 挂 `docker.sock` 改为按需启用**：`docker_logs` 源确实必须挂
+  `/var/run/docker.sock`，但拿到它就约等于拿到宿主机 root，且 `:ro` 对套接字毫无意义
+  （约束的是文件权限，不是 Docker API）。因此把 vector 放进 `observability` profile，
+  **默认不启动**，需要日志收集时 `docker compose --profile observability up -d`；
+  同时加 `security_opt: no-new-privileges`。生产环境应改用 socket proxy
+  （如 tecnativa/docker-socket-proxy，仅开放 `CONTAINERS=1`）。
+- **MySQL 健康检查不再携带口令**：改为 `mysqladmin ping -h 127.0.0.1`。
+  依据 MySQL 文档，ping 只要服务器有响应就退出 0（`Access denied` 也算"活着"），
+  不可达才退出 1 —— 实测三种情形确认。原先 `-p${MYSQL_ROOT_PASSWORD}`
+  会把 root 口令明文留在容器命令行，`ps` / `docker inspect` 均可读取。
+
+> ⚠️ **本次修复连带暴露并修掉的另一个缺陷**：6 个服务的 `application.yml` 都把 Redis
+> 配置写在 `spring.redis.*` 下，而 Spring Boot 3 的 `RedisProperties` 绑定前缀是
+> `spring.data.redis`（已用 `javap` 读字节码确认）。结果是这些配置**被静默忽略** ——
+> 不报错、不告警，**各服务的 `database` 隔离（auth=0 / gateway=5 / ...）从未生效**。
+> 若不先统一前缀就给 redis 加口令，所有服务会立刻连不上。详见 `docs/BUGFIX.md`。
+
+- **新增静态守卫** `common-module/.../deploy/DockerComposeSecurityTest`（9 项）：
+  不需要 Docker 守护进程，直接解析 `docker-compose.yml` 与各服务 `application.yml`，
+  断言「端口只绑回环」「redis 带 requirepass 且口令走环境变量」「无 user: root」
+  「挂 docker.sock 的服务必须 profile 门控」「健康检查不含明文口令」
+  「Redis 配置必须在 `spring.data.redis` 前缀下」。
+- 环境变量与启动脚本同步：`REDIS_PASSWORD` 写入 `.env` / `.env.example`（含生成方式说明），
+  并加入 `start-all.ps1` 的 env 白名单，否则服务进程根本拿不到口令。
+
 ## [1.38.37] - 2026-10-13
 
 ### 功能修复（ISSUE-037，P1）：init-sql 与实体双向漂移 —— 缺 2 张表、缺 3 个 version 列、几何列口径三方不一致

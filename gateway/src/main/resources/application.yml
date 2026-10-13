@@ -27,17 +27,18 @@ spring:
         - RemoveRequestHeader=X-User-Name
         - RemoveRequestHeader=X-Internal-Token
 
-  redis:
-    host: ${REDIS_HOST:localhost}
-    port: ${REDIS_PORT:6379}
-    password: ${REDIS_PASSWORD:}
-    database: 5
-    timeout: 5000ms
-    lettuce:
-      pool:
-        max-active: 50
-        max-idle: 20
-        min-idle: 5
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:}
+      database: 5
+      timeout: 5000ms
+      lettuce:
+        pool:
+          max-active: 50
+          max-idle: 20
+          min-idle: 5
 
   kafka:
     bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
@@ -204,7 +205,7 @@ logging:
     console: "%d{yyyy-MM-dd HH:mm:ss.SSS} [%thread] %-5level %logger{36} - %msg%n"
 # ISSUE-026：access token 吊销名单所在 Redis database。
 # 名单由 auth-service 写入、本服务读取，两边取值必须一致，否则「登出」在这里查不到。
-# 不复用 spring.redis.database（网关是 5、auth 是 0），独立配置确保落在同一个库。
+# 不复用 spring.data.redis.database（网关是 5、auth 是 0），独立配置确保落在同一个库。
 auth:
   token-blacklist:
     redis-database: ${TOKEN_BLACKLIST_REDIS_DB:0}

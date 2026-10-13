@@ -27,13 +27,13 @@ public class TokenBlacklistRedisConfig {
     /** 名单专用模板的 bean 名，注入处一律用 {@code @Qualifier} 引用 */
     public static final String BLACKLIST_REDIS_TEMPLATE = "blacklistRedisTemplate";
 
-    @Value("${spring.redis.host:localhost}")
+    @Value("${spring.data.redis.host:localhost}")
     private String host;
 
-    @Value("${spring.redis.port:6379}")
+    @Value("${spring.data.redis.port:6379}")
     private int port;
 
-    @Value("${spring.redis.password:}")
+    @Value("${spring.data.redis.password:}")
     private String password;
 
     /** 必须与 auth-service / notification-service 的取值一致，默认值也一致 */

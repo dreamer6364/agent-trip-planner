@@ -11,6 +11,58 @@ TripForge 的所有 Bug 修复都会记录在此文件中。
 
 ---
 
+## [1.38.38] - 2026-10-13
+
+### 修复 P1 安全-部署缺陷 ISSUE-038：docker-compose 中间件对外裸奔、root 运行、挂载 docker.sock
+
+- **问题描述**：`docker-compose.yml` 里所有中间件的 `ports` 都省略了 IP，Compose 默认
+  绑定 `0.0.0.0`（所有网卡）。其中 **redis 还没有 `--requirepass`**，
+  于是开发机一旦接入局域网/公网，就是"Redis 可无口令任意读写（写 RDB 即可提权）、
+  MySQL 3307 / Kafka 9092 可直连"。此外 `jaeger` 显式 `user: root`，`vector` 挂载了
+  `/var/run/docker.sock` 与 `/var/lib/docker/containers`，MySQL 健康检查把 root 口令
+  明文写进了容器命令行。
+
+- **原因分析**：
+  1. **`ports` 语法的默认行为是危险的**：`"6379:6379"` 与 `"0.0.0.0:6379:6379"` 等价，
+     但前者看起来"人畜无害"。开发环境长期只有一台机器，问题因此从不暴露。
+  2. **"口令放命令行"是隐形泄露面**：`mysqladmin ping -p${MYSQL_ROOT_PASSWORD}`
+     会被记进容器的 `Config.Cmd`，`docker inspect` 一查就有，宿主机 `ps` 也能看到。
+     正确做法要么走环境变量，要么用"能连上即算活着"的探测。
+  3. **`:ro` 对 docker.sock 是假安慰**：套接字上的"只读"限定的是文件权限，
+     而容器实际是通过它对 Docker **API** 发任意请求 —— 起一个 `--privileged`
+     新容器把宿主 `/` 挂进去即可拿到 root。这不是"读写文件"的问题。
+  4. **删 `user: root` 不等于自动变安全**：必须先确认镜像自身的默认用户。
+     查 `jaegertracing/all-in-one` v1.50.0 的 Dockerfile 后确认其声明了 `USER 10001`，
+     所以直接删掉这行即落到非 root；若镜像默认 root，则必须显式指定一个非 root 用户。
+
+- **修复方案**：
+  1. 全部 `ports` 写成 `"127.0.0.1:HOST:CONTAINER"`。
+  2. redis 加 `--requirepass`，口令来自 `REDIS_PASSWORD`，并写成 `$$REDIS_PASSWORD`
+     由容器内 shell 展开，避免 Compose 就地替换把明文烧进镜像配置。
+  3. jaeger 删掉 `user: root`。
+  4. vector 加 `profiles: ["observability"]` 默认不启动 + `no-new-privileges`。
+  5. MySQL 健康检查改为 `mysqladmin ping -h 127.0.0.1`（不带口令）。
+  6. 统一 6 个服务的 Redis 配置前缀，并补齐 `.env` / `.env.example` / `start-all.ps1`
+     的 `REDIS_PASSWORD` 注入链路。
+
+- **验证方式**：
+  1. `docker compose --env-file .env config` **解析通过（exit 0）**，输出中所有
+     published 端口均带 `host_ip: 127.0.0.1`。
+  2. 新增静态守卫 `DockerComposeSecurityTest` **9/9 通过**；反向验证（把
+     `docker-compose.yml`、6 个 `application.yml`、3 个 `TokenBlacklistRedisConfig`、
+     `start-all.ps1` 还原到 HEAD）**9/9 全红**，恢复后 9/9 全绿。
+  3. 全仓 `mvn -o test` BUILD SUCCESS。
+
+- **遗留**：
+  1. 端口改绑回环后，**从容器/其它机器访问**这些中间件需要走反向代理或 SSH 隧道；
+     若 CI 依赖直连，需要相应调整。
+  2. jaeger 若此前已用 root 建过 `jaeger_data` 卷，卷内文件属主是 root，
+     切到 `USER 10001` 后会无写权限 —— 需先重建卷（`docker compose down -v`）。
+  3. 未做真实容器启动验证（本机 Docker 守护进程未运行），建议上线前
+     `docker compose up -d` 手验一次 redis 需要口令、jaeger 非 root。
+
+---
+
 ## [1.38.37] - 2026-10-13
 
 ### 修复 P1 数据-一致性缺陷 ISSUE-037：init-sql 与实体双向漂移（缺 2 张表 / 缺 3 个 version 列 / 几何列三方口径不一致）
