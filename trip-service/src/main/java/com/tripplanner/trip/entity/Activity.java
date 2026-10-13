@@ -33,7 +33,9 @@ public class Activity {
     private String poiCategory;
 
     @TableField("poi_location")
-    private String poiLocation; // WKT POINT
+    // 落库格式是「lat,lng」逗号串（不是 WKT POINT）：由 ResultPersistService#toActivityMap
+    // 写入、PlanningOrchestrator#parseLocation 按逗号解析。详见 docs/BUGFIX.md 1.38.37。
+    private String poiLocation;
 
     @TableField("poi_address")
     private String poiAddress;

@@ -78,7 +78,11 @@ class InitSqlPlanningTasksColumnsTest {
     void schemaShouldNotPutSpatialIndexOnNullableColumn() {
         String block = tableBlock(read(SCHEMA), "activities");
 
-        assertThat(block).contains("`poi_location` POINT");   // 列本身保留
-        assertThat(block).doesNotContain("SPATIAL INDEX");    // 但可空列上不能有空间索引
+        // 列本身必须在，但类型要与实体口径一致：Activity.poiLocation 是 String，
+        // 内容是「lat,lng」。曾经这里写成 POINT SRID 4326（ISSUE-037 的漂移），
+        // 于是字符串写 GEOMETRY 列被 MySQL 拒绝、读回来是实体解析不了的二进制。
+        assertThat(block).contains("`poi_location` VARCHAR(100)");
+        assertThat(block).doesNotContain("`poi_location` POINT");
+        assertThat(block).doesNotContain("SPATIAL INDEX");    // 可空列上不能有空间索引
     }
 }

@@ -11,6 +11,85 @@ TripForge 的所有 Bug 修复都会记录在此文件中。
 
 ---
 
+## [1.38.37] - 2026-10-13
+
+### 修复 P1 数据-一致性缺陷 ISSUE-037：init-sql 与实体双向漂移（缺 2 张表 / 缺 3 个 version 列 / 几何列三方口径不一致）
+
+- **问题描述**：`init-sql/*.sql` 是全新环境的唯一建库来源，但它与 Java 实体早已各走各的：
+  1. `Notification` / `GeocodeCache` 两个实体存在且线上库有表，**四个 SQL 脚本里连一句 DDL 都没有**
+     （线上是手工建的）。按脚本全新建库后通知列表 / 未读数 / 标记已读 / WebSocket 写历史
+     一律 `ERROR 1146`；地理编码缓存同理，退化为每次规划都打高德、QPS 打满限流。
+  2. `users` / `trips` / `trip_versions` 三张表都没有 `version` 列，而 `User` / `Trip` /
+     `TripVersion` 三个实体都声明了 `@TableField("version")`。MyBatis-Plus 生成的
+     SELECT/UPDATE 必带该列 → 全新建库后注册 / 登录 / 行程查询全部
+     `Unknown column 'version'`。线上虽有该列，类型却是 int / bigint / int 三种。
+  3. `activities.poi_location`、`user_preferences.home|work_location` 实体是 `String`，
+     DDL 却是 `POINT SRID 4326`。字符串写 GEOMETRY 列被 MySQL 拒绝，读回来是
+     实体解析不了的二进制 —— **两侧都不成立**。
+
+- **原因分析**：
+  1. **没有"脚本 → 真实执行"的回路**。init-sql 只在全新 volume 时被执行，而开发环境
+     一直复用既有库，脚本错了也发现不了；等有人重建环境时已经是 ERROR 1060 / 1146 连发。
+     同类缺陷此前在 ISSUE-012 / ISSUE-013 已经踩过两轮，只是守卫只覆盖了
+     `planning_tasks` 一张表，其余表依旧裸奔。
+  2. **"先有实体、后有表"的反向依赖被忽略了**。缺表 / 缺列**不导致编译失败**，
+     MyBatis-Plus 又是运行期拼 SQL，类型检查完全查不出来 —— 只能靠"脚本与实体对账"发现。
+  3. **注释会骗人**：实体上写着 `// WKT POINT`，但真正的使用者是
+     `ResultPersistService#toActivityMap`（写 `lat + "," + lng`）与
+     `PlanningOrchestrator#parseLocation`（按逗号切成 `[lat, lng]`）——
+     约定格式其实是 **`lat,lng` 逗号串**。若照注释把迁移写成转 WKT，
+     `parseLocation` 切不出逗号会返回 null，**坐标在规划侧静默丢失，迁移却照样"成功"**。
+     这类"照着注释修反而更糟"的坑，比原始缺陷更难发现。
+
+- **修复方案**：
+  1. `01_schema.sql` 补 `notifications` / `geocode_cache` 两张表的完整 DDL。列定义与线上
+     现存表对齐，索引按 `NotificationRepository`（`WHERE user_id=? AND read=?`、
+     `ORDER BY created_at DESC`）与 `GeocodeCacheRepository`（`WHERE query_hash=? AND source=?`）
+     的真实查询补齐。
+  2. `01_schema.sql` 给 `users` / `trips` / `trip_versions` 补 `version BIGINT NOT NULL DEFAULT 0`。
+  3. 三个几何列统一改为 `VARCHAR(100)`，按实体口径存 `lat,lng`；
+     `pois.location` 保持 `POINT`（该表无 `@TableName` 实体映射，且有 SPATIAL INDEX）。
+  4. `04_migration_20260926.sql` 新增两个幂等过程，让**存量漂移库**也能收敛：
+     - `tp_ensure_column`：列不存在则 ADD，存在但类型不符则 MODIFY，符合则空操作。
+     - `tp_convert_point_to_latlng`：**不能直接 MODIFY** —— MySQL 会拿 GEOMETRY 既有二进制
+       当字符串校验，只要表里已有坐标就 `ERROR 1366`，迁移中断且库停在半吊子状态。
+       正确顺序：建临时列 → `CONCAT(ROUND(ST_X()), ',', ROUND(ST_Y()))` 转 `lat,lng`
+       → 删旧列 → 改名。`ROUND(...,6)` 用于消掉 `ST_Y` 的浮点尾差
+       （`120.15357599999999`）。
+  5. `03_test_data.sql`：activities 的坐标从 `ST_PointFromText('POINT(...)')`
+     改成 `'lat,lng'` 字符串；pois 那段本来就是空间列，保持不动。
+  6. 纠正 `Activity` / `UserPreference` 上误导性的 `// WKT POINT` 注释。
+
+- **验证方式**：
+  1. **新增静态守卫** `common-module/src/test/java/com/tripplanner/common/schema/SchemaEntityConsistencyTest`
+     （5 项）：解析 `init-sql/*.sql` 里 CREATE TABLE 的字段区 + `tp_add_column_if_absent` /
+     `tp_ensure_column` / `tp_convert_point_to_latlng` 三个补列过程的最终形态，
+     与全库所有 `@TableName` 实体的 `@TableField` / `@TableId` **逐个对账**，
+     缺表 / 缺列 / 类型不一致立刻变红。这是本类缺陷的通用回归网 ——
+     以后任何"实体加了字段、建表脚本忘了加"都会被抓住。
+  2. **`scripts/verify-init-sql.sh` 增加第 3 段**：在一次性库上用修复前的 01/02/03 建库，
+     再人为制造「缺表 / 缺 version 列 / poi_location 是 POINT 且已有坐标数据」的
+     线上漂移态，只跑 04 migration，断言收敛结果为
+     `11 张表 / 2 张新表 / 7 个 bigint version / 3 个 varchar 几何列 /
+     样例坐标 30.244752,120.153576`。最后一项专门防"迁移成功但坐标语义丢失"。
+  3. **反向验证**：把 `init-sql/` 还原到 HEAD（含缺失的表与列、POINT 口径），
+     5 项守卫全部变红，且每条失败原因都指向对应的真实缺失；恢复后 5/5 全绿。
+  4. 全仓 `mvn -o test` **BUILD SUCCESS，705 全绿**
+     （common 99 / auth 94 / trip 153 / plan 124 / worker 77 / notification 83 / gateway 75）。
+
+- **遗留**：
+  1. **既有守卫 `InitSqlPlanningTasksColumnsTest.schemaShouldNotPutSpatialIndexOnNullableColumn`
+     被本修复撞红**。该测试的 DisplayName 讲的是"可空列不得建 SPATIAL INDEX"，
+     但里面夹了一条 `contains("`poi_location` POINT")` 的类型断言，与本 issue 的收敛结论直接冲突。
+     已保留原不变量（不得有 SPATIAL INDEX），把类型断言改为 `VARCHAR(100)` 并补一条
+     `doesNotContain("`poi_location` POINT")`，守卫强度不降反升。
+  2. `activities.poi_location` 的**坐标顺序缺少统一约定**：测试数据写的是 `(lat lng)`，
+     而 `ResultPersistService` 写的是 `lat + "," + lng`，两者恰好一致；但历史上
+     `pois` 表里的写法与 WKT 标准 `(lng lat)` 相反，容易再踩。建议另开 issue
+     统一收敛到「lat,lng」并在实体上加校验。
+  3. `notifications` / `geocode_cache` 两张表的索引是按当前 repository 的查询推断补齐的，
+     未做真实数据量下的执行计划验证。
+
 ## [1.38.36] - 2026-10-12
 
 ### 修复 P1 前端-功能缺陷 ISSUE-036：通知『查看全部』跳到不存在的路由，且全站无 404 兜底

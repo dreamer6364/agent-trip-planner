@@ -11,6 +11,46 @@ TripForge 的所有重要变更都会记录在此文件中。
 
 ---
 
+## [1.38.37] - 2026-10-13
+
+### 功能修复（ISSUE-037，P1）：init-sql 与实体双向漂移 —— 缺 2 张表、缺 3 个 version 列、几何列口径三方不一致
+
+- **补上两张完全缺失的表**：`notifications` 与 `geocode_cache` 此前在 01/02/03/04 四个脚本里
+  **连一句 DDL 都没有**，而 `Notification` / `GeocodeCache` 实体是存在的（线上库手工建）。
+  按 init-sql 全新建库后，通知列表 / 未读数 / 标记已读 / WebSocket 写历史一律
+  `ERROR 1146 Table 'trip_planner.notifications' doesn't exist`；地理编码缓存同理，
+  表现为每次规划都打高德、QPS 打满限流。列定义与线上现存表对齐，索引按
+  `NotificationRepository` / `GeocodeCacheRepository` 的真实查询补齐。
+- **补上 3 个缺失的乐观锁列**：`users` / `trips` / `trip_versions` 三张表此前都没有 `version`，
+  而 `User` / `Trip` / `TripVersion` 三个实体都声明了 `@TableField("version")`。
+  MyBatis-Plus 生成的 SELECT/UPDATE 必带该列 → 全新建库后注册 / 登录 / 行程查询全部
+  `Unknown column 'version'`。线上虽有该列，类型却是 int / bigint / int 三种，
+  统一 `MODIFY` 成 `BIGINT`。
+- **几何列口径收敛**：`activities.poi_location`、`user_preferences.home|work_location`
+  实体是 `String`，DDL 却是 `POINT SRID 4326`。字符串写 GEOMETRY 列会被 MySQL 拒绝
+  （`Cannot get geometry object from data you send to the GEOMETRY field`），
+  读回来则是一段实体解析不了的二进制 —— **两侧都不成立**。统一按真正使用者（Java 实体）
+  的口径改为 `VARCHAR(100)`。
+  - 顺带纠正一处**注释误导**：实体上写的 `// WKT POINT` 是错的。真正的格式是
+    `lat,lng` 逗号串 —— `ResultPersistService#toActivityMap` 写 `lat + "," + lng`，
+    `PlanningOrchestrator#parseLocation` 按逗号切成 `[lat, lng]`。测试数据里的
+    `ST_PointFromText('POINT(...)')` 也据此改成 `'lat,lng'`。
+  - `pois.location` 保持 `POINT` —— 该表无 `@TableName` 实体映射，且有 SPATIAL INDEX。
+- **04 迁移新增两个幂等过程**：`tp_ensure_column`（类型不符则 MODIFY，幂等）与
+  `tp_convert_point_to_latlng` —— 后者**不能直接 MODIFY**，MySQL 会拿 GEOMETRY 既有二进制
+  当字符串校验，只要表里已有坐标就 `ERROR 1366`、迁移中断且库停在半吊子状态；
+  正确顺序是：建临时列 → `CONCAT(ROUND(ST_X()), ',', ROUND(ST_Y()))` 转 `lat,lng`
+  → 删旧列 → 改名。**转换目标必须是 `lat,lng` 而非 WKT**，否则 `parseLocation`
+  切不出逗号返回 null、坐标在规划时静默丢失，迁移却照样"成功"。
+- **新增静态守卫** `common-module/.../SchemaEntityConsistencyTest`（5 项）：把
+  `init-sql/*.sql` 里 CREATE TABLE + 两个补列过程的最终形态，与所有 `@TableName`
+  实体的 `@TableField` / `@TableId` 逐个对账，缺表缺列立刻变红 —— 本类缺陷的通用回归网。
+- **`scripts/verify-init-sql.sh` 增加第 3 段**：在一次性库上人为制造「缺表 / 缺 version 列 /
+  poi_location 是 POINT 且已有坐标数据」的线上漂移态，只跑 04 migration，断言收敛结果。
+- 既有守卫 `InitSqlPlanningTasksColumnsTest.schemaShouldNotPutSpatialIndexOnNullableColumn`
+  里夹了一条 `contains("`poi_location` POINT")` 的类型断言，与本 issue 的收敛结论冲突，
+  已保留原「可空列不得有 SPATIAL INDEX」不变量、把类型断言改为 `VARCHAR(100)`。
+
 ## [1.38.36] - 2026-10-12
 
 ### 功能修复（ISSUE-036，P1）：通知『查看全部』跳到不存在的路由，且全站无 404 兜底

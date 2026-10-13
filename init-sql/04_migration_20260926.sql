@@ -8,6 +8,10 @@
 --      => plan-service task progress endpoints would 500
 --   3) planning_tasks 缺 retry_count / updated_at / version 三列（ISSUE-013），
 --      => MetaObjectHandler 写 updated_at 时 Unknown column，updateById 必炸
+--   4) ISSUE-037：notifications / geocode_cache 两张表从未出现在 init-sql 里；
+--      users / trips / trip_versions 缺 version 列（实体全都声明了 @TableField("version")）；
+--      activities.poi_location 与 user_preferences.home|work_location 在 DDL 里是 POINT
+--      而实体是 String（内容为「lat,lng」）。第 5 节同时覆盖全新库与存量漂移库。
 --
 -- 幂等性说明（ISSUE-012）：
 --   本文件挂在 docker-entrypoint-initdb.d 下，全新环境会与 01_schema.sql
@@ -43,6 +47,101 @@ BEGIN
         PREPARE tp_stmt FROM @tp_sql;
         EXECUTE tp_stmt;
         DEALLOCATE PREPARE tp_stmt;
+    END IF;
+END $$
+DELIMITER ;
+
+-- 补列 + 对齐类型：列缺失则 ADD，存在但 DATA_TYPE 与期望不符则 MODIFY。
+-- ISSUE-037：同一逻辑列在不同库里三种类型（int / bigint / point），仅靠 ADD COLUMN
+-- 守不住 —— 全新库已有正确类型不会重建，存量库的类型漂移必须显式 MODIFY 才会收敛。
+DROP PROCEDURE IF EXISTS `tp_ensure_column`;
+DELIMITER $$
+CREATE PROCEDURE `tp_ensure_column`(
+    IN p_table     VARCHAR(64),
+    IN p_column    VARCHAR(64),
+    IN p_want_type VARCHAR(32),
+    IN p_ddl       TEXT
+)
+BEGIN
+    DECLARE v_cur_type VARCHAR(32) DEFAULT NULL;
+
+    SELECT `DATA_TYPE` INTO v_cur_type
+    FROM `information_schema`.`COLUMNS`
+    WHERE `TABLE_SCHEMA` = DATABASE()
+      AND `TABLE_NAME`   = p_table
+      AND `COLUMN_NAME`  = p_column;
+
+    IF v_cur_type IS NULL THEN
+        SET @tp_sql = CONCAT('ALTER TABLE `', p_table, '` ADD COLUMN ', p_ddl);
+    ELSEIF LOWER(v_cur_type) <> LOWER(p_want_type) THEN
+        SET @tp_sql = CONCAT('ALTER TABLE `', p_table, '` MODIFY COLUMN ', p_ddl);
+    ELSE
+        SET @tp_sql = NULL;
+    END IF;
+
+    IF @tp_sql IS NOT NULL THEN
+        PREPARE tp_stmt FROM @tp_sql;
+        EXECUTE tp_stmt;
+        DEALLOCATE PREPARE tp_stmt;
+        SET @tp_sql = NULL;
+    END IF;
+END $$
+DELIMITER ;
+
+-- POINT -> VARCHAR("lat,lng") 转换（ISSUE-037）
+--
+-- 不能直接 MODIFY COLUMN：MySQL 会把既有的 GEOMETRY 二进制当字符串校验，
+-- 只要表里已经有坐标数据就报 ERROR 1366 Incorrect string value —— 迁移中断，
+-- 且这条 ALTER 之前的所有步骤已经提交，库停在半吊子状态。
+--
+-- 正确顺序是：新建临时列 -> 把坐标转成实体本来就期望的 "lat,lng" -> 删旧列 -> 改名。
+--
+-- 为什么是 "lat,lng" 而不是 WKT：实体注释写的 "WKT POINT" 是**错的**。真正的使用者
+-- 是 `ResultPersistService#toActivityMap`（写 `lat + "," + lng`）与
+-- `PlanningOrchestrator#parseLocation`（按逗号切成 [lat, lng]）—— 两侧约定的
+-- 都是逗号串。若这里转成 `POINT(30.24 120.15)`，parseLocation 切不出逗号会返回
+-- null，坐标在规划侧直接丢掉：迁移「成功」了但数据语义丢了，比报错更难发现。
+-- ROUND(...,6) 是为了消掉 ST_Y 的浮点尾差（120.15357599999999）。
+DROP PROCEDURE IF EXISTS `tp_convert_point_to_latlng`;
+DELIMITER $$
+CREATE PROCEDURE `tp_convert_point_to_latlng`(
+    IN p_table  VARCHAR(64),
+    IN p_column VARCHAR(64)
+)
+BEGIN
+    DECLARE v_cur_type VARCHAR(32) DEFAULT NULL;
+    DECLARE v_tmp      VARCHAR(70);
+
+    SELECT `DATA_TYPE` INTO v_cur_type
+    FROM `information_schema`.`COLUMNS`
+    WHERE `TABLE_SCHEMA` = DATABASE()
+      AND `TABLE_NAME`   = p_table
+      AND `COLUMN_NAME`  = p_column;
+
+    IF v_cur_type IS NULL THEN
+        SET @tp_sql = CONCAT('ALTER TABLE `', p_table, '` ADD COLUMN `', p_column,
+                             '` VARCHAR(100) NULL');
+        PREPARE tp_stmt FROM @tp_sql; EXECUTE tp_stmt; DEALLOCATE PREPARE tp_stmt;
+        SET @tp_sql = NULL;
+
+    ELSEIF LOWER(v_cur_type) IN ('point', 'geometry', 'linestring', 'polygon', 'geomcollection') THEN
+        SET v_tmp = CONCAT(p_column, '_wkt_tmp');
+
+        SET @tp_sql = CONCAT('ALTER TABLE `', p_table, '` ADD COLUMN `', v_tmp, '` VARCHAR(100) NULL');
+        PREPARE tp_stmt FROM @tp_sql; EXECUTE tp_stmt; DEALLOCATE PREPARE tp_stmt;
+
+        SET @tp_sql = CONCAT('UPDATE `', p_table, '` SET `', v_tmp, '` = CONCAT(ROUND(ST_X(`',
+                             p_column, '`), 6), \',\', ROUND(ST_Y(`', p_column,
+                             '`), 6)) WHERE `', p_column, '` IS NOT NULL');
+        PREPARE tp_stmt FROM @tp_sql; EXECUTE tp_stmt; DEALLOCATE PREPARE tp_stmt;
+
+        SET @tp_sql = CONCAT('ALTER TABLE `', p_table, '` DROP COLUMN `', p_column, '`');
+        PREPARE tp_stmt FROM @tp_sql; EXECUTE tp_stmt; DEALLOCATE PREPARE tp_stmt;
+
+        SET @tp_sql = CONCAT('ALTER TABLE `', p_table, '` CHANGE COLUMN `', v_tmp, '` `', p_column,
+                             '` VARCHAR(100) NULL');
+        PREPARE tp_stmt FROM @tp_sql; EXECUTE tp_stmt; DEALLOCATE PREPARE tp_stmt;
+        SET @tp_sql = NULL;
     END IF;
 END $$
 DELIMITER ;
@@ -107,6 +206,83 @@ CALL `tp_add_column_if_absent`('planning_tasks', 'version',
 CALL `tp_add_column_if_absent`('activities', 'slogan',
     "`slogan` VARCHAR(500) NULL COMMENT '活动个性化签名（由 SloganService 生成）'");
 
+-- ---- 5. ISSUE-037：init-sql 与实体双向漂移
+--
+--         5.1 notifications / geocode_cache 两张表在 init-sql 里从未出现过，线上是手工建的 ——
+--             按脚本全新建库后通知与地理编码缓存直接 ERROR 1146。01_schema.sql 已补 DDL，
+--             这里用 CREATE TABLE IF NOT EXISTS 兼容只跑旧 01 的存量库（表已存在则跳过）。
+
+CREATE TABLE IF NOT EXISTS `notifications` (
+    `id` CHAR(36) PRIMARY KEY DEFAULT (UUID()),
+    `user_id` CHAR(36) NOT NULL COMMENT '接收用户',
+    `type` VARCHAR(30) NOT NULL COMMENT 'PROGRESS, COMPLETED, FAILED, REPLAN_COMPLETED, REPLAN_FAILED, SYSTEM, SHARE',
+    `title` VARCHAR(200) NOT NULL,
+    `content` TEXT NULL,
+    `data` JSON NULL COMMENT 'JSON 扩展数据',
+    `read` BOOLEAN NOT NULL DEFAULT FALSE COMMENT '是否已读',
+    `priority` VARCHAR(20) NOT NULL DEFAULT 'normal' COMMENT 'low, normal, high, urgent',
+    `version` BIGINT NOT NULL DEFAULT 0 COMMENT '乐观锁版本号',
+    `created_at` TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    `updated_at` TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
+    INDEX `idx_user_read` (`user_id`, `read`),
+    INDEX `idx_user_created` (`user_id`, `created_at` DESC)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='通知表';
+
+CREATE TABLE IF NOT EXISTS `geocode_cache` (
+    `id` CHAR(36) PRIMARY KEY DEFAULT (UUID()),
+    `query_hash` CHAR(64) NOT NULL COMMENT 'SHA256(query + source)，缓存命中键',
+    `query_text` VARCHAR(500) NOT NULL,
+    `source` VARCHAR(20) NOT NULL COMMENT 'amap, baidu',
+    `formatted_address` VARCHAR(500) NULL,
+    `location` VARCHAR(100) NULL COMMENT '坐标（lat,lng）',
+    `province` VARCHAR(100) NULL,
+    `city` VARCHAR(100) NULL,
+    `district` VARCHAR(100) NULL,
+    `poi_type` VARCHAR(100) NULL,
+    `confidence` DOUBLE NULL,
+    `raw_response` JSON NULL COMMENT '原始响应 JSON',
+    `version` BIGINT NOT NULL DEFAULT 0 COMMENT '乐观锁版本号',
+    `created_at` TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    `updated_at` TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
+    UNIQUE KEY `uk_query_hash` (`query_hash`),
+    INDEX `idx_source_updated` (`source`, `updated_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='地理编码缓存表';
+
+--         5.2 version 乐观锁列：users / trips / trip_versions 三张表此前一列都没有，
+--             而 User / Trip / TripVersion 三个实体都声明了 @TableField("version") ——
+--             MyBatis-Plus 的 SELECT/UPDATE 会带上它，缺列时注册/登录/行程查询全部
+--             Unknown column 'version'。线上虽已有该列，类型却是 int / bigint / int 三种，
+--             这里统一 MODIFY 成 BIGINT，让三者口径一致。
+
+CALL `tp_ensure_column`('users', 'version', 'bigint',
+    "`version` BIGINT NOT NULL DEFAULT 0 COMMENT '乐观锁版本号（User.version）'");
+CALL `tp_ensure_column`('trips', 'version', 'bigint',
+    "`version` BIGINT NOT NULL DEFAULT 0 COMMENT '乐观锁版本号（Trip.version）'");
+CALL `tp_ensure_column`('trip_versions', 'version', 'bigint',
+    "`version` BIGINT NOT NULL DEFAULT 0 COMMENT '乐观锁版本号（TripVersion.version）'");
+
+--         5.3 几何列口径统一：Activity.poiLocation / UserPreference.home|workLocation 实体类型
+--             都是 String，可 activities.poi_location 在 DDL 里是 POINT SRID 4326，
+--             user_preferences 的两个位置列同样。字符串写 GEOMETRY 列会被 MySQL 拒绝
+--             （Cannot get geometry object from data you send to the GEOMETRY field），
+--             读回来则是一段实体无法解析的二进制 —— 两侧都不成立，统一按其真正使用者
+--             （Java 实体）的口径改为 VARCHAR(100)。全库并无任何空间函数查询这些列。
+--             注：`pois`.`location` 保持 POINT —— 那张表没有对应的 @TableName 实体，且有 SPATIAL INDEX。
+--
+--             注意：**不能直接 MODIFY COLUMN**。MySQL 会把 GEOMETRY 列的既有二进制当字符串
+--             校验，只要表里已经有坐标数据就报 ERROR 1366 Incorrect string value ——
+--             迁移中断，且这条 ALTER 之前的步骤都已提交，库停在一半。因此走
+--             `tp_convert_point_to_latlng`：新建临时列 -> 坐标转 "lat,lng" -> 删旧列 -> 改名。
+--             注意转换目标必须是 "lat,lng" 而非 WKT：worker 侧
+--             `PlanningOrchestrator#parseLocation` 是按逗号切的，转成
+--             `POINT(lat lng)` 会让它返回 null，坐标在规划时静默丢失。
+
+CALL `tp_convert_point_to_latlng`('activities', 'poi_location');
+CALL `tp_convert_point_to_latlng`('user_preferences', 'home_location');
+CALL `tp_convert_point_to_latlng`('user_preferences', 'work_location');
+
 DROP PROCEDURE IF EXISTS `tp_add_column_if_absent`;
+DROP PROCEDURE IF EXISTS `tp_ensure_column`;
+DROP PROCEDURE IF EXISTS `tp_convert_point_to_latlng`;
 
 SELECT 'Schema migration 20260926 applied (idempotent).' AS message;

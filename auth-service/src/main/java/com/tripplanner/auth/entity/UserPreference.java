@@ -39,10 +39,10 @@ public class UserPreference {
     private Boolean accessibility;
 
     @TableField("home_location")
-    private String homeLocation; // WKT POINT
+    private String homeLocation; // 「lat,lng」逗号串，与 Activity.poiLocation 同口径
 
     @TableField("work_location")
-    private String workLocation; // WKT POINT
+    private String workLocation; // 「lat,lng」逗号串，与 Activity.poiLocation 同口径
 
     @TableField("preferred_transport_modes")
     private String preferredTransportModes; // JSON

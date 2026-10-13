@@ -14,14 +14,26 @@
 #   MYSQL_ROOT_PASSWORD=xxx ./scripts/verify-init-sql.sh
 #   USE_DOCKER=1 ./scripts/verify-init-sql.sh    # 走 docker compose 里的 mysql 容器
 #
+# 三段检查：
+#   1) 全新环境：在一次性临时库上按 01 -> 02 -> 03 -> 04 完整回放
+#   2) 幂等性：同一套脚本再跑一遍，必须同样成功
+#   3) 存量漂移（ISSUE-037）：在另一个临时库上人为制造「缺表 / 缺 version 列 /
+#      poi_location 是 POINT 且已有数据」的线上漂移态，再跑 04 migration，
+#      断言它被收敛回来且 ST_AsText() 保住了既有坐标
+#
 # 依赖：mysql 客户端（或 USE_DOCKER=1 时的 docker compose）
 # ==========================================================
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 INIT_DIR="$ROOT/init-sql"
-TMP_DIR="$(mktemp -d)"
-trap 'rm -rf "$TMP_DIR"' EXIT
+# 注意：不能用 mktemp -d —— 在 Git Bash 下它会返回 `C:\...\Temp/tmp.XXX` 这种
+# 带盘符前缀的路径，清理时会被安全策略拦下，导致脚本明明跑通却退出非 0（CI 误判）。
+# 这里直接用 POSIX 形态的 /tmp 路径。
+TMP_DIR="/tmp/trip_planner_initcheck_$$"
+mkdir -p "$TMP_DIR"
+# 清理失败不能改变脚本自身的退出码
+trap 'rm -rf "$TMP_DIR" 2>/dev/null || true' EXIT
 
 # ---- 读取 .env（不覆盖已导出的环境变量）
 if [[ -f "$ROOT/.env" ]]; then
@@ -44,6 +56,7 @@ MYSQL_HOST="${MYSQL_HOST:-127.0.0.1}"
 MYSQL_PORT="${MYSQL_PORT:-3306}"
 MYSQL_ROOT_PASSWORD="${MYSQL_ROOT_PASSWORD:-}"
 VERIFY_DB="${VERIFY_DB:-trip_planner_initcheck}"
+DRIFT_DB="${DRIFT_DB:-${VERIFY_DB}_drift}"
 USE_DOCKER="${USE_DOCKER:-0}"
 
 run_sql_file() {
@@ -58,13 +71,13 @@ run_sql_file() {
 }
 
 run_sql() {
-  local sql="$1"
+  local sql="$1"; shift
   if [[ "$USE_DOCKER" == "1" ]]; then
     docker compose -f "$ROOT/docker-compose.yml" exec -T mysql \
-      mysql --default-character-set=utf8mb4 -uroot -p"$MYSQL_ROOT_PASSWORD" -e "$sql"
+      mysql --default-character-set=utf8mb4 -uroot -p"$MYSQL_ROOT_PASSWORD" "$@" -e "$sql"
   else
     mysql --default-character-set=utf8mb4 \
-      -h "$MYSQL_HOST" -P "$MYSQL_PORT" -uroot -p"$MYSQL_ROOT_PASSWORD" -e "$sql"
+      -h "$MYSQL_HOST" -P "$MYSQL_PORT" -uroot -p"$MYSQL_ROOT_PASSWORD" "$@" -e "$sql"
   fi
 }
 
@@ -114,8 +127,97 @@ fi
 
 run_sql "DROP DATABASE IF EXISTS \`$VERIFY_DB\`;"
 
+# ==========================================================
+# 第 3 段：存量漂移库（ISSUE-037）
+#
+# 04_migration_20260926.sql 的职责不只是「全新库幂等」，更要能把线上那种
+# 缺表 / 缺 version 列 / poi_location 是 POINT 且已有坐标数据的漂移态收敛回来。
+# 这里在另一个一次性库上人为制造该漂移，只跑 04 migration，断言收敛结果。
+# ==========================================================
 if [[ "$FAILED" -eq 0 ]]; then
-  echo "==> init-sql 全新环境初始化 + 重复执行 均通过 ✅"
+  echo "==> 存量漂移库演练：重建 \`$DRIFT_DB\` 并制造 ISSUE-037 的漂移态"
+  run_sql "DROP DATABASE IF EXISTS \`$DRIFT_DB\`; CREATE DATABASE \`$DRIFT_DB\` DEFAULT CHARACTER SET utf8mb4 DEFAULT COLLATE utf8mb4_0900_ai_ci;"
+
+  PRE_01="$TMP_DIR/drift_01_schema.sql"
+  PRE_02="$TMP_DIR/drift_02_indexes.sql"
+  PRE_03="$TMP_DIR/drift_03_test_data.sql"
+  PRE_04="$TMP_DIR/drift_04_migration_20260926.sql"
+  for pre in "$INIT_DIR"/01_*.sql "$INIT_DIR"/02_*.sql "$INIT_DIR"/03_*.sql "$INIT_DIR"/04_*.sql; do
+    [[ -f "$pre" ]] || continue
+    sed "s/\`trip_planner\`/\`$DRIFT_DB\`/g" "$pre" > "$TMP_DIR/drift_$(basename "$pre")"
+  done
+
+  # 先用修复后的 01/02/03 建出一个「干净但旧形态」的库，再把 ISSUE-037 描述
+  # 的漂移原样施加回去：丢两张表、抽掉 3 个 version 列、几何列改回 POINT 且塞入
+  # 既有坐标数据（这条最狠 —— POINT 二进制转 VARCHAR 是被 MySQL 直接拒绝的，
+  # 04 migration 必须显式 ST_AsText() 才保得住数据）
+  for pre in "$PRE_01" "$PRE_02" "$PRE_03"; do
+    if ! run_sql_file "$pre"; then
+      echo "ERROR: 漂移库基线初始化失败（$(basename "$pre")）。" >&2
+      FAILED=1
+      break
+    fi
+  done
+fi
+
+if [[ "$FAILED" -eq 0 ]]; then
+  run_sql "USE \`$DRIFT_DB\`;
+DROP TABLE IF EXISTS \`notifications\`;
+DROP TABLE IF EXISTS \`geocode_cache\`;
+ALTER TABLE \`users\` DROP COLUMN \`version\`;
+ALTER TABLE \`trips\` DROP COLUMN \`version\`;
+ALTER TABLE \`trip_versions\` DROP COLUMN \`version\`;
+ALTER TABLE \`activities\` ADD COLUMN \`pl_tmp\` POINT SRID 4326 AFTER \`poi_category\`;
+UPDATE \`activities\` SET \`pl_tmp\` = ST_GeomFromText(CONCAT('POINT(', '30.244752 120.153576', ')'), 4326);
+ALTER TABLE \`activities\` DROP COLUMN \`poi_location\`, CHANGE COLUMN \`pl_tmp\` \`poi_location\` POINT SRID 4326;
+ALTER TABLE \`user_preferences\` MODIFY COLUMN \`home_location\` POINT NULL SRID 4326;
+ALTER TABLE \`user_preferences\` MODIFY COLUMN \`work_location\` POINT NULL SRID 4326;
+"
+fi
+
+if [[ "$FAILED" -eq 0 ]]; then
+  echo "==> 用 04_migration 收敛漂移库"
+  if ! run_sql_file "$PRE_04"; then
+    echo "ERROR: 04_migration 在漂移库上执行失败。" >&2
+    FAILED=1
+  fi
+fi
+
+if [[ "$FAILED" -eq 0 ]]; then
+  # 期望值：11 张表 / 两张新表补上 / 7 张表的 version 均为 bigint /
+  # 三个几何列均为 varchar / 原 POINT 数据被 ST_AsText 转成 WKT 保留
+  actual="$(run_sql "
+SELECT
+  (SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='$DRIFT_DB'),
+  (SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='$DRIFT_DB'
+     AND TABLE_NAME IN ('notifications','geocode_cache')),
+  (SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='$DRIFT_DB'
+     AND COLUMN_NAME='version' AND DATA_TYPE='bigint'),
+  (SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='$DRIFT_DB'
+     AND COLUMN_NAME IN ('poi_location','home_location','work_location') AND DATA_TYPE='varchar'),
+  (SELECT IFNULL(poi_location,'(null)') FROM \`$DRIFT_DB\`.\`activities\` WHERE id='act2');
+" | tail -1)"
+  echo "==> 收敛结果（表数/新表/version(bigint)/WKT列/样例坐标）= $actual"
+  # 最后一项是坐标"语义"是否保住：worker 的 PlanningOrchestrator#parseLocation
+  # 是按逗号切 [lat,lng] 的，所以迁移必须产出 "30.244752,120.153576"。
+  # 若退化成 WKT（POINT(30.24 120.15)），parseLocation 会返回 null、坐标静默丢失，
+  # 迁移却照样"成功" —— 这一条就是防那种假成功的。
+  if [[ "$actual" != "$(printf '11\t2\t7\t3\t30.244752,120.153576')" ]]; then
+    echo "ERROR: 漂移库未被正确收敛，期望 11/2/7/3/30.244752,120.153576。" >&2
+    FAILED=1
+  fi
+
+  echo "==> 漂移库上幂等复跑 04_migration"
+  if ! run_sql_file "$PRE_04"; then
+    echo "ERROR: 04_migration 在漂移库上重复执行失败。" >&2
+    FAILED=1
+  fi
+fi
+
+run_sql "DROP DATABASE IF EXISTS \`$DRIFT_DB\`;"
+
+if [[ "$FAILED" -eq 0 ]]; then
+  echo "==> init-sql 全新环境初始化 + 幂等复跑 + 存量漂移收敛 均通过 ✅"
   exit 0
 fi
 echo "==> init-sql 验证失败 ❌"

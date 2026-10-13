@@ -24,6 +24,11 @@ CREATE TABLE IF NOT EXISTS `users` (
     `last_login_at` TIMESTAMP(6) NULL,
     `created_at` TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
     `updated_at` TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
+    -- ISSUE-037: User 实体声明了 @TableField("version")，MyBatis-Plus 生成的 SELECT/UPDATE
+    -- 都会带上该列，早期建表语句没有 -> 全新建库后登录/注册一律 Unknown column 'version'。
+    -- 线上该列是 int，与 trips/notifications 等的 bigint 不一致，统一为 BIGINT；
+    -- 存量库的类型对齐由 04_migration_20260926.sql 负责。
+    `version` BIGINT NOT NULL DEFAULT 0 COMMENT 'ISSUE-037 补：乐观锁版本号（User.version）',
     INDEX `idx_email` (`email`),
     INDEX `idx_status` (`status`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='用户表';
@@ -49,6 +54,9 @@ CREATE TABLE IF NOT EXISTS `trips` (
     `view_count` INT NOT NULL DEFAULT 0 COMMENT '查看次数',
     `created_at` TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
     `updated_at` TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
+    -- ISSUE-037: Trip 实体声明了 @TableField("version")，缺失会导致行程列表/详情查询
+    -- 直接 Unknown column 'version'（MyBatis-Plus 的 SELECT 带上所有 @TableField）。
+    `version` BIGINT NOT NULL DEFAULT 0 COMMENT 'ISSUE-037 补：乐观锁版本号（Trip.version）',
     INDEX `idx_user_created` (`user_id`, `created_at` DESC),
     INDEX `idx_status` (`status`),
     INDEX `idx_share_token` (`share_token`),
@@ -72,6 +80,9 @@ CREATE TABLE IF NOT EXISTS `trip_versions` (
     `solver_meta` JSON DEFAULT ('{}') COMMENT '求解器元数据：耗时、迭代次数、目标值等',
     `status` VARCHAR(20) NOT NULL DEFAULT 'draft' COMMENT 'draft, planning, completed, failed',
     `created_at` TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    -- ISSUE-037: TripVersion 实体声明了 @TableField("version")，缺失会让所有版本读写 500。
+    -- 线上该列是 int，统一取 BIGINT。
+    `version` BIGINT NOT NULL DEFAULT 0 COMMENT 'ISSUE-037 补：乐观锁版本号（TripVersion.version）',
     UNIQUE KEY `uk_trip_version` (`trip_id`, `version_num`),
     INDEX `idx_trip_version` (`trip_id`, `version_num` DESC),
     INDEX `idx_parent_version` (`parent_version_id`),
@@ -89,7 +100,11 @@ CREATE TABLE IF NOT EXISTS `activities` (
     `poi_id` CHAR(36) NULL COMMENT '关联 POI 表',
     `poi_name` VARCHAR(200) NOT NULL COMMENT '地点名称（冗余，避免连表）',
     `poi_category` VARCHAR(50) NULL COMMENT '地点分类',
-    `poi_location` POINT SRID 4326 COMMENT '地点坐标',
+    -- ISSUE-037: 三方不一致 —— 实体 Activity.poiLocation 是 String、线上实际是 varchar(100)，
+    -- 只有本文件写成 POINT SRID 4326。MyBatis-Plus 拿字符串去写 GEOMETRY 列会被 MySQL 拒绝
+    -- （Cannot get geometry object from data you send to the GEOMETRY field），读回来则是二进制。
+    -- 全库未使用任何空间函数，统一按实体口径取 VARCHAR(100)，内容为「lat,lng」。
+    `poi_location` VARCHAR(100) NULL COMMENT '地点坐标（lat,lng，如 39.90923,116.397428）',
     `poi_address` TEXT NULL COMMENT '地点地址',
     `activity_type` VARCHAR(20) NOT NULL COMMENT 'visit, meal, stay, transit, buffer',
     `priority` VARCHAR(20) NOT NULL COMMENT 'must, recommended, optional, excluded',
@@ -184,8 +199,11 @@ CREATE TABLE IF NOT EXISTS `user_preferences` (
     `intensity` VARCHAR(20) NOT NULL DEFAULT 'standard' COMMENT 'relaxed, standard, packed',
     `dietary_tags` JSON DEFAULT ('[]') COMMENT '饮食偏好标签',
     `accessibility` BOOLEAN NOT NULL DEFAULT FALSE COMMENT '无障碍需求',
-    `home_location` POINT NULL SRID 4326 COMMENT '家庭位置',
-    `work_location` POINT NULL SRID 4326 COMMENT '工作位置',
+    -- ISSUE-037: 与 activities.poi_location 同类漂移 —— UserPreference 的 home/workLocation
+    -- 实体类型是 String，这里却声明 POINT。看似能用（INSERT 会落到子类 mesh），
+    -- 实际 select 出来是一段无法解析的二进制，保存偏好再读回来必然失真。统一取 VARCHAR。
+    `home_location` VARCHAR(100) NULL COMMENT '家庭位置（lat,lng）',
+    `work_location` VARCHAR(100) NULL COMMENT '工作位置（lat,lng）',
     `preferred_transport_modes` JSON DEFAULT ('["transit", "walk"]') COMMENT '偏好交通方式顺序',
     `version` BIGINT DEFAULT NULL COMMENT '乐观锁版本号（UserPreference.version）',
     `updated_at` TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
@@ -225,6 +243,62 @@ CREATE TABLE IF NOT EXISTS `system_configs` (
     `created_at` TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
     `updated_at` TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='系统配置表';
+
+-- ==========================================
+-- 10. 通知表
+--
+-- ISSUE-037：本表此前在四个 SQL 脚本里都没有 DDL，而 Notification 实体声明了
+-- @TableName("notifications") —— 线上库是手工建的。按 init-sql 全新建库后
+-- 通知列表/未读数/标记已读全部 ERROR 1146 Table 'trip_planner.notifications'
+-- doesn't exist；WebSocket 推送写历史同样失败。
+-- 列定义与线上现存表保持一致，索引按 NotificationRepository 的实际查询补齐。
+-- ==========================================
+CREATE TABLE IF NOT EXISTS `notifications` (
+    `id` CHAR(36) PRIMARY KEY DEFAULT (UUID()),
+    `user_id` CHAR(36) NOT NULL COMMENT '接收用户',
+    `type` VARCHAR(30) NOT NULL COMMENT 'PROGRESS, COMPLETED, FAILED, REPLAN_COMPLETED, REPLAN_FAILED, SYSTEM, SHARE',
+    `title` VARCHAR(200) NOT NULL,
+    `content` TEXT NULL,
+    `data` JSON NULL COMMENT 'JSON 扩展数据',
+    -- `read` 是 MySQL 关键字（非保留），必须反引号包裹，否则部分 SQL 解析器会失败
+    `read` BOOLEAN NOT NULL DEFAULT FALSE COMMENT '是否已读',
+    `priority` VARCHAR(20) NOT NULL DEFAULT 'normal' COMMENT 'low, normal, high, urgent',
+    `version` BIGINT NOT NULL DEFAULT 0 COMMENT '乐观锁版本号（Notification.@Version）',
+    `created_at` TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    `updated_at` TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
+    -- countUnreadByUserId / findUnreadByUserId：WHERE user_id = ? AND `read` = false
+    INDEX `idx_user_read` (`user_id`, `read`),
+    -- findByUserId / deleteOldNotifications：WHERE user_id = ? ORDER BY created_at DESC
+    INDEX `idx_user_created` (`user_id`, `created_at` DESC)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='通知表';
+
+-- ==========================================
+-- 11. 地理编码缓存表
+--
+-- ISSUE-037：同 notifications —— GeocodeCache 实体存在、DDL 全缺。
+-- 全新建库后每次地理编码都要打高德（缓存写不进去必然失败，实际表现为
+-- 规划耗时暴涨 + QPS 打满限流）。
+-- ==========================================
+CREATE TABLE IF NOT EXISTS `geocode_cache` (
+    `id` CHAR(36) PRIMARY KEY DEFAULT (UUID()),
+    `query_hash` CHAR(64) NOT NULL COMMENT 'SHA256(query + source)，缓存命中键',
+    `query_text` VARCHAR(500) NOT NULL,
+    `source` VARCHAR(20) NOT NULL COMMENT 'amap, baidu',
+    `formatted_address` VARCHAR(500) NULL,
+    `location` VARCHAR(100) NULL COMMENT '坐标（lat,lng）',
+    `province` VARCHAR(100) NULL,
+    `city` VARCHAR(100) NULL,
+    `district` VARCHAR(100) NULL,
+    `poi_type` VARCHAR(100) NULL,
+    `confidence` DOUBLE NULL,
+    `raw_response` JSON NULL COMMENT '原始响应 JSON',
+    `version` BIGINT NOT NULL DEFAULT 0 COMMENT '乐观锁版本号（GeocodeCache.@Version）',
+    `created_at` TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    `updated_at` TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
+    -- findByHash / findByHashes：WHERE query_hash = ? AND source = ?
+    UNIQUE KEY `uk_query_hash` (`query_hash`),
+    INDEX `idx_source_updated` (`source`, `updated_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='地理编码缓存表';
 
 -- ==========================================
 -- 初始化系统配置

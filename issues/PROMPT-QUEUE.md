@@ -40,7 +40,7 @@
 | 34 | ~~ISSUE-034~~ | P1 | frontend-new | ~~SharePage 密码分享永远无法解锁（密码根本没传给后端）~~ → **已修复 1.38.34**（密码经 X-Share-Password 头下发 + 401/404 分流 + 分享 401 不触发令牌刷新） | [归档](../closed/ISSUE-034.md) |
 | 35 | ~~ISSUE-035~~ | P1 | frontend-new | ~~行程拖拽排序三宗罪：不落库 / setData 缺失导致移错对象 / 天号 NaN 导致活动翻倍~~ → **已修复 1.38.35**（saveActivities 落库 + dragFromIndex 取真实下标 + dayNumberOf 统一天号口径 + seq 全局重编 + 天内排序改 seq 主键） | [归档](../closed/ISSUE-035.md) |
 | 36 | ~~ISSUE-036~~ | P1 | frontend-new | ~~通知面板『查看全部』跳转到不存在的路由，且全站无 404 兜底~~ → **已修复 1.38.36**（新增 NotificationPage + /notifications 路由、NotFoundPage + catch-all 兜底、跳转改按路由名、侧边栏 /trips/new 与 /trips 两个坏入口一并修掉） | [归档](../closed/ISSUE-036.md) |
-| 37 | ISSUE-037 | P1 | init-sql | init-sql 与实体双向漂移：缺 notifications / geocode_cache 表，多表缺 version 列 | [打开](prompts/ISSUE-037.md) |
+| 37 | ~~ISSUE-037~~ | P1 | init-sql | ~~init-sql 与实体双向漂移：缺 notifications / geocode_cache 表，多表缺 version 列~~ → **已修复 1.38.37**（补 notifications / geocode_cache DDL、补 users/trips/trip_versions 的 version BIGINT、三个几何列统一 VARCHAR(100)、04 migration 新增 tp_ensure_column / tp_convert_point_to_latlng、新增全实体与脚本静态对账守卫） | [归档](../closed/ISSUE-037.md) |
 | 38 | ISSUE-038 | P1 | docker-compose.yml | docker-compose 对外暴露无认证中间件，容器以 root 运行并挂载 docker.sock | [打开](prompts/ISSUE-038.md) |
 | 39 | ISSUE-039 | P1 | pom.xml | Spring Boot BOM 与显式覆盖版本混装两个大版本线，且 3.1.x 已 EOL | [打开](prompts/ISSUE-039.md) |
 | 40 | ISSUE-040 | P1 | start-all.ps1 | start-all.ps1 把 API 密钥放在 JVM 命令行参数，本地任意用户可读明文 | [打开](prompts/ISSUE-040.md) |
