@@ -11,6 +11,59 @@ TripForge 的所有 Bug 修复都会记录在此文件中。
 
 ---
 
+## [1.38.42] - 2026-10-13
+
+### 修复 P1 前端-性能缺陷 ISSUE-042：TripMap 大行程下串行 POI 补全 + N-1 次路径规划，界面卡死并打爆后端
+
+- **问题描述**：`TripMap.vue` 在大行程（5 天 30+ 活动、部分坐标缺失）下有三处叠加的性能缺陷：
+  1. `fillMissingCoordsByPlace` 用 `for (const activity of missing) { await new Promise(...) }`
+     **逐个串行**调用高德 `PlaceSearch` —— 30 个缺坐标活动就是 30 × RTT，且回调式 SDK
+     在鉴权失败 / 网络异常时**永不触发回调**，整个 Promise 永久 pending，界面一直转圈。
+  2. `loadRealRoutes` 对每两个相邻活动发一次路径规划，并用 `Promise.all(pairs.map(...))`
+     一次性全部发出（30 活动 = **29 个并发请求**），直接打爆 `/api/plan/map/route`；
+     而后端 `RouteService.throttleAmap()` 是实例级 `synchronized` 串行节流
+     （每请求至少 200ms），29 个请求会把 plan-service 的 WebFlux 工作线程占满。
+  3. `watch(() => props.activities, ..., { deep: true })` —— 任意一个字段（评分四舍五入、
+     临时字段、父组件重新赋值的对象引用）变化都会整套重跑 `resolveGeo()` +
+     `loadRealRoutes()` + `fillMissingCoordsByPlace()`，拖拽 / 保存 / 轮询叠加时
+     几百毫秒内连开十几轮。
+
+- **原因分析**：
+  1. **把"能跑通"当成了"能规模化"**：串行 `for + await` 在 3 个活动的 demo 行程上
+     完全没问题，缺陷只在活动数量增长后显形 —— 典型的"没有并发预算"的代码。
+  2. **`Promise.all` 是最常见的"看起来并发很棒"的陷阱**：它没有任何并发上限，
+     请求数随输入线性增长，而后端 QPS 是固定的；前端越"快"，后端越先崩。
+  3. **缓存缺位**：同一趟行程来回切换视图、甚至同一 POI 名在行程里出现多次，
+     都会重复请求；坐标浮点抖动（30.5728001 vs 30.5728）还会让本该命中的缓存 miss。
+  4. **`deep: true` 是最省事的写法，也是最贵的**：它把"引用变了"等同于"内容变了"，
+     而父组件每次 `fetchTrip` 都会给出新数组、新对象。
+
+- **修复方案**：
+  1. 新增纯函数模块 `frontend-new/src/utils/mapPerf.ts`：`mapWithConcurrency`（有限并发、
+     保序、失败隔离）、`BoundedCache`（FIFO 有界，默认 500 条）、`routeSegmentKey`
+     （坐标量化到 1 米 + 出行方式归一）、`poiCacheKey`、`activitySignature`、
+     `createDebouncedRunner`，全部不依赖 Vue，可被守卫脚本直接构建执行。
+  2. POI 补全：先按查询名聚合成 `jobs` 并回填 `poiCoordCache` 命中项，
+     再 `mapWithConcurrency(pending, POI_CONCURRENCY=3, ...)`；新增 `searchPoiCoord`
+     带 8s 超时兜底，杜绝"回调永不触发 → 流水线挂死"。
+  3. 路径规划：每段算 `routeSegmentKey` → 命中 `routeLineCache` 直接复用 →
+     未命中的按 segKey 去重后 `mapWithConcurrency(pending, ROUTE_CONCURRENCY=3, ...)`，
+     同段结果回填到所有相同 segKey 的下标。
+  4. watcher 改为比对 `activitySignature` 并短路，命中后经 `createDebouncedRunner(300ms)`
+     合并；`onUnmounted` 调 `geoRunner.cancel()`。
+  5. 新增守卫脚本 `scripts/verify-tripmap-throttle.mjs`（27 项）做回归。
+
+- **验证**：`node scripts/verify-tripmap-throttle.mjs` **27/27 通过**；
+  **反向验证**：`TripMap.vue` 还原到 HEAD 后 **10 项契约测试全部变红**
+  （`未使用 mapWithConcurrency`、`仍在用 Promise.all(pairs.map(...))`、
+  `未找到基于 activitySignature 的 watcher` 等），行为测试 17 项仍绿（新模块不受影响），
+  恢复后 27/27 全绿。30 活动模拟：POI 补全 12 个缺坐标活动去重后只发 4 次请求、
+  路径规划首轮 29 次（峰值并发 ≤ 3）、二轮 **0 次**。
+  前端 `npm run build`（vue-tsc + vite）通过并同步到 `gateway/src/main/resources/static`；
+  全仓 `mvn -B clean test`：**BUILD SUCCESS，744 全绿**（本次未改后端，基线不变）。
+
+---
+
 ## [1.38.41] - 2026-10-13
 
 ### 修复 P1 部署-可靠性缺陷 ISSUE-041：健康检查存在假就绪，数据库仅查端口监听就启动全部服务

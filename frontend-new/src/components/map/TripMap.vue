@@ -13,6 +13,19 @@ import {
   MODE_THEMES,
 } from '@/utils/mapTheme'
 import { openNavigation } from '@/utils/navigation'
+import {
+  mapWithConcurrency,
+  routeSegmentKey,
+  activitySignature,
+  createDebouncedRunner,
+  poiCacheKey,
+  poiCoordCache,
+  routeLineCache,
+  POI_CONCURRENCY,
+  ROUTE_CONCURRENCY,
+  GEO_DEBOUNCE_MS,
+  type Coord,
+} from '@/utils/mapPerf'
 
 const { t } = useI18n()
 
@@ -58,6 +71,13 @@ let routeToken = 0
 let lastFocusAt = 0
 /** 聚焦时按需地理编码的并发令牌 */
 let focusGeoToken = 0
+/** POI 兜底补全的并发令牌：新一轮开始后旧一轮的结果不再回填 */
+let poiToken = 0
+/** activities 指纹：只在真正变化时重跑整套地理编码 + 路径规划 */
+let activitySig = ''
+
+/** 防抖调度器：连续多次 activities 变更只跑最后一次 */
+const geoRunner = createDebouncedRunner(GEO_DEBOUNCE_MS)
 
 const sortedActivities = computed(() => {
   return [...props.activities].sort((a, b) => a.seq - b.seq)
@@ -237,42 +257,99 @@ async function resolveGeo() {
  * 没有这一步，地理编码失败的景点在地图上会直接「消失」（地标缺失）。
  * @returns 是否补到了新坐标
  */
+/**
+ * 单次 POI 搜索：把回调式 SDK 包成 Promise。
+ * 回调可能永不触发（鉴权失败 / 网络异常），因此带 8s 兜底，避免整条流水线被一次卡住。
+ */
+function searchPoiCoord(search: any, keyword: string, city: string): Promise<Coord | null> {
+  return new Promise((resolve) => {
+    let settled = false
+    const done = (v: Coord | null) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      resolve(v)
+    }
+    const timer = setTimeout(() => done(null), 8000)
+    try {
+      search.search({ keywords: keyword, city, citylimit: !!city }, (status: string, res: any) => {
+        if (status !== 'complete') {
+          done(null)
+          return
+        }
+        const pois = res?.poiList?.pois
+        const poi = Array.isArray(pois) && pois.length > 0 ? pois[0] : null
+        const loc = poi?.location
+        if (!loc) {
+          done(null)
+          return
+        }
+        const lng = Number(typeof loc.getLng === 'function' ? loc.getLng() : loc.lng)
+        const lat = Number(typeof loc.getLat === 'function' ? loc.getLat() : loc.lat)
+        if (!Number.isFinite(lng) || !Number.isFinite(lat) || (lng === 0 && lat === 0)) {
+          done(null)
+          return
+        }
+        done({ lat, lng })
+      })
+    } catch {
+      done(null)
+    }
+  })
+}
+
 async function fillMissingCoordsByPlace(): Promise<boolean> {
   const AMap = (window as any).AMap
   if (!AMap || !amapLoaded.value) return false
 
+  const token = ++poiToken
   const city = (props.city || '').trim()
   const missing = sortedActivities.value.filter((a) => !activityCoord(a))
   if (missing.length === 0) return false
 
-  let search: any
-  try {
-    search = new AMap.PlaceSearch({ citylimit: !!city, pageSize: 5, pageIndex: 1 })
-  } catch {
-    return false
+  // 1) 按查询名聚合：同名活动只发一次请求；命中缓存的直接回填，一次请求都不发
+  const jobs = new Map<string, { key: string; query: string; acts: Activity[] }>()
+  let filled = 0
+  const applyTo = (acts: Activity[], c: Coord) => {
+    for (const a of acts) {
+      activityCoords.value.set(String(a.id ?? a.seq), c)
+      filled++
+    }
   }
 
-  let filled = 0
   for (const activity of missing) {
     const q = geocodeQueryName(String(activity.poiName || ''), city)
     if (!q || /自由活动|市区漫步|市区|buffer/i.test(q)) continue
+    const key = poiCacheKey(city, q)
+    const cached = poiCoordCache.get(key)
+    if (cached) {
+      applyTo([activity], cached)
+      continue
+    }
+    const job = jobs.get(key) ?? { key, query: q, acts: [] }
+    job.acts.push(activity)
+    jobs.set(key, job)
+  }
+
+  // 2) 有限并发（此前是 for + await 串行：30 个活动 = 30 × RTT）
+  const pending = [...jobs.values()]
+  if (pending.length > 0) {
+    let search: any = null
     try {
-      const result: any = await new Promise((resolve) => {
-        search.search({ keywords: q, city, citylimit: !!city }, (status: string, res: any) => {
-          resolve(status === 'complete' ? res : null)
-        })
-      })
-      const pois = result?.poiList?.pois
-      const poi = Array.isArray(pois) && pois.length > 0 ? pois[0] : null
-      const loc = poi?.location
-      if (!loc) continue
-      const lng = Number(typeof loc.getLng === 'function' ? loc.getLng() : loc.lng)
-      const lat = Number(typeof loc.getLat === 'function' ? loc.getLat() : loc.lat)
-      if (!Number.isFinite(lng) || !Number.isFinite(lat) || (lng === 0 && lat === 0)) continue
-      activityCoords.value.set(String(activity.id ?? activity.seq), { lat, lng })
-      filled++
+      search = new AMap.PlaceSearch({ citylimit: !!city, pageSize: 5, pageIndex: 1 })
     } catch {
-      /* 单个 POI 搜索失败不影响其余 */
+      search = null
+    }
+    if (search) {
+      const results = await mapWithConcurrency(pending, POI_CONCURRENCY, (job) =>
+        searchPoiCoord(search, job.query, city),
+      )
+      if (token !== poiToken) return false
+      results.forEach((c, i) => {
+        if (!c) return
+        poiCoordCache.set(pending[i].key, c)
+        applyTo(pending[i].acts, c)
+      })
     }
   }
 
@@ -292,6 +369,7 @@ async function loadRealRoutes(token: number, city: string) {
   try {
     const pairs: Array<{
       key: string
+      segKey: string
       from: { lat: number; lng: number }
       to: { lat: number; lng: number }
       mode: string
@@ -301,36 +379,47 @@ async function loadRealRoutes(token: number, city: string) {
       const b = activityCoord(acts[i + 1])
       if (!a || !b) continue
       if (Math.abs(a.lat - b.lat) < 1e-6 && Math.abs(a.lng - b.lng) < 1e-6) continue
-      pairs.push({
+      const mode = resolveRouteMode(acts[i], props.routes[i])
+      const pair = {
         key: `${i}-${i + 1}`,
+        segKey: routeSegmentKey(a, b, mode),
         from: a,
         to: b,
-        mode: resolveRouteMode(acts[i], props.routes[i]),
-      })
+        mode,
+      }
+      // 段缓存命中：直接复用上次拿到的 polyline，一次请求都不发
+      const cached = routeLineCache.get(pair.segKey)
+      if (cached) {
+        routePolylines.value.set(pair.key, cached)
+        continue
+      }
+      pairs.push(pair)
     }
-    if (pairs.length === 0) return
 
-    await Promise.all(
-      pairs.map(async (p) => {
-        try {
-          const resp = await planApi.route({
-            originLat: p.from.lat,
-            originLng: p.from.lng,
-            destLat: p.to.lat,
-            destLng: p.to.lng,
-            mode: p.mode,
-            city: city || undefined,
-          })
-          if (t !== routeToken || token !== geocodeToken) return
-          if (resp?.success) {
-            const line = pickRoutePolyline(resp)
-            if (line) routePolylines.value.set(p.key, line)
-          }
-        } catch {
-          // 单段失败：该段用直线
-        }
-      }),
-    )
+    // 同段去重：一串相邻活动若存在完全相同的路段（往返、重复 POI），只请求一次
+    const unique = new Map<string, (typeof pairs)[number]>()
+    for (const p of pairs) if (!unique.has(p.segKey)) unique.set(p.segKey, p)
+    const pending = [...unique.values()]
+
+    // 有限并发（此前是 N-1 个请求一次性 Promise.all 打爆 /api/plan/map/route）
+    await mapWithConcurrency(pending, ROUTE_CONCURRENCY, async (p) => {
+      const resp = await planApi.route({
+        originLat: p.from.lat,
+        originLng: p.from.lng,
+        destLat: p.to.lat,
+        destLng: p.to.lng,
+        mode: p.mode,
+        city: city || undefined,
+      })
+      if (t !== routeToken || token !== geocodeToken) return null
+      const line = resp?.success ? pickRoutePolyline(resp) : undefined
+      if (!line) return null
+      routeLineCache.set(p.segKey, line)
+      // 同段的所有下标共用这一条 polyline
+      for (const q of pairs) if (q.segKey === p.segKey) routePolylines.value.set(q.key, line)
+      return null
+    })
+
     if (t === routeToken && amapLoaded.value && map) {
       addPolylines()
     }
@@ -862,22 +951,30 @@ function handleFocusTimeline() {
   handleMapPanelClose()
 }
 
+/** 活动集合变化后的重算流水线：地理编码 → 重绘 → POI 兜底补全 */
+async function refreshForActivities() {
+  await resolveGeo()
+  if (amapLoaded.value) {
+    nextTick(async () => {
+      const focused = Date.now() - lastFocusAt < 1500
+      if (map && !focused) map.setCenter(cityCenter.value)
+      addMarkers()
+      addPolylines()
+      if (!focused) fitMapView()
+      await fillMissingCoordsByPlace()
+    })
+  }
+}
+
+// 只认指纹变化 + 防抖：deep:true 下任意字段（评分、临时字段、对象引用）变动都会整套重跑，
+// 拖拽 / 保存 / 轮询叠加时会在几百毫秒内连开十几轮地理编码 + 路径规划。
 watch(
-  () => props.activities,
-  async () => {
-    await resolveGeo()
-    if (amapLoaded.value) {
-      nextTick(async () => {
-        const focused = Date.now() - lastFocusAt < 1500
-        if (map && !focused) map.setCenter(cityCenter.value)
-        addMarkers()
-        addPolylines()
-        if (!focused) fitMapView()
-        await fillMissingCoordsByPlace()
-      })
-    }
+  () => activitySignature(props.activities as unknown as Array<Record<string, unknown>>),
+  (sig) => {
+    if (sig === activitySig) return
+    activitySig = sig
+    geoRunner.schedule(() => void refreshForActivities())
   },
-  { deep: true },
 )
 
 watch(
@@ -911,6 +1008,7 @@ watch(
 
 onMounted(async () => {
   mapLoading.value = true
+  activitySig = activitySignature(props.activities as unknown as Array<Record<string, unknown>>)
   await resolveGeo()
   try {
     await loadAMap()
@@ -927,6 +1025,7 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  geoRunner.cancel()
   if (map) {
     map.destroy()
     map = null

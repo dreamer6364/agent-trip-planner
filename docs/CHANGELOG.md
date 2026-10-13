@@ -11,6 +11,36 @@ TripForge 的所有重要变更都会记录在此文件中。
 
 ---
 
+## [1.38.42] - 2026-10-13
+
+### 前端性能（ISSUE-042，P1）：TripMap 大行程不再串行补 POI、不再无上限打爆路径规划
+
+- **POI 兜底补全并发化**：`fillMissingCoordsByPlace` 原来是 `for + await new Promise`
+  逐个串行搜高德 POI —— 30 个缺坐标活动就是 30 × RTT。现在先按查询名聚合成 `jobs`
+  （同名活动只发一次请求），再用 `mapWithConcurrency(pending, POI_CONCURRENCY=3, ...)`
+  有限并发；结果写入模块级有界缓存 `poiCoordCache`，**命中缓存一次请求都不发**。
+- **单次搜索带超时兜底**：新增 `searchPoiCoord`，把回调式 SDK 包成 Promise 并加
+  8s 超时 —— 高德 JS SDK 在鉴权失败 / 网络异常时可能**永不触发回调**，
+  旧写法会让整条补全流水线永久挂住（界面一直转圈）。
+- **路径规划加并发上限与段缓存**：`loadRealRoutes` 原来是 `Promise.all(pairs.map(...))`
+  一次性把 N-1 个请求全发出去（30 个活动 = 29 并发），打爆 `/api/plan/map/route`。
+  现在每段先算 `routeSegmentKey`（坐标量化到 1 米 + 出行方式归一），
+  命中 `routeLineCache` 直接复用；未命中的按 segKey 去重后交给
+  `mapWithConcurrency(pending, ROUTE_CONCURRENCY=3, ...)`，同段只请求一次。
+- **watcher 去 deep + 防抖**：`watch(() => props.activities, ..., { deep: true })`
+  改为比对 `activitySignature`（只看 id / seq / 名称 / 坐标），评分等无关字段变化
+  不再触发整套重算；命中后经 `createDebouncedRunner(300ms)` 合并，
+  连续变更只跑最后一次，组件卸载时 `geoRunner.cancel()` 清定时器。
+- **新增 `frontend-new/src/utils/mapPerf.ts`**：`mapWithConcurrency`（保序、失败隔离）、
+  `BoundedCache`（FIFO 有界，默认 500）、`routeSegmentKey` / `normalizeRouteMode` /
+  `poiCacheKey` / `activitySignature` / `createDebouncedRunner` 全部为不依赖 Vue 的纯函数，
+  便于守卫脚本直接构建执行。
+- **新增守卫脚本 `scripts/verify-tripmap-throttle.mjs`（27 项）**：行为测试用 esbuild
+  打包真实 `mapPerf.ts` 执行（并发峰值、顺序、失败隔离、有界淘汰、段键量化与方向、
+  指纹稳定性、防抖合并与取消、30 活动模拟），契约测试锁定 TripMap.vue 的四处修复。
+
+---
+
 ## [1.38.41] - 2026-10-13
 
 ### 启动脚本可靠性（ISSUE-041，P1）：清除三处"假就绪"，未就绪不再批量启动
