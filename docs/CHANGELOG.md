@@ -11,6 +11,39 @@ TripForge 的所有重要变更都会记录在此文件中。
 
 ---
 
+## [1.38.41] - 2026-10-13
+
+### 启动脚本可靠性（ISSUE-041，P1）：清除三处"假就绪"，未就绪不再批量启动
+
+- **健康判定只认 `/actuator/health`**：原来依次试 `/actuator/health` 与 `/`，
+  只要 2xx/3xx 就判 UP；而 gateway 的 `spaFallbackFilter` 对任意非
+  `/api|/ws|/actuator` 路径恒返回 200 + index.html —— **health 返回 503 时回退到 `/`
+  拿到 200，熔断开路、后端全挂时 gateway 照样被判 UP**。现在只请求 health 一条路径、
+  状态码必须 200、响应体必须解析出 `"status":"UP"`（解析不出判 `NO_STATUS`）。
+- **状态展示细分**：`UP` / `LISTEN(health=DOWN)` / `DOWN`；`Wait-Health` 超时后
+  逐个报出"端口未监听"还是"监听中，health=DOWN" —— 原来只说一句"未就绪"。
+- **MySQL 就绪改为真连**：新增 `Invoke-MySqlRows` / `Wait-MySqlReady`（90s 内轮询
+  `SELECT 1`）与 `Test-MySqlSchema`（校验库存在 + 表清单**直接从
+  `init-sql/01_schema.sql` 解析**，表结构演进无需同步改脚本）。口令走
+  `MYSQL_PWD` 进程环境变量，不用 `-p<口令>` / `--password=`（会进命令行）。
+- **未就绪即中止启动**：`Ensure-Infra` 返回布尔值，主流程 `if (-not $infraOk)`
+  时停止并提示可用 `-SkipInfra` 强制；缺表只告警不阻断（缺表能起来、只是运行期报错，
+  而"连不上"才是连锁启动失败的那一个）。
+- **按依赖分层启动**：新增 `$StartTiers`：auth → trip/plan → worker/notification →
+  gateway，每层 `Wait-Health -Names` 等到真 UP 才继续，未就绪则停止后续依赖层。
+  原来 6 个服务只隔 700ms 一起丢出去，谁先崩全看运气。
+- **日志归档而非删除**：新增 `Archive-Log` / `Prune-Archives`，旧日志按
+  `yyyyMMdd-HHmmss` 移入 `logs\archive\`（同一秒重复归档加序号，覆盖＝又变成删证据），
+  按文件名分组只留最近 5 份。
+- **附带修掉三处**：① 端口被别的进程占用同样算假就绪 —— 新增 `Test-PortIsOurs`
+  校验监听 PID 的命令行，查不出来返回 `$null` 而非 `$false`，并把"就绪"与"归属"
+  分成两个事实呈现为 `UP(端口归属可疑)`；② Redis 同样只看端口 —— 新增
+  `Test-RedisPing` 真发 `PING`（`+PONG` 或 `-NOAUTH` 都算就绪）；③ ISSUE-040 的守卫
+  `everyEarlyExitMustRestoreSecretsFirst` 会把注释里的 "exit 0" 当成提前退出报红，
+  已改为跳过 `#` 开头的行。
+
+---
+
 ## [1.38.40] - 2026-10-13
 
 ### 启动脚本安全（ISSUE-040，P1）：API 密钥不再进入 java.exe 命令行，改为进程环境变量注入

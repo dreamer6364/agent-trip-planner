@@ -182,6 +182,11 @@ class StartScriptSecretLeakTest {
         List<String> offenders = new ArrayList<>();
         int guarded = 0;
         for (int i = 0; i < lines.size(); i++) {
+            // 注释里提到 "exit 0"（例如描述"故障被脚本 exit 0 掩盖"）不是真的退出语句；
+            // 连注释一起扫的话，往后每写一条解释性注释都可能误报
+            if (lines.get(i).trim().startsWith("#")) {
+                continue;
+            }
             if (!earlyExit.matcher(lines.get(i)).find()) {
                 continue;
             }

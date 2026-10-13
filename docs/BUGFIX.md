@@ -11,6 +11,60 @@ TripForge 的所有 Bug 修复都会记录在此文件中。
 
 ---
 
+## [1.38.41] - 2026-10-13
+
+### 修复 P1 部署-可靠性缺陷 ISSUE-041：健康检查存在假就绪，数据库仅查端口监听就启动全部服务
+
+- **问题描述**：三条互相独立的假信号，共同点是"脚本说没问题，实际全是问题"：
+  1. `Test-HttpUp` 依次试 `/actuator/health` 与 `/`，拿到 2xx/3xx 即判 UP。gateway 的
+     `spaFallbackFilter` 对任意非 `/api|/ws|/actuator` 路径恒返回 200 + index.html，
+     于是 health 返回 503 时回退到 `/` 拿到 200 —— 熔断开路、下游全挂时 gateway 照样
+     被判 UP。停掉 trip-service 后 `start-all.ps1 -Action status` 仍显示 gateway 正常。
+  2. 基础设施只做 `Test-Port 3306`。MySQL crash-recovery 期间端口已 Listen 但拒绝
+     连接，脚本照样把 6 个服务丢出去（每个仅隔 700ms），得到 6 份"连不上数据库"的日志。
+  3. 启动前 `Remove-Item` 清空 `*.log` / `*.err.log` / `*-spring.log` —— "上次为什么崩"
+     恰好就写在里面，每次重启都把唯一的证据抹掉。
+
+- **原因分析**：
+  1. **把"能拿到 200"当成"服务健康"**。Actuator 的语义是 503 表示 DOWN，
+     写了回退路径等于给自己开了一条绕过语义的捷径；而 SPA fallback 恰好让这条捷径
+     在 gateway 上 100% 命中。
+  2. **"端口在 Listen"是可用性最弱的代理指标**。它只证明有进程在 accept，
+     不证明账号能登、库存在、表齐全。crash-recovery 是这类代理指标最典型的反例。
+  3. **启动顺序被当成"尽力而为"**。6 个服务有明确依赖（其它服务都要拿 auth 的公钥
+     验签、gateway 要转发给前面全部服务），却用固定 700ms 间隔代替真实依赖等待。
+
+- **修复方案**：
+  1. `Test-HttpUp` 拆成 `Get-Health`（返回 `Up` + `Status`）与布尔包装：只请求
+     `/actuator/health`、状态码必须 200、响应体必须解析出 `"status":"UP"`。
+  2. 新增 `Invoke-MySqlRows` / `Wait-MySqlReady` / `Test-MySqlSchema`；`Ensure-Infra`
+     返回布尔值，未就绪即中止启动（`-SkipInfra` 可强制）。
+  3. 新增 `$StartTiers` 分层启动 + 每层 `Wait-Health -Names` 真实等待。
+  4. 新增 `Archive-Log` / `Prune-Archives` 取代 `Remove-Item`。
+
+- **踩坑（值得记住）**：PowerShell 的 `return @(...)` 是把数组元素**逐个**写进输出流，
+  单元素数组落到调用方手里就成了标量字符串 —— `$rows[0]` 取到的是首字符 `t` 而不是
+  `trip_planner`，于是"数据库明明存在却报不存在"。修法是 `return ,$rows`（一元逗号
+  把数组整体当一个对象写出）。这个坑在 `SELECT 1` 上不显形（`'1'[0]` 还是 `1`），
+  只在长字符串结果上暴露。
+
+- **验证**：新增 `StartScriptFalseReadyTest`（11 项：静态 9 项 + Windows 实跑 2 项）。
+  实跑用 JDK 自带 `HttpServer` 在 8086 起一个"health 503 + `/` 200 index.html"的假
+  gateway，跑 `-Action status` 断言它不再被判 UP；再用 health 200 做正对照，证明检查
+  不是"一律判死"。**反向验证：脚本还原 HEAD 后 10/11 变红**，运行层探针直接抓到
+  `gateway 8086 ... UP`（health 明明 503）。真实环境演练：MySQL 可连接 / 库存在 /
+  缺 3 张表已告警 / Redis 有 PONG。全仓 `mvn -B clean test`：**744 全绿**（733 + 11）。
+
+- **遗留**：
+  1. 本机 `trip_planner` 库缺 `audit_logs` / `pois` / `system_configs` 三张表
+     （`01_schema.sql` 里都有），需执行 `init-sql\01_schema.sql` + `02_indexes.sql` 补齐。
+  2. 未做"真起 6 个服务 + 分层等待"的端到端演练 —— 需要 Kafka 就绪，
+     本机 Docker daemon 未运行。
+  3. Docker daemon 未运行时 `docker ps` 会往 stderr 刷 `NativeCommandError`，
+     已被 try/catch 兜住不影响流程，但输出较吵，可另开 issue 收口。
+
+---
+
 ## [1.38.40] - 2026-10-13
 
 ### 修复 P1 安全-配置缺陷 ISSUE-040：start-all.ps1 把 API 密钥放在 JVM 命令行参数，本地任意用户可读明文

@@ -44,7 +44,7 @@
 | [ISSUE-038](closed/ISSUE-038.md) | P1 | docker-compose.yml | docker-compose 对外暴露无认证中间件，容器以 root 运行并挂载 docker.sock（**已关闭**，1.38.38） |
 | [ISSUE-039](closed/ISSUE-039.md) | P1 | pom.xml | Spring Boot BOM 与显式覆盖版本混装两个大版本线，且 3.1.x 已 EOL（**已关闭**，1.38.39） |
 | [ISSUE-040](closed/ISSUE-040.md) | P1 | start-all.ps1 | start-all.ps1 把 API 密钥放在 JVM 命令行参数，本地任意用户可读明文（**已关闭**，1.38.40） |
-| [ISSUE-041](open/ISSUE-041.md) | P1 | start-all.ps1 | 健康检查存在假就绪，数据库仅查端口监听就启动全部服务 |
+| [ISSUE-041](closed/ISSUE-041.md) | P1 | start-all.ps1 | 健康检查存在假就绪，数据库仅查端口监听就启动全部服务（**已关闭**，1.38.41） |
 | [ISSUE-042](open/ISSUE-042.md) | P1 | frontend-new | TripMap 大行程下串行 POI 补全 + N-1 次路径规划，界面卡死并打爆后端 |
 | [ISSUE-043](open/ISSUE-043.md) | P2 | trip-service | 行程列表 N+1 查询，每条行程额外查一次版本 |
 | [ISSUE-044](open/ISSUE-044.md) | P2 | trip-service | 内联回退规划天数少算一天，且存在一行恒等的死分支 |
