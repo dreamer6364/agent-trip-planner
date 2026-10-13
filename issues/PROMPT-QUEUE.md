@@ -42,7 +42,7 @@
 | 36 | ~~ISSUE-036~~ | P1 | frontend-new | ~~通知面板『查看全部』跳转到不存在的路由，且全站无 404 兜底~~ → **已修复 1.38.36**（新增 NotificationPage + /notifications 路由、NotFoundPage + catch-all 兜底、跳转改按路由名、侧边栏 /trips/new 与 /trips 两个坏入口一并修掉） | [归档](../closed/ISSUE-036.md) |
 | 37 | ~~ISSUE-037~~ | P1 | init-sql | ~~init-sql 与实体双向漂移：缺 notifications / geocode_cache 表，多表缺 version 列~~ → **已修复 1.38.37**（补 notifications / geocode_cache DDL、补 users/trips/trip_versions 的 version BIGINT、三个几何列统一 VARCHAR(100)、04 migration 新增 tp_ensure_column / tp_convert_point_to_latlng、新增全实体与脚本静态对账守卫） | [归档](../closed/ISSUE-037.md) |
 | 38 | ~~ISSUE-038~~ | P1 | docker-compose.yml | ~~docker-compose 对外暴露无认证中间件，容器以 root 运行并挂载 docker.sock~~ → **已修复 1.38.38**（所有端口改绑 127.0.0.1、redis 加 --requirepass 且口令走环境变量、jaeger 移除 user: root、vector 挂 docker.sock 改为 observability profile 默认不启动、MySQL 健康检查去掉明文口令；并连带修掉 6 个服务 spring.redis.* 前缀失效的问题） | [归档](../closed/ISSUE-038.md) |
-| 39 | ISSUE-039 | P1 | pom.xml | Spring Boot BOM 与显式覆盖版本混装两个大版本线，且 3.1.x 已 EOL | [打开](prompts/ISSUE-039.md) |
+| 39 | ~~ISSUE-039~~ | P1 | pom.xml | ~~Spring Boot BOM 与显式覆盖版本混装两个大版本线，且 3.1.x 已 EOL~~ → **已修复 1.38.39**（Boot 3.1.5→3.5.16 + Cloud 2022.0.5→2025.0.3、删掉全部 BOM 覆盖属性与 lettuce/kafka 孤儿 pin、spring-boot-maven-plugin 显式对齐（此前按 LATEST 解析到 4.x）、Nimbus pin 对齐 Security 6.5.11 的 9.37.4、springdoc 收敛到父 POM 2.8.17、新增 security-scan profile；代码仅网关 HttpRequest#getMethodValue() 一处需改） | [归档](../closed/ISSUE-039.md) |
 | 40 | ISSUE-040 | P1 | start-all.ps1 | start-all.ps1 把 API 密钥放在 JVM 命令行参数，本地任意用户可读明文 | [打开](prompts/ISSUE-040.md) |
 | 41 | ISSUE-041 | P1 | start-all.ps1 | 健康检查存在假就绪，数据库仅查端口监听就启动全部服务 | [打开](prompts/ISSUE-041.md) |
 | 42 | ISSUE-042 | P1 | frontend-new | TripMap 大行程下串行 POI 补全 + N-1 次路径规划，界面卡死并打爆后端 | [打开](prompts/ISSUE-042.md) |

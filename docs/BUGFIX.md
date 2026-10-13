@@ -11,6 +11,59 @@ TripForge 的所有 Bug 修复都会记录在此文件中。
 
 ---
 
+## [1.38.39] - 2026-10-13
+
+### 修复 P1 依赖-安全缺陷 ISSUE-039：Spring Boot BOM 与显式覆盖版本混装两个大版本线，且 3.1.x 已 EOL
+
+- **问题描述**：父 POM 一边 import `spring-boot-dependencies:3.1.5`（对应 Spring Framework
+  6.0.13），一边用 4 个属性把单个构件"提拔"到另一条线：`spring-boot-starter-data-redis` /
+  `spring-boot-starter-test` → `3.2.5`（要求 Framework 6.1.x）、`spring-kafka` → `3.1.2`
+  （3.1.5 管理的是 3.0.x）、Spring Security → `6.2.4`（要求 6.1+）。于是同一个应用里
+  同时存在两个 Boot 大版本线的构件。此外 Boot 3.1.x 开源支持已结束，后续 CVE 无处可修。
+
+- **原因分析**：
+  1. **"用属性覆盖 BOM 版本"看着 harmless，实则必然漂移**。这 4 个属性旁边的注释写着
+     "避免 Spring Cloud BOM 覆盖"，但它真正做的是把单个构件钉死在某个版本上；
+     Boot 升级时这些属性不会被同步，于是每次升级都在制造新的混装。
+  2. **混装的伤害是运行期、随机、且难归因的**。编译期只看 API 签名，两个版本线的
+     `spring-core` / `spring-security-core` 在 classpath 上只能留一个（Maven 近者优先），
+     于是某些路径按 6.0 编译、却跑在 6.1 上（或反之），表现为偶发
+     `NoSuchMethodError` / `NoClassDefFoundError`，且只在特定代码路径上触发。
+  3. **"不写插件版本"不是继承 BOM**：7 个模块的 `spring-boot-maven-plugin` 都没写
+     `<version>`，Maven 对无版本插件按元数据 **LATEST** 解析 —— 本地仓库已下载
+     4.0.7 / 4.1.0 / 4.1.1，远端 `<latest>` 为 4.2.0-M2。日常 `mvn test` 不执行
+     `repackage`，所以一直没暴露。
+  4. **有些构件两条 BOM 都不管**：`com.nimbusds:nimbus-jose-jwt` 既不在 Boot BOM 也不在
+     Spring Security BOM 里（删掉 pin 后 Maven 直接报 `dependencies.dependency.version is
+     missing`，实测确认），只能保留 pin —— 而 pin 一旦保留就必须与 Spring Security
+     实际依赖的版本对齐，否则是同一类运行期时炸弹。
+
+- **修复方案**：
+  1. Boot `3.1.5` → `3.5.16`，Cloud `2022.0.5` → `2025.0.3`。**停在 2025.0.x**：查远端
+     metadata 确认 2025.1.x 已把 `spring-cloud-starter-gateway` 改名为
+     `spring-cloud-starter-gateway-server-webflux`（5.x），不把构件改名与版本线升级捆绑做。
+  2. 4 个覆盖属性 + `dependencyManagement` 里对应 4 个条目**整块删除**，全部交给 BOM。
+  3. 清掉 `lettuce-core 6.3.0.RELEASE` 与无人引用的 `<kafka.version>3.6.1<...>`。
+  4. `pluginManagement` 里显式声明 `spring-boot-maven-plugin` 版本为 `${spring-boot.version}`。
+  5. `nimbus-jose-jwt` pin 改为 `9.37.4`（Spring Security 6.5.11 的 `spring-security-oauth2-jose`
+     实际依赖版本；原 9.37.3 与旧的 6.2.4 所依赖的 9.24.4 亦不一致）。
+  6. springdoc 6 处硬编码 `2.3.0` → 父 POM `${springdoc.version}` = `2.8.17`。
+  7. 新增 `security-scan` profile 接入 OWASP dependency-check（`failBuildOnCVSS=7`，默认不激活）。
+  8. 代码侧：`Utf8EncodingFilter` 改用 `HttpMethod.POST.equals(original.getMethod())`
+     （Spring Framework 6.2 移除了 `HttpRequest#getMethodValue()`，javap 确认）。
+
+- **验证方式**：
+  1. 新增 `DependencyVersionAlignmentTest`（common-module，9 项）：静态层解析父/模块 POM
+     （禁止 `<spring-*.version>` 覆盖、dependencyManagement 不得 pin Spring 构件、Boot ≥ 3.5.0、
+     Boot↔Cloud train 成对、模块不得 pin Spring 构件、插件必须对齐 `${spring-boot.version}`、
+     springdoc 必须集中引用、Nimbus pin 等于 Security 实际依赖版本）+ 运行层读取 classpath
+     上真实生效的 `SpringBootVersion` / `SpringVersion` / `SpringSecurityCoreVersion` 确认同属一线。
+  2. **反向验证**：父 POM 与 7 个模块 POM 还原到 HEAD 后 **8/9 变红**（唯一没红的是
+     "模块不得 pin Spring 构件"，它守的是另一种失效模式，HEAD 版本本来就不 pin）；
+     恢复修复后 9/9 全绿。
+  3. `mvn dependency:tree` 实测全仓 Spring 构件只有一条线（3.5.16 / 6.2.19 / 6.5.11 / 3.3.16）。
+  4. 全仓 `mvn -B test`：**BUILD SUCCESS，723 全绿**（原 714 + 新增 9）。
+
 ## [1.38.38] - 2026-10-13
 
 ### 修复 P1 安全-部署缺陷 ISSUE-038：docker-compose 中间件对外裸奔、root 运行、挂载 docker.sock

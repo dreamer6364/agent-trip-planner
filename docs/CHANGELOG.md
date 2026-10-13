@@ -11,6 +11,43 @@ TripForge 的所有重要变更都会记录在此文件中。
 
 ---
 
+## [1.38.39] - 2026-10-13
+
+### 依赖升级（ISSUE-039，P1）：Spring Boot / Spring Cloud 大版本线统一，消除同应用混装两个 Boot 线
+
+- **Spring Boot `3.1.5` → `3.5.16`**，**Spring Cloud `2022.0.5` → `2025.0.3`**，
+  实测解析结果收敛为一条线：`spring-boot 3.5.16 / spring-framework 6.2.19 /
+  spring-security 6.5.11 / spring-kafka 3.3.16 / spring-cloud-gateway 4.3.5 /
+  spring-cloud-openfeign 4.3.3`。3.1.x 已停止开源支持，此前无法获得任何安全补丁。
+- **删除全部 BOM 覆盖属性**：`<spring-boot-starter-data-redis.version>`、
+  `<spring-boot-starter-test.version>`、`<spring-kafka.version>`、`<spring-security.version>`
+  连同 `dependencyManagement` 里对应的 4 个条目**整块删除**（不是改成"写死正确版本" ——
+  留着就一定会再次漂移，这正是本缺陷的成因）。
+- **清理三个孤儿 pin**：`lettuce-core 6.3.0.RELEASE`（Boot 3.1 线）、以及全仓无人引用的
+  `<kafka.version>3.6.1</kafka.version>` 与 `<hikari.version>5.1.0</hikari.version>`。
+- **springdoc 版本收敛到父 POM**：6 个模块各自硬编码的 `2.3.0` 统一为
+  `${springdoc.version}` = `2.8.17`。springdoc 对 Boot 版本线极敏感，不匹配时是
+  **静默失效**（`/v3/api-docs` 变空文档）而非报错。
+- **接入依赖漏洞扫描**：新增 `security-scan` profile（默认不激活，需下载 NVD 库）
+  —— `mvn -Psecurity-scan org.owasp:dependency-check-maven:check`，`failBuildOnCVSS=7`。
+- **代码侧唯一改动**：`gateway` 的 `Utf8EncodingFilter` 改用 `HttpMethod.POST.equals(...)`，
+  Spring Framework 6.2 已移除 `HttpRequest#getMethodValue()`。
+- **新增守卫** `common-module` → `DependencyVersionAlignmentTest`（9 项）：静态解析
+  父/模块 POM（禁止 BOM 覆盖、Boot↔Cloud train 成对、插件必须 pin、springdoc 必须集中、
+  Nimbus pin 必须等于 Security 实际依赖版本）+ 读取 classpath 上**真实生效**的
+  Boot / Framework / Security 版本确认同属一线。
+
+> ⚠️ **本次升级连带暴露并修掉的两个缺陷**（issue 原文未提及）：
+> 1. **7 个模块的 `spring-boot-maven-plugin` 都没写 `<version>`**，Maven 对未声明版本的插件
+>    按元数据 LATEST 解析 —— 本地仓库里已经躺着 `4.0.7 / 4.1.0 / 4.1.1`，远端 `<latest>`
+>    已是 `4.2.0-M2`。平时不炸只因为日常跑的是 `mvn test`，`repackage` 目标没被执行，
+>    一旦打包就可能用一个与运行期 3.x 完全不同源的 4.x 插件。已在父 POM
+>    `pluginManagement` 显式对齐 `${spring-boot.version}`。
+> 2. **`nimbus-jose-jwt` 的 pin 与 Spring Security 实际要求不一致**：Boot 3.5 与 Security
+>    两条 BOM 都不管辖它（删掉 pin 后 Maven 直接报 `version is missing`），只能保留 pin；
+>    而原值 `9.37.3` 与 Security 6.2.4 实际依赖的 `9.24.4` 不一致，升级后应为 `9.37.4`。
+>    这类不匹配不在编译期报错，只在 JWK 解析路径上以 `NoSuchMethodError` 形式出现。
+
 ## [1.38.38] - 2026-10-13
 
 ### 安全修复（ISSUE-038，P1）：docker-compose 中间件对外裸奔、root 运行、挂载 docker.sock

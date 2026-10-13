@@ -2,6 +2,7 @@ package com.tripplanner.gateway.filter;
 
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
 import org.springframework.http.server.reactive.ServerHttpRequest;
 import org.springframework.stereotype.Component;
@@ -32,7 +33,8 @@ public class Utf8EncodingFilter implements WebFilter {
                     .build();
         } else if (ct == null) {
             // 无 Content-Type 的 JSON POST：常见于测试客户端
-            if ("POST".equals(original.getMethodValue())) {
+            // Spring Framework 6.2 起 HttpRequest#getMethodValue() 被移除，统一用 HttpMethod
+            if (HttpMethod.POST.equals(original.getMethod())) {
                 request = original.mutate()
                         .headers(h -> h.set("Content-Type", MediaType.APPLICATION_JSON_VALUE + ";charset=UTF-8"))
                         .build();
