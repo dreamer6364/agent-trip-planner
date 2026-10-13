@@ -11,6 +11,30 @@ TripForge 的所有重要变更都会记录在此文件中。
 
 ---
 
+## [1.38.40] - 2026-10-13
+
+### 启动脚本安全（ISSUE-040，P1）：API 密钥不再进入 java.exe 命令行，改为进程环境变量注入
+
+- **删除三处密钥型 `-D` 参数**：`-Damap.api-key=` / `-DLLM_API_KEY=` / `-DZHIPU_API_KEY=`。
+  `-D` 会进入完整命令行，任务管理器 / `Get-CimInstance Win32_Process` / `wmic`
+  都能读到明文。`Start-Services` 现在只注入与密钥无关的 `-Dfile.encoding` /
+  `-Dsun.jnu.encoding` / `-Dlogging.file.name`。
+- **密钥改走进程环境变量**：`Set-InjectedEnv` 写进 Process 作用域，`Start-Process`
+  创建子进程时由 CreateProcess 复制一份环境快照 —— 不进命令行、不落盘。
+- **注入窗口收窄**：智谱 Key（`$llmOnlyKeys`）只在 plan-service 的启动窗口内注入，
+  `Start-Process` 一返回就撤掉，保留"只有 plan-service 拿得到 LLM Key"的隔离性。
+- **用完即撤**：新增 `Restore-InjectedEnv`，还原成注入前的值（原本不存在则删除，
+  不会误删用户自设的同名变量）；主流程收敛为**单一出口**，4 条构建失败的提前退出
+  路径也补上了还原，避免交互式会话里跑完脚本后密钥一直挂着。
+- **白名单补齐 4 个漏配的密钥**：`AMAP_API_SECRET`、`BAIDU_API_KEY`、
+  `BAIDU_API_SECRET`、`LLM_API_KEY`（plan-service 的 `llm.api-key: ${LLM_API_KEY:}`
+  一直在读一个从没被注入的变量）；并做 `ZHIPU_API_KEY` ↔ `LLM_API_KEY` 双向补齐 ——
+  两者本就是同一个智谱 Key，`.env` 常常只写其一。
+- 新增 `StartScriptSecretLeakTest`（common-module，10 项）：静态扫描启动脚本 +
+  Windows 实跑（解析语法、验证子进程继承、跑一遍 `status` 后断言零残留）。
+
+---
+
 ## [1.38.39] - 2026-10-13
 
 ### 依赖升级（ISSUE-039，P1）：Spring Boot / Spring Cloud 大版本线统一，消除同应用混装两个 Boot 线

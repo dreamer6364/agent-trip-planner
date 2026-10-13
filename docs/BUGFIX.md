@@ -11,6 +11,69 @@ TripForge 的所有 Bug 修复都会记录在此文件中。
 
 ---
 
+## [1.38.40] - 2026-10-13
+
+### 修复 P1 安全-配置缺陷 ISSUE-040：start-all.ps1 把 API 密钥放在 JVM 命令行参数，本地任意用户可读明文
+
+- **问题描述**：脚本从 `.env` 白名单读出 `AMAP_API_KEY` / `ZHIPU_API_KEY` 后，用
+  `-Damap.api-key=` / `-DLLM_API_KEY=` / `-DZHIPU_API_KEY=` 传给 `java.exe`。
+  `-D` 参数会进入**完整命令行**，任何本地用户都能用任务管理器、
+  `Get-CimInstance Win32_Process`、`wmic` 读到明文，进而盗用产生资费/配额损失。
+  `$allowedEnvKeys` 白名单"只取指定 key"的设计本身是对的，但被"取值后走命令行传递"
+  这一步完整抵消。
+
+- **原因分析**：
+  1. **把 `-D` 当成"传配置"的通用手段**是根因。`-D` 是 JVM 系统属性，必然出现在
+     进程命令行里；而命令行在 Windows 上对本地用户基本是公开可读的。
+  2. **白名单与传递方式被拆成了两件事**。白名单负责"少读"，传递方式负责"怎么给"，
+     后者错了前者就白做 —— 这是本缺陷最值得记住的一点。
+  3. **`.env` 里明明有 `LLM_API_KEY`，脚本却没用它**：它不在白名单里，脚本只能拿
+     `ZHIPU_API_KEY` 去冒充并塞进 `-D`。也就是说，"绕过白名单改用 `-D`"这个动作
+     本身就是缺陷的形态，不是某个临时的权宜之计。
+
+- **修复方案**（采纳建议 1 + 3，**未采纳建议 2**）：
+  1. 三处 `-D` 全部删除；密钥改由 `Set-InjectedEnv` 写进 **Process 作用域**，
+     `Start-Process` 创建子进程时由 CreateProcess 复制一份环境快照。
+     不采纳 `SPRING_APPLICATION_JSON`：它是把整段 JSON 塞进**一个环境变量**，
+     要求脚本自己拼 JSON（转义出错就是启动失败），而可读性与直接用同名环境变量等价、
+     排查更难 —— 让 Spring 的 relaxed binding 去映射同名环境变量更省事也更不易错。
+  2. 新增 `$llmOnlyKeys`，智谱 Key **只在 plan-service 的启动窗口内**注入，
+     `Start-Process` 一返回立刻撤（子进程快照已拿走，后续改动不影响它）。
+  3. 新增 `Set-InjectedEnv` / `Restore-InjectedEnv`：注入前记录原值，退出时还原
+     （原本不存在传 `$null` 即删除）。既不留明文，也不误删用户自设的同名变量。
+  4. 主流程改为**单一出口**（各分支只写 `$exitCode`，末尾 `Restore-InjectedEnv; exit`），
+     构建失败等 4 条提前退出路径也补上还原。
+  5. 白名单补齐 `AMAP_API_SECRET` / `BAIDU_API_KEY` / `BAIDU_API_SECRET` /
+     `LLM_API_KEY`，并做 `ZHIPU_API_KEY` ↔ `LLM_API_KEY` 双向补齐。
+
+- **附带发现（issue 原文未提）**：
+  1. **白名单漏了 4 个密钥** —— `plan-service` 的 `llm.api-key: ${LLM_API_KEY:}`
+     一直在读一个从没被注入的变量；`amap.api-secret` / `baidu.*` 同理。
+     故障形态是"`.env` 里配了却静默失效"，比报错更难查。
+  2. **原脚本注入 `ZHIPU_API_KEY` 后从不清理**。在交互式 PowerShell 会话里跑完脚本，
+     密钥会一直挂在那个会话上，session 内后续启动的任何进程都能读到 ——
+     这是同一缺陷的另一半，反向验证时实跑探针直接抓到 `RESIDUE:ZHIPU_API_KEY`。
+  3. 本机 `AMAP_API_KEY` **已被历史 `run.bat` 的 `setx` 持久化到 User 作用域**
+     （实测有值）。不在本次脚本改动范围内，建议手工清掉：
+     `[Environment]::SetEnvironmentVariable('AMAP_API_KEY', $null, 'User')`。
+
+- **验证方式**：
+  1. 静态复核：`grep -E '\-D[A-Za-z0-9_.\-]*(KEY|SECRET|PASSWORD|TOKEN|api-key)' start-all.ps1`
+     结果为空；`-Dfile.encoding` / `-Dsun.jnu.encoding` / `-Dlogging.file.name` 仍在。
+  2. 机制实跑：父进程设 `TF_GUARD_SECRET`，`Start-Process` 起 `cmd /c set` 能读到该值，
+     证明子进程确实继承进程级环境变量（写守卫时也按同样方式验证）。
+  3. 脚本实跑：`-Action status` 走通、无解析/运行时错误、退出后 9 个密钥零残留。
+  4. 新增 `StartScriptSecretLeakTest` 10 项；反向验证（脚本还原 HEAD）**6/10 变红**，
+     恢复后 10/10 全绿。
+  5. 全仓 `mvn -B clean test`：**BUILD SUCCESS，733 全绿**（723 + 10）。
+
+- **遗留**：未做"真起 6 个服务后读 java.exe 命令行"的端到端复核 —— 本机 `target/`
+  已被 `mvn clean` 清空，`-Action start` 会触发全量打包且需 MySQL/Redis 就绪。
+  建议下次起服务时顺手 `Get-CimInstance Win32_Process -Filter "Name='java.exe'"`
+  `| Select CommandLine` 复核一次。
+
+---
+
 ## [1.38.39] - 2026-10-13
 
 ### 修复 P1 依赖-安全缺陷 ISSUE-039：Spring Boot BOM 与显式覆盖版本混装两个大版本线，且 3.1.x 已 EOL

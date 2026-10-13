@@ -6,8 +6,9 @@
     1) 检查基础设施：Windows 服务 MySQL80 / Redis，Docker 容器 zookeeper / kafka
     2) （可选）构建后端 jar 与前端静态资源
     3) 停掉本项目已有的 Java 进程，再按端口逐个启动 6 个服务
-       - 统一注入 UTF-8 编码与高德 Key
-       - plan-service 额外注入 LLM Key（缺失会导致 AI 规划失败）
+       - 统一注入 UTF-8 编码
+       - 密钥（高德 / 智谱 / MySQL / Redis / 内部令牌）走进程环境变量注入，
+         不出现在 java.exe 命令行里；智谱 Key 只给 plan-service
        - 进程独立于当前控制台，关掉本窗口服务不会被杀
        - 日志写入 logs\<服务名>.log / .err.log
     4) 轮询健康检查，输出各服务状态并打开浏览器
@@ -59,34 +60,78 @@ $Root      = Split-Path -Parent $MyInvocation.MyCommand.Path
 $JarSuffix = '-1.0.0-SNAPSHOT.jar'
 $LogDir    = Join-Path $Root 'logs'
 
-# 高德 Web 服务 Key（地理编码/路径规划/POI 搜索，缺失会导致地图地标缺失与路程 0 分钟）
-$AmapKey = $null
-$LlmKey  = $null
-# Load secrets from .env (not committed, see .gitignore) - whitelisted keys only
+# ---------------------------------------------------------------- 密钥装载
+#
+# 密钥一律走【进程环境变量】注入子进程，绝不出现在命令行里：
+#   -D 参数会进入 java.exe 的完整命令行，任何本地用户都能用任务管理器、
+#   Get-CimInstance Win32_Process、wmic 读到明文；而进程环境变量是 CreateProcess
+#   时给子进程复制走的一份快照，不进命令行、不落盘。
+#   Start-Process 默认让子进程继承本进程环境，所以放进 Process 作用域即可。
+#
+# .env 不入库（见 .gitignore）；白名单只取服务真正会读的密钥，避免把 .env 里
+# 上百个无关配置一并灌进进程环境。
 $envFile = Join-Path $Root '.env'
 # REDIS_PASSWORD 必须在此列表内：docker-compose 的 redis 带 --requirepass 启动，
 # 而服务侧的 spring.data.redis.password 取自该环境变量，没注入就连不上。
-$allowedEnvKeys = @('AMAP_API_KEY', 'ZHIPU_API_KEY', 'MYSQL_PASSWORD', 'GATEWAY_INTERNAL_TOKEN', 'REDIS_PASSWORD')
+$allowedEnvKeys = @(
+    'AMAP_API_KEY', 'AMAP_API_SECRET',
+    'BAIDU_API_KEY', 'BAIDU_API_SECRET',
+    'ZHIPU_API_KEY', 'LLM_API_KEY',
+    'MYSQL_PASSWORD', 'GATEWAY_INTERNAL_TOKEN', 'REDIS_PASSWORD'
+)
+# 智谱 Key 只给 plan-service（见 Start-Services 里的按服务注入），其余服务无从泄露
+$llmOnlyKeys = @('ZHIPU_API_KEY', 'LLM_API_KEY')
+
+# 注入前的原值：脚本结束时还原，避免在交互式会话里跑完后留下明文
+$injectedEnv = [ordered]@{}
+function Set-InjectedEnv([string]$Name, [string]$Value) {
+    if (-not $injectedEnv.Contains($Name)) {
+        $injectedEnv[$Name] = [Environment]::GetEnvironmentVariable($Name, 'Process')
+    }
+    [Environment]::SetEnvironmentVariable($Name, $Value, 'Process')
+}
+function Restore-InjectedEnv {
+    param([string[]]$Name = @())
+    $keys = if ($Name.Count -gt 0) { $Name } else { @($injectedEnv.Keys) }
+    foreach ($k in $keys) {
+        if (-not $injectedEnv.Contains($k)) { continue }
+        # 还原为注入前的值；原本不存在则传 $null，等效于删除该环境变量
+        [Environment]::SetEnvironmentVariable($k, $injectedEnv[$k], 'Process')
+    }
+    if ($Name.Count -eq 0) { $injectedEnv.Clear() }
+}
+
+# 先只读成字典，暂不写进进程环境 —— 写入时机由 Start-Services 控制
+$secrets = @{}
 if (Test-Path $envFile) {
     foreach ($line in Get-Content $envFile) {
         if ($line -match '^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$' -and $allowedEnvKeys -contains $Matches[1]) {
-            [Environment]::SetEnvironmentVariable($Matches[1], $Matches[2].Trim(), 'Process')
+            $secrets[$Matches[1]] = $Matches[2].Trim()
         }
     }
-    $AmapKey = $env:AMAP_API_KEY
-    $LlmKey  = $env:ZHIPU_API_KEY
 }
-if (-not $AmapKey -or -not $LlmKey) {
-    Write-Warning '.env is missing AMAP_API_KEY / ZHIPU_API_KEY - map and LLM features may fail'
+# 智谱 Key 在 plan-service 里有两个别名（llm.api-key 与 zhipu.api-key 各读一个），
+# .env 经常只写其中一个 —— 双向补齐，否则 AI 规划会因 Key 为空直接失败
+if (-not $secrets['LLM_API_KEY']   -and $secrets['ZHIPU_API_KEY']) { $secrets['LLM_API_KEY']   = $secrets['ZHIPU_API_KEY'] }
+if (-not $secrets['ZHIPU_API_KEY'] -and $secrets['LLM_API_KEY'])   { $secrets['ZHIPU_API_KEY'] = $secrets['LLM_API_KEY'] }
+
+function Test-Secret([string]$Name) {
+    if ($secrets.ContainsKey($Name) -and $secrets[$Name]) { return $true }
+    # 也认用户在会话里/系统里预先设好的同名环境变量
+    return [bool][Environment]::GetEnvironmentVariable($Name, 'Process')
 }
-if (-not $env:MYSQL_PASSWORD) {
+if (-not (Test-Secret 'AMAP_API_KEY')) {
+    Write-Warning '.env is missing AMAP_API_KEY - geocoding / routing / POI search will come back empty'
+}
+if (-not (Test-Secret 'LLM_API_KEY')) {
+    Write-Warning '.env is missing LLM_API_KEY / ZHIPU_API_KEY - plan-service AI planning will fail'
+}
+if (-not (Test-Secret 'MYSQL_PASSWORD')) {
     Write-Warning '.env is missing MYSQL_PASSWORD - services will fail to connect to MySQL (application.yml has no password default)'
 }
-if (-not $env:GATEWAY_INTERNAL_TOKEN) {
+if (-not (Test-Secret 'GATEWAY_INTERNAL_TOKEN')) {
     Write-Warning '.env is missing GATEWAY_INTERNAL_TOKEN - downstream services will reject X-User-* identity headers (fail-closed, authenticated APIs return 401)'
 }
-# 智谱 LLM Key（plan-service 规划调用）
-$LlmKey  = $LlmKey
 
 $Services = @(
     @{ Name = 'auth-service';         Port = 8081; Llm = $false },
@@ -242,6 +287,7 @@ function Build-Backend {
     $java = Get-JavaExe
     if (-not $mvn -and -not $java) {
         Write-Bad '找不到 Maven 也找不到 Java，无法构建'
+        Restore-InjectedEnv
         exit 1
     }
 
@@ -259,7 +305,7 @@ function Build-Backend {
             & $java "-Dmaven.multiModuleProjectDirectory=$Root" -cp (Join-Path $Root '.mvn\wrapper\maven-wrapper.jar') org.apache.maven.wrapper.MavenWrapperMain -o -q package -DskipTests
         }
         if ($LASTEXITCODE -eq 0) { Write-Ok '后端构建完成' }
-        else { Write-Bad ("后端构建失败，exit=" + $LASTEXITCODE); exit 1 }
+        else { Write-Bad ("后端构建失败，exit=" + $LASTEXITCODE); Restore-InjectedEnv; exit 1 }
     } finally {
         Pop-Location
     }
@@ -271,14 +317,14 @@ function Build-Frontend {
     Push-Location $feDir
     try {
         npm run build
-        if ($LASTEXITCODE -ne 0) { Write-Bad '前端构建失败'; exit 1 }
+        if ($LASTEXITCODE -ne 0) { Write-Bad '前端构建失败'; Restore-InjectedEnv; exit 1 }
     } finally { Pop-Location }
 
     $dist   = Join-Path $Root 'frontend-new\dist'
     $static = Join-Path $Root 'gateway\src\main\resources\static'
     # 注意：本机 robocopy 不支持 /NJW（会报“无效参数 #8”并以 16 退出）
     robocopy $dist $static /MIR /NFL /NDL /NJH /NJS /NP | Out-Null
-    if ($LASTEXITCODE -ge 8) { Write-Bad ('robocopy 失败 exit=' + $LASTEXITCODE); exit 1 }
+    if ($LASTEXITCODE -ge 8) { Write-Bad ('robocopy 失败 exit=' + $LASTEXITCODE); Restore-InjectedEnv; exit 1 }
     Write-Ok '前端静态资源已同步到 gateway/static'
 }
 
@@ -315,9 +361,18 @@ function Start-Services {
     $java = Get-JavaExe
     if (-not $java) {
         Write-Bad '未找到 Java 21，请设置 JAVA_HOME'
+        Restore-InjectedEnv
         exit 1
     }
     Write-Info ('Java: ' + $java)
+
+    # 除智谱 Key 外的密钥写进本进程环境：后面每次 Start-Process 创建子进程时，
+    # 子进程会继承走一份环境快照（不进命令行）
+    foreach ($k in $allowedEnvKeys) {
+        if ($llmOnlyKeys -contains $k) { continue }
+        if (-not $secrets.ContainsKey($k)) { continue }
+        Set-InjectedEnv $k $secrets[$k]
+    }
 
     foreach ($s in $Services) {
         $moduleDir = Join-Path $Root $s.Name
@@ -332,8 +387,18 @@ function Start-Services {
             continue
         }
 
+        # 智谱 Key 只在这个服务的启动窗口内注入，用完立刻撤 —— 其它服务拿不到，
+        # 即便它们被攻破也读不到这个 Key（原来用 -D 传时同样只有 plan-service 拿到）
+        if ($s.Llm) {
+            foreach ($k in $llmOnlyKeys) {
+                if ($secrets.ContainsKey($k)) { Set-InjectedEnv $k $secrets[$k] }
+            }
+        }
+
         # Spring 自身日志单独落盘，便于事后排查（stdout 文件可能因块缓冲延迟出现）
         # 注意：JVM 参数必须放在 -jar 之前，否则会被当成程序参数被 Spring 忽略
+        # 密钥【不在这里传】：-D 会进入 java.exe 完整命令行，任务管理器 / WMI /
+        # wmic 都能读到明文；一律改为上面的进程环境变量注入。
         $springLog = Join-Path $LogDir ($s.Name + '-spring.log')
         if ($springLog -match '\s') {
             $logArg = ('-Dlogging.file.name="' + $springLog + '"')
@@ -344,15 +409,8 @@ function Start-Services {
         $jvmArgs = @(
             '-Dfile.encoding=UTF-8',
             '-Dsun.jnu.encoding=UTF-8',
-            ('-Damap.api-key=' + $AmapKey),
             $logArg
         )
-        if ($s.Llm) {
-            $jvmArgs += @(
-                ('-DLLM_API_KEY=' + $LlmKey),
-                ('-DZHIPU_API_KEY=' + $LlmKey)
-            )
-        }
         $javaArgs = $jvmArgs + @('-jar', $jar, ('--server.port=' + $s.Port))
 
         $outLog = Join-Path $LogDir ($s.Name + '.log')
@@ -369,6 +427,8 @@ function Start-Services {
         } catch {
             Write-Bad ($s.Name + ' 启动失败: ' + $_.Exception.Message)
         }
+        # 子进程已在 Start-Process 创建时复制走环境快照，此后再改本进程环境不影响它
+        if ($s.Llm) { Restore-InjectedEnv -Name $llmOnlyKeys }
         Start-Sleep -Milliseconds 700
     }
 }
@@ -459,21 +519,24 @@ function Show-Tail {
 # ---------------------------------------------------------------- 主流程
 $sw = [System.Diagnostics.Stopwatch]::StartNew()
 
+# 单一出口：所有分支只决定 $exitCode，密钥还原统一在最后做（提前 exit 会漏掉还原）
+$exitCode = 0
+
 switch ($Action) {
     'status' {
         $ok = Show-Status
-        if ($ok) { exit 0 } else { exit 1 }
+        $exitCode = if ($ok) { 0 } else { 1 }
     }
 
     'tail' {
         Show-Tail -Lines 60
-        exit 0
+        $exitCode = 0
     }
 
     'stop' {
         Stop-OurServices
         Show-Status | Out-Null
-        exit 0
+        $exitCode = 0
     }
 
     'restart' {
@@ -488,7 +551,7 @@ switch ($Action) {
         if ($pending.Count -gt 0) { Write-Warn2 ('未就绪: ' + ($pending -join ', ') + '，可查看 logs\*.log 与 logs\*.err.log') }
         Show-Summary
         if ($ok) { Open-Browser }
-        if ($ok) { exit 0 } else { exit 1 }
+        $exitCode = if ($ok) { 0 } else { 1 }
     }
 
     default {
@@ -521,6 +584,11 @@ switch ($Action) {
         }
         Show-Summary
         Write-Host ('  耗时 ' + [int]$sw.Elapsed.TotalSeconds + ' 秒') -ForegroundColor DarkGray
-        if ($ok) { Open-Browser; exit 0 } else { exit 1 }
+        if ($ok) { Open-Browser }
+        $exitCode = if ($ok) { 0 } else { 1 }
     }
 }
+
+# 密钥用完即撤：还原成注入前的值（子进程各持一份环境快照，不受影响）
+Restore-InjectedEnv
+exit $exitCode
