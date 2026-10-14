@@ -46,7 +46,7 @@
 | [ISSUE-040](closed/ISSUE-040.md) | P1 | start-all.ps1 | start-all.ps1 把 API 密钥放在 JVM 命令行参数，本地任意用户可读明文（**已关闭**，1.38.40） |
 | [ISSUE-041](closed/ISSUE-041.md) | P1 | start-all.ps1 | 健康检查存在假就绪，数据库仅查端口监听就启动全部服务（**已关闭**，1.38.41） |
 | [ISSUE-042](closed/ISSUE-042.md) | P1 | frontend-new | TripMap 大行程下串行 POI 补全 + N-1 次路径规划，界面卡死并打爆后端（**已关闭**，1.38.42） |
-| [ISSUE-043](open/ISSUE-043.md) | P2 | trip-service | 行程列表 N+1 查询，每条行程额外查一次版本 |
+| [ISSUE-043](closed/ISSUE-043.md) | P2 | trip-service | 行程列表 N+1 查询，每条行程额外查一次版本（**已关闭**，1.38.43） |
 | [ISSUE-044](open/ISSUE-044.md) | P2 | trip-service | 内联回退规划天数少算一天，且存在一行恒等的死分支 |
 | [ISSUE-045](open/ISSUE-045.md) | P2 | plan-service | 高德路线/地理编码解析在异常响应下 NPE，且 GeocodeCacheRepository 存在 ${} 注入点 |
 | [ISSUE-046](open/ISSUE-046.md) | P2 | planning-worker | 落库活动时长可为负，且被剔除的活动仍以 0 时长写入 |

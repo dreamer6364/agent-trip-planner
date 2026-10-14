@@ -11,6 +11,35 @@ TripForge 的所有重要变更都会记录在此文件中。
 
 ---
 
+## [1.38.43] - 2026-10-14
+
+### 性能（ISSUE-043，P2）：行程列表消除 N+1 版本查询，摘要字段能不算就不算
+
+- **批量加载当前版本**：`listTrips` / `listPublicTrips` 原先对每条行程各查一次
+  `trip_versions`（`toResponse → enrichListMeta → findById`）并整行取出含
+  `activities` / `routes` / `conflicts` / `solver_meta` 的大 JSON 再全量反序列化 ——
+  size=20 就是 1 + 20 次查询与 20 次解析，而 `/api/trips/public` 免登录可达，
+  这个放大面可被匿名请求直接利用。现在改为先 `loadCurrentVersions()`
+  一次 `where id in (...)` 拿回全部版本，再内存映射（共享同一版本的多条行程只查一次）。
+- **只取用得上的三列**：批量查询显式 `select(id, stats, activities)`，不再把
+  `routes` 等无关大列拖进内存。列名提为常量并有对账用例，防止与实体 `@TableField` 漂移。
+- **活动数优先取 `stats.totalActivities`**：列表卡片只要一个数字，不必为此把整个
+  `activities` 反序列化一遍；`stats` 缺该字段时才回退按 activities 长度实算。
+- **超大行程跳过解析**：单个 `activities` 超过 512KB 时不再解析地标 ——
+  列表不该为一条超长行程付出整页变慢的代价。
+- **批量失败 fail-open**：批量查询异常时回退逐条查询并记 WARN，列表功能不受影响。
+- **附带修掉三处**（issue 原文未提）：
+  1. 单次详情请求对同一行 `trip_versions` 查了**两次**（`toResponse` 里的
+     `enrichListMeta` 查过一次，`toResponseWithLatestVersion` 又查一次）；
+  2. `Map.of().get(null)` 会抛 NPE —— 草稿行程（`current_version_id` 为空）
+     进列表会让整个接口 500；
+  3. 空白的 `current_version_id` 也会被拿去查一次库（判空口径与批量加载不一致）。
+- 新增守卫 `TripServiceListQueryCountTest`（12 项）：直接数 repository 调用次数，
+  断言"20 条行程 = 1 次批量查询、0 次 findById"，并覆盖映射不串味、共享版本去重、
+  批量失败回退、超大行程跳过、列名对账等。
+
+---
+
 ## [1.38.42] - 2026-10-13
 
 ### 前端性能（ISSUE-042，P1）：TripMap 大行程不再串行补 POI、不再无上限打爆路径规划

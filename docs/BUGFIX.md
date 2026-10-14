@@ -11,6 +11,54 @@ TripForge 的所有 Bug 修复都会记录在此文件中。
 
 ---
 
+## [1.38.43] - 2026-10-14
+
+### 修复 P2 性能缺陷 ISSUE-043：行程列表 N+1 查询，每条行程额外查一次版本
+
+- **问题描述**：`TripService.toResponse` 对每条行程调用 `enrichListMeta`，后者执行
+  `versionRepository.findById(trip.getCurrentVersionId())` 并整行取出（含
+  `activities` / `routes` / `conflicts` / `solver_meta` 大 JSON 列）后全量反序列化。
+  `listTrips` 与 `listPublicTrips` 都走这条路径 —— size=20 即 1 + 20 次查询与
+  20 次大 JSON 解析，而 `/api/trips/public` 是 permitAll 接口，可被匿名请求放大。
+
+- **原因分析**：
+  1. **"逐条查"是 ORM 场景里最容易写出来的默认形态**。`toResponse` 只认单个
+     `Trip`，调用方在循环里 map 它，N+1 就这么产生了 —— 单一职责在"入参是单个对象"
+     这个粒度上反而掩盖了批量需求。
+  2. **取了整行但只用三列**。MyBatis-Plus 的 `findById` 无差别 `select *`，
+     而列表卡片只需要 `stats.city` 与 activities 的数量和前 6 个地标名。
+  3. **摘要信息没有可复用的来源**，只能靠解析大 JSON 现算。
+
+- **修复方案**：
+  1. 新增 `loadCurrentVersions(List<Trip>)`：收集去重后的 `current_version_id`，
+     一次 `where id in (...)` 批量取回，按 id 建 Map 后传给 `toResponse(trip, version)`；
+     批量失败返回空 Map 让调用方回退逐条查询（fail-open，列表不能因一次批量失败整体报错）。
+  2. 批量查询显式 `select(id, stats, activities)`，只取用得上的三列。
+  3. 活动数优先取 `stats.totalActivities`；该字段缺失时才回退解析 activities 长度。
+     单个 activities 超过 512KB 直接跳过解析（列表卡片不值得为一条超长行程变慢）。
+  4. **关键实现选择**：用 `QueryWrapper` + 列名常量，**不用** `LambdaQueryWrapper` + 方法引用。
+     后者要靠 MyBatis-Plus 的 lambda 缓存（`TableInfo`）解析 `SFunction`，
+     而该缓存只在 Spring 上下文里由 `MybatisPlusAutoConfiguration` 初始化 ——
+     一旦拿不到就抛 `can not find lambda cache for this entity`，被 fail-open 的 catch
+     兜住后**静默退回逐条查询**，这条 N+1 修复就成了"看环境心情"的行为，且没人看得见。
+     这是本次实现中唯一一个"能让修复失效于无形"的点，必须通过列名常量 + 对账用例固定住。
+
+- **验证**：新增 `trip-service` 守卫 `TripServiceListQueryCountTest`（12 项），
+  用 Mockito 直接数 repository 调用次数 —— 断言"20 条行程 = 1 次 `selectList`、
+  0 次 `findById`"、共享版本去重（3 条行程共享 1 个版本时 in 参数为 1 个）、
+  批量失败回退、详情只查 1 次、超大行程跳过解析、列名与实体 `@TableField` 对账等。
+  **反向验证**：`TripService.java` 还原到 HEAD 后 **9/12 变红**（含 20 条行程仍逐条
+  `findById`、公开列表同样 N+1、活动数退回 0、超大行程仍被解析），
+  3 项仍绿（批量失败回退、空列表、列名对账 —— 这三条在旧代码下本就成立）。恢复后 12/12 全绿。
+
+- **过程中抓到的两处真实缺陷**（写守卫时暴露，issue 原文未提）：
+  1. `Map.of().get(null)` 抛 NPE —— 草稿行程（`current_version_id` 为 null）
+     进列表会让整个接口 **500**。改为调用处显式判空。
+  2. 空白的 `current_version_id`（`"  "`）也会被拿去 `findById` 查一次库；
+     判空口径与批量加载对齐为"null 或空白"。
+
+---
+
 ## [1.38.42] - 2026-10-13
 
 ### 修复 P1 前端-性能缺陷 ISSUE-042：TripMap 大行程下串行 POI 补全 + N-1 次路径规划，界面卡死并打爆后端

@@ -1,5 +1,6 @@
 package com.tripplanner.trip.service;
 
+import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.tripplanner.common.exception.BizException;
@@ -354,8 +355,14 @@ public class TripService {
         List<Trip> trips = tripRepository.searchTrips(userId, kw, statusFilter, offset, safeSize);
         long total = tripRepository.countTrips(userId, kw, statusFilter);
 
+        // ISSUE-043(1.38.43)：版本信息一次性批量加载后内存映射。
+        // 原先 toResponse → enrichListMeta 对每条行程各查一次 trip_versions 并解析大 JSON，
+        // size=20 就是 1 + 20 次查询；而 /api/trips/public 免登录可达，可被直接放大。
+        Map<String, TripVersion> currentVersions = loadCurrentVersions(trips);
         List<TripResponse> items = trips.stream()
-                .map(this::toResponse)
+                .map(trip -> trip.getCurrentVersionId() == null
+                        ? toResponse(trip, null)
+                        : toResponse(trip, currentVersions.get(trip.getCurrentVersionId())))
                 .toList();
         enrichAuthorNames(items);
 
@@ -836,7 +843,13 @@ public class TripService {
             trips = tripRepository.searchPublicTrips(kw, offset, safeSize);
             total = tripRepository.countPublicTripsByKeyword(kw);
         }
-        List<TripResponse> items = trips.stream().map(this::toResponse).toList();
+        // ISSUE-043(1.38.43)：同上，公开列表同样走批量加载，不再 N+1
+        Map<String, TripVersion> currentVersions = loadCurrentVersions(trips);
+        List<TripResponse> items = trips.stream()
+                .map(trip -> trip.getCurrentVersionId() == null
+                        ? toResponse(trip, null)
+                        : toResponse(trip, currentVersions.get(trip.getCurrentVersionId())))
+                .toList();
         enrichAuthorNames(items);
 
         return TripListResponse.builder()
@@ -907,6 +920,16 @@ public class TripService {
     }
 
     private TripResponse toResponse(Trip trip) {
+        return toResponse(trip, null);
+    }
+
+    /**
+     * @param prefetchedVersion 调用方已经批量查好的「当前版本」；为 {@code null} 时
+     *                          由 {@link #enrichListMeta} 按需单查（单条详情场景）。
+     *                          列表场景**必须**先调 {@link #loadCurrentVersions} 再传进来 ——
+     *                          否则又变回每条行程一次查询 + 一次大 JSON 解析（ISSUE-043）。
+     */
+    private TripResponse toResponse(Trip trip, TripVersion prefetchedVersion) {
         TripResponse response = TripResponse.builder()
                 .id(trip.getId())
                 .userId(trip.getUserId())
@@ -926,33 +949,102 @@ public class TripService {
                 .createdAt(trip.getCreatedAt())
                 .updatedAt(trip.getUpdatedAt())
                 .build();
-        enrichListMeta(response, trip);
+        enrichListMeta(response, trip, prefetchedVersion);
         return response;
     }
 
     /**
+     * 批量加载一批行程的「当前版本」（ISSUE-043, 1.38.43）。
+     *
+     * <p>列表查询的 N+1 就出在这里：{@link #toResponse} → {@link #enrichListMeta}
+     * 对每条行程各查一次 {@code trip_versions} 并整行取出（含 activities / routes /
+     * conflicts / solver_meta 等大 JSON 列），size=20 就是 1 + 20 次查询与 20 次全量解析，
+     * 而 {@code /api/trips/public} 是免登录接口，可被直接放大。</p>
+     *
+     * <p>这里一次 {@code where id in (...)} 拿回全部需要的版本，并且**只 select 列表真正
+     * 用到的三列**（id / stats / activities），不再把 routes 等无关大列拖进内存。
+     * 批量查询失败时返回空 Map 让调用方回退逐条查询 —— 列表功能不能因为一次批量失败就整体报错。</p>
+     *
+     * @return versionId → TripVersion；查不到或批量查询失败时为空 Map
+     */
+    private Map<String, TripVersion> loadCurrentVersions(List<Trip> trips) {
+        List<String> ids = (trips == null ? List.<Trip>of() : trips).stream()
+                .map(Trip::getCurrentVersionId)
+                .filter(id -> id != null && !id.isBlank())
+                .distinct()
+                .toList();
+        if (ids.isEmpty()) {
+            return Map.of();
+        }
+        try {
+            // 用列名而不是 LambdaQueryWrapper + 方法引用：后者要靠 MyBatis-Plus 的
+            // lambda 缓存（TableInfo）解析 SFunction，而该缓存只在 Spring 上下文里由
+            // MybatisPlusAutoConfiguration 初始化 —— 一旦拿不到就抛
+            // "can not find lambda cache for this entity"，被下面的 catch 兜住后
+            // 静默退回逐条查询，这个 N+1 修复就变成了"看环境心情"的行为。
+            List<TripVersion> versions = versionRepository.selectList(
+                    new QueryWrapper<TripVersion>()
+                            .in(VERSION_COL_ID, ids)
+                            .select(VERSION_COL_ID, VERSION_COL_STATS, VERSION_COL_ACTIVITIES));
+            Map<String, TripVersion> byId = new HashMap<>(Math.max(16, versions.size() * 2));
+            for (TripVersion v : versions) {
+                if (v != null && v.getId() != null) {
+                    byId.put(v.getId(), v);
+                }
+            }
+            return byId;
+        } catch (Exception e) {
+            log.warn("批量加载当前版本失败，回退逐条查询: ids={}, err={}", ids.size(), e.getMessage());
+            return Map.of();
+        }
+    }
+
+    /**
      * 填充列表页展示用的城市、活动数、地标景点
+     *
+     * @param prefetchedVersion 已批量查好的当前版本（列表场景）；为 null 时按需单查
      */
     @SuppressWarnings("unchecked")
-    private void enrichListMeta(TripResponse response, Trip trip) {
+    private void enrichListMeta(TripResponse response, Trip trip, TripVersion prefetchedVersion) {
         String city = null;
         int activityCount = 0;
         List<String> landmarks = new ArrayList<>();
 
-        if (trip.getCurrentVersionId() != null) {
-            TripVersion version = versionRepository.findById(trip.getCurrentVersionId());
-            if (version != null) {
-                try {
-                    Map<String, Object> stats = jsonUtils.fromJson(version.getStats(), Map.class);
-                    if (stats != null && stats.get("city") != null) {
-                        city = String.valueOf(stats.get("city"));
-                    }
-                } catch (Exception ignored) {}
+        TripVersion version = prefetchedVersion;
+        // 判空口径必须与 loadCurrentVersions 一致（null **或** 空白）：
+        // 只判 null 的话，current_version_id 为空白串的行程会拿 "  " 去查一次库，
+        // 既浪费一次查询，也让"无版本行程不查库"这条断言不成立
+        if (version == null && trip.getCurrentVersionId() != null
+                && !trip.getCurrentVersionId().isBlank()) {
+            version = versionRepository.findById(trip.getCurrentVersionId());
+        }
 
+        if (version != null) {
+            Map<String, Object> stats = null;
+            try {
+                stats = jsonUtils.fromJson(version.getStats(), Map.class);
+            } catch (Exception ignored) {}
+
+            if (stats != null && stats.get("city") != null) {
+                city = String.valueOf(stats.get("city"));
+            }
+            // 活动数优先取 stats.totalActivities：列表卡片只要一个数字，
+            // 没必要为此把整个 activities JSON 反序列化一遍
+            Integer fromStats = stats == null ? null : toIntOrNull(stats.get("totalActivities"));
+            if (fromStats != null) {
+                activityCount = fromStats;
+            }
+
+            // 地标仍需解析 activities；但超大行程直接跳过 —— 为一张卡片拖垮整个列表不值得
+            String rawActivities = version.getActivities();
+            if (rawActivities != null && !rawActivities.isBlank()
+                    && rawActivities.length() <= MAX_LIST_ACTIVITIES_CHARS) {
                 try {
-                    List<Map<String, Object>> activities = jsonUtils.fromJson(version.getActivities(), List.class);
+                    List<Map<String, Object>> activities = jsonUtils.fromJson(rawActivities, List.class);
                     if (activities != null) {
-                        activityCount = activities.size();
+                        if (fromStats == null) {
+                            activityCount = activities.size();
+                        }
                         for (Map<String, Object> act : activities) {
                             String type = String.valueOf(act.getOrDefault(
                                     "activity_type", act.getOrDefault("type", "visit")));
@@ -977,6 +1069,47 @@ public class TripService {
         response.setCity(city);
         response.setActivityCount(activityCount);
         response.setLandmarks(landmarks);
+    }
+
+    /**
+     * 列表批量加载只取这三列（ISSUE-043）。
+     *
+     * <p>用常量而不是散落在方法里的字面量，是为了让测试能对账：列名与
+     * {@link TripVersion} 的 {@code @TableField} 一旦漂移，对账用例会直接报红，
+     * 而不是等到线上某次列表查询拿到一堆 null 才被发现。</p>
+     */
+    private static final String VERSION_COL_ID = "id";
+    private static final String VERSION_COL_STATS = "stats";
+    private static final String VERSION_COL_ACTIVITIES = "activities";
+
+    /**
+     * 列表场景允许解析的单个 activities JSON 字符上限（512KB）。
+     * 超出则只给活动数（从 stats 取）、不再解析地标 —— 列表卡片不需要为一条超长行程
+     * 付出整页变慢的代价。
+     */
+    private static final int MAX_LIST_ACTIVITIES_CHARS = 512 * 1024;
+
+    /**
+     * Number / 数字字符串 → Integer，无法解析返回 {@code null}。
+     * 与 {@link #toIntQuiet} 的区别：后者把无法解析一律兜成 0，
+     * 而这里必须区分「stats 里没有这个字段」与「字段值是 0」，否则会覆盖掉从
+     * activities 实算出的活动数。
+     */
+    private static Integer toIntOrNull(Object value) {
+        if (value == null) {
+            return null;
+        }
+        if (value instanceof Number n) {
+            return n.intValue();
+        }
+        if (value instanceof String s && !s.isBlank()) {
+            try {
+                return (int) Double.parseDouble(s.trim());
+            } catch (NumberFormatException ignored) {
+                return null;
+            }
+        }
+        return null;
     }
 
     private static final List<String> KNOWN_CITIES = List.of(
@@ -1059,13 +1192,17 @@ public class TripService {
     }
 
     private TripResponse toResponseWithLatestVersion(Trip trip) {
-        TripResponse response = toResponse(trip);
-        
-        if (trip.getCurrentVersionId() != null) {
-            TripVersion version = versionRepository.findById(trip.getCurrentVersionId());
-            if (version != null) {
-                response.setLatestVersion(versionService.toResponse(version));
-            }
+        // ISSUE-043(1.38.43)：先查一次版本，再把它交给 toResponse 复用。
+        // 原先 toResponse → enrichListMeta 已经查过同一行，这里又查一遍，
+        // 单次详情请求对同一张 trip_versions 发两次相同的查询。
+        TripVersion version = null;
+        if (trip.getCurrentVersionId() != null && !trip.getCurrentVersionId().isBlank()) {
+            version = versionRepository.findById(trip.getCurrentVersionId());
+        }
+        TripResponse response = toResponse(trip, version);
+
+        if (version != null) {
+            response.setLatestVersion(versionService.toResponse(version));
         }
         return response;
     }
