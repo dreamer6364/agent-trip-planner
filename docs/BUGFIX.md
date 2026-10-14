@@ -11,6 +11,77 @@ TripForge 的所有 Bug 修复都会记录在此文件中。
 
 ---
 
+## [1.38.48] - 2026-10-14
+
+### ISSUE-048：TripForm 无日期范围与标题校验，可提交结束早于开始的空标题行程（P2）
+
+**现象**：新建行程时填「开始 2026-10-10、结束 2026-10-01、标题留空」，表单照常提交；
+请求被后端接受，行程列表里的卡片天数显示为负数（或比实际少一天）。
+
+**定位**：`frontend-new/src/components/trip/TripForm.vue`
+
+```ts
+// 修复前：只判断非空，从不比较先后
+const canSubmit = computed(
+  () => !props.loading && !!form.rawInput.trim() && !!form.timeStart && !!form.timeEnd
+)
+title: form.title.trim()   // 允许空串
+```
+
+两条破坏面：
+
+1. **倒挂区间能入库**。`CreateTripRequest` 上的注解只有 `@NotNull`，服务端不校验
+   `timeEnd > timeStart`，于是脏数据一路落库。`TripCard.dayCount` 用
+   `Math.ceil((end-start)/86400000) + 1` 渲染，倒挂区间算出 ≤0 的天数。
+2. **同一行程两套天数口径**。ISSUE-044 已把服务端统一到日历日口径
+   （`TripDateUtils.calculateDays`，起止各算一天），前端卡片却仍在按**小时数**向上取整：
+   5/1 22:00 → 5/2 10:00 服务端是 2 天，卡片显示 1 天。
+
+另外 `TripForm` 的 placeholder 写着「留空则按规划城市自动命名」，但代码只是把空串发后端
+(`title: form.title.trim()`）。后端 `TripService.createTrip` 确实有 `autoTitle` 兜底，
+那个兜底却在请求发出之后才发生 —— 用户看到「创建成功」的 toast，回到列表才发现标题变成了
+后端拼的名字，中间没有任何解释。
+
+**修复**：
+
+- 新增 `frontend-new/src/utils/tripValidation.ts`（**不引用 vue / vue-i18n / pinia**，
+  便于 esbuild 单独打包后在 Node 里跑真实断言）：
+  - `validateTripDateRange()` 返回 `{ ok, code, startMs, endMs, days, exceedsPlanningLimit }`，
+    覆盖缺失 / 格式非法 / 结束未晚于开始三类原因码；天数走**日历日**口径。
+  - `parseDateTimeLocal()` 手工拆字段后用 `new Date(y, mo-1, d, h, mi)` **回读比对**
+    确认没有发生溢出 —— `new Date('2026-02-31T10:00')` 会静默变成 3 月 3 日，
+    `'2026-01-01T24:00'` 会静默滑到次日零点，两者都必须在前端就被判非法。
+  - `calendarDays()` 用自然日 0 点相减再 `Math.round`（夏令时切换日只有 23/25 小时，
+    直接除一天 ms 会得到 0.958 / 1.04）。
+  - `buildTripTitle()` 四级兜底：用户输入 → 显式城市 → 描述首句（≤20 字、按标点截断、
+    不留尾标点）→ i18n 兜底文案；一律截断到 `MAX_TITLE_LENGTH`。
+- `TripForm.vue`：`dateCheck` 参与 `canSubmit`；拆成 `basicReady`（描述+日期合法，草稿底线）
+  与 `canSubmit`（再加 `!tooLongForPlanning`，用于「开始规划」）—— **保存草稿不受 60 天
+  规划上限限制**，因为草稿不会立刻触发规划，而后端 `planningDays()` 的截断只影响规划路径。
+  结束时间输入框加 `:min`，提交与存草稿前各自再做一次校验并 `toast.error`，行内显示天数
+  或错误原因；标题框加 `maxlength`，标题为空时在下方提示将自动命名的结果。
+- `TripCard.vue`：`dayCount` 改用 `Math.max(1, calendarDays(...))`，非法区间兜底到 1。
+- 常量对账：`MAX_PLANNING_DAYS` 对齐后端 `TripDateUtils`（60），`MAX_TITLE_LENGTH` 对齐
+  `CreateTripRequest.title` 的 `@Size(max=200)` —— 这两处由守卫脚本长期盯着。
+- 新增中英文 `tripForm.validation.*` / `defaultTitle` / `autoTitleHint` 文案。
+
+**为什么「超 60 天」不算校验失败**：后端真就接受这种行程，`planningDays()` 也只做截断。
+一律禁掉会误伤「先存个 90 天草稿、之后再分段规划」的合法用法，所以做成「草稿可存、
+规划拦下 + 说明理由」。
+
+**验证**：新增 `scripts/verify-trip-form-validation.mjs` **25 项**（14 项 esbuild 打包
+真实 `tripValidation.ts` 在 Node 中执行 + 11 项源码/常量对账）。
+
+- **反向验证 A**：`TripForm.vue` / `TripCard.vue` 还原到 HEAD，25 项中 **8 项契约变红**
+  （取证：`TripForm 未引入校验工具`、`timeEnd 输入框没有 min 约束`、`没有 toast 兜底提示`、
+  `仍在把可能为空的标题原样发后端`、`TripCard 未复用统一口径`）。
+- **反向验证 B**：把 `tripValidation.ts` 语义退化（去掉顺序检查、天数改回 `Math.ceil` 时长
+  口径、日期改用 `new Date`、上限恒 false、标题退回朴素 trim），**9 项行为变红** ——
+  取证：正常区间算出 `4` 天（应 3）、同日区间 `2` 天（应 1）、倒挂区间通过校验、
+  `2026-02-31T10:00` 被误判合法（`1772503200000` = 真实日期是 3 月 3 日）、
+  `buildTripTitle` 返回空串。
+- 恢复后 **25/25 全绿**；`npm run build`（`vue-tsc --noEmit` + vite）通过。
+
 ## [1.38.47] - 2026-10-14
 
 ### 修复 P2 安全缺陷 ISSUE-047：令牌明文存 localStorage，401 兜底用整页硬跳转

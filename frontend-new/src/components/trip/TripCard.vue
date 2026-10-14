@@ -8,6 +8,7 @@ import { useTripStore } from '@/stores/trip'
 import { useAuthStore } from '@/stores/auth'
 import { useToast } from '@/composables/useToast'
 import { tripCoverKeyword, useTripCover } from '@/composables/useTripCover'
+import { calendarDays } from '@/utils/tripValidation'
 
 const props = defineProps<{
   trip: Trip
@@ -91,11 +92,21 @@ const dateRange = computed(() => {
   return `${start} - ${end}`
 })
 
+/**
+ * ISSUE-048 连带修复：原先 `Math.ceil(时长/24h)+1` 与后端统一后的
+ * **日历日**口径（TripDateUtils.calculateDays）不是一回事 ——
+ * 5/1 22:00 → 5/2 10:00 后端算 2 天，这里按小时数算只有 1 天；
+ * 而脏数据（结束早于开始）会让 ceil 出负数，直接渲染成 "-3 天"。
+ * 改走同一个 calendarDays，并对非法区间兜底到 1。
+ */
 const dayCount = computed(() => {
   if (!props.trip.timeStart || !props.trip.timeEnd) return 0
   const start = new Date(props.trip.timeStart)
   const end = new Date(props.trip.timeEnd)
-  return Math.ceil((end.getTime() - start.getTime()) / (1000 * 60 * 60 * 24)) + 1
+  const startMs = start.getTime()
+  const endMs = end.getTime()
+  if (Number.isNaN(startMs) || Number.isNaN(endMs)) return 0
+  return Math.max(1, calendarDays(startMs, endMs))
 })
 
 const activityCount = computed(() => {

@@ -11,6 +11,35 @@ TripForge 的所有重要变更都会记录在此文件中。
 
 ---
 
+## [1.38.48] - 2026-10-14
+
+### 健壮性（ISSUE-048，P2）：行程表单起止时间前置校验 + 天数口径统一
+
+- **日期范围校验（新增 `frontend-new/src/utils/tripValidation.ts`）**：`TripForm` 的
+  `canSubmit` 原先只判断三个字段非空，**不比较先后**，于是「开始 10/10、结束 10/01」
+  能一路提交到服务端（`CreateTripRequest` 只有 `@NotNull`、没有跨度校验），落库后
+  `TripCard` 算出的天数是负数。现在 `validateTripDateRange()` 同时校验缺失、格式与
+  **严格递增**（同一时刻也拒绝 —— 空区间排不出任何活动）。「结束时间」输入框
+  绑定 `:min`，让日期选择器直接禁掉早于开始的选项（手输绕过的情况由校验兜住）。
+- **规划天数上限前置提示**：超过后端 `TripDateUtils.MAX_PLANNING_DAYS`（60 天）的行程，
+  天数本身仍然合法 —— 但**只有「保存草稿」放行**，「开始规划」按钮置灰并说明原因。
+  因为后端 `planningDays()` 会静默截断到 60 天：用户点规划会拿到一份只有前 60 天活动、
+  与行程天数对不上的半成品，而这个落差此前没有任何提示。
+- **标题不再留白落到后端**：标题为空时按「显式城市 → 描述首句 → 兜底文案」在
+  **前端**就把名字定下来，并即时显示「留空将自动命名为『…』」，补齐了 placeholder
+  一直承诺、此前并未真正生效的行为；输入框同时限制 `maxlength`（对齐后端
+  `CreateTripRequest.title` 的 `@Size(max = 200)`）。
+- **天数口径统一（顺带修 `TripCard`）**：卡片上的 `dayCount` 原本是
+  `Math.ceil(时长/24h) + 1`，与 ISSUE-044 收敛后的**日历日**口径不是一回事 ——
+  5/1 22:00 → 5/2 10:00 后端算 2 天，卡片显示 1 天；脏数据还会渲染成 «-3 天»。
+  改用同一个 `calendarDays()`，非法区间兜底到 1。
+- 提交 / 存草稿前统一做一次前置校验，失败时 `toast.error` 给出具体原因 + 输入框下方
+  红色行内提示（天数/error 文案新增中英双语 `tripForm.validation.*`）。
+- 新增 `scripts/verify-trip-form-validation.mjs`，**25 项**：14 项用 esbuild 打包真实
+  `tripValidation.ts` 在 Node 里执行；11 项做源码/常量对账（含把前端
+  `MAX_PLANNING_DAYS` 与后端 `TripDateUtils`、`MAX_TITLE_LENGTH` 与 DTO `@Size`
+  逐一对账，防止两端再次各自定义一套数字）。
+
 ## [1.38.47] - 2026-10-14
 
 ### 安全/健壮性（ISSUE-047，P2）：令牌不再明文存 localStorage，401 兜底改为 SPA 跳转

@@ -410,7 +410,18 @@
     "confirmDelete": "Confirm Delete"
   },
   "tripForm": {
-    "descriptionLabel": "Trip description for AI",
+      "defaultTitle": "Untitled trip",
+      "autoTitleHint": "Leave blank to auto-name as \"{title}\"",
+      "validation": {
+        "descriptionRequired": "Please describe your trip for the AI first",
+        "startRequired": "Please pick a start time",
+        "endRequired": "Please pick an end time",
+        "invalidDate": "That date format is not valid — pick again",
+        "endNotAfterStart": "End time must be later than start time",
+        "exceedsPlanningDays": "That is {days} days — one round of planning covers at most {max}. Save as draft or shorten the trip first",
+        "totalDays": "{days} days in total (both start and end day counted)",
+        "generic": "Something in the form looks off — please check and retry"
+      },    "descriptionLabel": "Trip description for AI",
     "descriptionPlaceholder": "e.g. I want to spend 3 days in Beijing, visit the Forbidden City, Great Wall and Summer Palace, and try roast duck...",
     "startTime": "Start time",
     "endTime": "End time",

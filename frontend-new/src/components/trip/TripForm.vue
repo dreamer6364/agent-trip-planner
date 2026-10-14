@@ -1,7 +1,16 @@
 <script setup lang="ts">
 import { ref, reactive, computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useToast } from '@/composables/useToast'
 import type { CreateTripRequest } from '@/api/types'
+import {
+  MAX_PLANNING_DAYS,
+  MAX_TITLE_LENGTH,
+  buildTripTitle,
+  endMinAttribute,
+  isTripPlanningBlocked,
+  validateTripDateRange,
+} from '@/utils/tripValidation'
 
 const { t } = useI18n()
 
@@ -24,6 +33,8 @@ const emit = defineEmits<{
   submit: [data: CreateTripRequest]
   draft: [data: CreateTripRequest]
 }>()
+
+const toast = useToast()
 
 const form = reactive<TripFormData>({
   title: '',
@@ -52,19 +63,83 @@ const transportModes = computed(() => [
   { value: 'bike', label: t('trip.bike'), icon: 'M5 17h2m10 0h2M7 17a3 3 0 110-6 3 3 0 010 6zm10 0a3 3 0 110-6 3 3 0 010 6zM5 11l3-6h4l2 6' },
 ])
 
-/** 是否具备提交条件：已填写描述与起止时间，且未在提交中 */
-const canSubmit = computed(
-  () => !props.loading && !!form.rawInput.trim() && !!form.timeStart && !!form.timeEnd
+/**
+ * ISSUE-048：起止时间校验。
+ *
+ * 原先只做非空判断，于是「开始 2026-10-10、结束 2026-10-01」能一路提交到后端
+ * —— 服务端 `CreateTripRequest` 只有 `@NotNull`，落库后 TripCard 的
+ * `Math.ceil((end-start)/86400000)+1` 会算出负数天数。这里把顺序、格式、
+ * 以及「规划最多展开 MAX_PLANNING_DAYS 天」一并前置拦下。
+ */
+const dateCheck = computed(() => validateTripDateRange(form.timeStart, form.timeEnd))
+
+/** 超过规划上限时天数仍然合法（可以存草稿），但不能直接发起 AI 规划 */
+const tooLongForPlanning = computed(() => dateCheck.value.exceedsPlanningLimit)
+
+/** 描述与起止时间都填且顺序正确 —— 「保存草稿」的底线，也是两项操作的公共前提 */
+const basicReady = computed(() => !!form.rawInput.trim() && dateCheck.value.ok)
+
+/** 是否具备提交条件：还需满足规划天数上限 */
+const canSubmit = computed(() => !props.loading && basicReady.value && !tooLongForPlanning.value)
+
+/** 「保存草稿」不受 60 天规划上限限制：草稿不会立刻触发规划 */
+const canSaveDraft = computed(() => !props.loading && basicReady.value)
+
+/** 起止时间输入区下方的一句提示：优先显示错误，其次显示天数/上限提示 */
+const dateMessage = computed(() => {
+  const c = dateCheck.value
+  if (c.code === 'MISSING_START' || c.code === 'MISSING_END') return null
+  if (c.code === 'INVALID_START' || c.code === 'INVALID_END') return t('tripForm.validation.invalidDate')
+  if (c.code === 'END_NOT_AFTER_START') return t('tripForm.validation.endNotAfterStart')
+  if (c.exceedsPlanningLimit) {
+    return t('tripForm.validation.exceedsPlanningDays', { days: c.days, max: MAX_PLANNING_DAYS })
+  }
+  if (c.days !== null && c.days > 0) return t('tripForm.validation.totalDays', { days: c.days })
+  return null
+})
+
+/** 是否为错误提示（true 用红色，false 用中性色） */
+const dateMessageIsError = computed(() => dateCheck.value.code !== null)
+
+/** 结束时间输入框的 min 属性，让日期选择器直接禁掉早于开始的选项 */
+const endTimeMin = computed(() => endMinAttribute(form.timeStart))
+
+/**
+ * 标题的即时预览：用户留空时这里给出前端将要采用的名字，
+ * 而不是等后端算完才在列表页看到一个陌生标题。
+ */
+const resolvedTitle = computed(() =>
+  buildTripTitle(form.title, {
+    city: form.city,
+    rawInput: form.rawInput,
+    fallback: t('tripForm.defaultTitle'),
+  })
 )
+
+/** 把校验失败的原因码翻译成一句能看懂的话，供提交前的 toast 复用 */
+function describeInvalid(): string {
+  const c = dateCheck.value
+  if (!form.rawInput.trim()) return t('tripForm.validation.descriptionRequired')
+  if (c.code === 'MISSING_START') return t('tripForm.validation.startRequired')
+  if (c.code === 'MISSING_END') return t('tripForm.validation.endRequired')
+  if (c.code === 'INVALID_START' || c.code === 'INVALID_END') return t('tripForm.validation.invalidDate')
+  if (c.code === 'END_NOT_AFTER_START') return t('tripForm.validation.endNotAfterStart')
+  if (c.exceedsPlanningLimit) {
+    return t('tripForm.validation.exceedsPlanningDays', { days: c.days, max: MAX_PLANNING_DAYS })
+  }
+  return t('tripForm.validation.generic')
+}
 
 /** 文本/日期输入框通用样式（行程标题、目的城市、起止时间） */
 const fieldClass =
   'w-full rounded-xl border border-surface-200 dark:border-surface-600 bg-white dark:bg-surface-800 px-4 py-2.5 text-surface-900 dark:text-white placeholder:text-surface-400 focus:outline-none focus:ring-2 focus:ring-brand-500 focus:border-transparent transition-all'
 
 function buildPayload(): CreateTripRequest | null {
-  if (!form.rawInput.trim() || !form.timeStart || !form.timeEnd) return null
+  // ISSUE-048：非空之外还要顺序正确 —— dateCheck.ok 已经覆盖两者
+  if (!form.rawInput.trim() || !dateCheck.value.ok) return null
   const payload: CreateTripRequest = {
-    title: form.title.trim(),
+    // 留空时按「城市 → 描述首句 → 兜底文案」取名，不再把空串丢给后端
+    title: resolvedTitle.value.title,
     rawInput: form.rawInput,
     timeStart: form.timeStart,
     timeEnd: form.timeEnd,
@@ -79,14 +154,26 @@ function buildPayload(): CreateTripRequest | null {
 }
 
 function handleSubmit() {
+  if (props.loading) return
   const payload = buildPayload()
-  if (!payload) return
+  if (!payload) {
+    toast.error(describeInvalid())
+    return
+  }
+  if (isTripPlanningBlocked(dateCheck.value)) {
+    toast.error(describeInvalid())
+    return
+  }
   emit('submit', payload)
 }
 
 function handleSaveDraft() {
+  if (props.loading) return
   const payload = buildPayload()
-  if (!payload) return
+  if (!payload) {
+    toast.error(describeInvalid())
+    return
+  }
   emit('draft', payload)
 }
 </script>
@@ -188,10 +275,22 @@ function handleSaveDraft() {
         <input
           v-model="form.timeEnd"
           type="datetime-local"
+          :min="endTimeMin"
           :class="fieldClass"
         />
       </div>
     </div>
+
+    <!-- ISSUE-048：起止时间校验反馈（填写顺序、天数、规划上限） -->
+    <p
+      v-if="dateMessage"
+      :class="[
+        '-mt-3 text-xs',
+        dateMessageIsError ? 'text-red-600 dark:text-red-400' : 'text-surface-500 dark:text-surface-400'
+      ]"
+    >
+      {{ dateMessage }}
+    </p>
 
     <div class="grid grid-cols-2 gap-4">
       <div class="space-y-2">
@@ -201,9 +300,13 @@ function handleSaveDraft() {
         <input
           v-model="form.title"
           type="text"
+          :maxlength="MAX_TITLE_LENGTH"
           :placeholder="t('tripForm.titlePlaceholder')"
           :class="fieldClass"
         />
+        <p v-if="resolvedTitle.autoNamed && resolvedTitle.title" class="text-xs text-surface-500 dark:text-surface-400">
+          {{ t('tripForm.autoTitleHint', { title: resolvedTitle.title }) }}
+        </p>
       </div>
       <div class="space-y-2">
         <label class="block text-sm font-semibold text-surface-700 dark:text-surface-300">
@@ -246,10 +349,10 @@ function handleSaveDraft() {
 
       <button
         type="button"
-        :disabled="!canSubmit"
+        :disabled="!canSaveDraft"
         :class="[
           'flex-1 py-3 px-6 rounded-xl font-semibold transition-all duration-300',
-          canSubmit
+          canSaveDraft
             ? 'bg-surface-100 dark:bg-surface-800 text-surface-700 dark:text-surface-300 hover:bg-surface-200 dark:hover:bg-surface-700 active:scale-[0.98]'
             : 'bg-surface-100 dark:bg-surface-800 text-surface-400 cursor-not-allowed'
         ]"
