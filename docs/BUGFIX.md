@@ -11,6 +11,77 @@ TripForge 的所有 Bug 修复都会记录在此文件中。
 
 ---
 
+## [1.38.53] - 2026-10-14
+
+### ISSUE-053：测试数据使用伪 BCrypt 哈希，演示账号实际无法登录（P2）
+
+**问题描述**
+
+`init-sql/03_test_data.sql` 注释写着"密码均为: Test@123 (BCrypt 加密)"，但三个
+演示账号共用**同一条手写占位串**：
+
+```
+$2a$10$N.zmdr9k7uOCQb376NoUnuTJ8iYqiSJFqOQJ8qQ8qQ8qQ8qQ8qQ8q
+```
+
+BCrypt 标准格式是 `$2a$10$` + 53 字符 base64（总长 60），这条"看起来像"但
+base64 主体长度不对、且三份完全相同 —— 是复制粘贴出来的占位串。
+`BCryptPasswordEncoder.matches("Test@123", hash)` 恒为 false（严重些直接抛非法
+salt），于是 `admin@tripplanner.com` / `test@tripplanner.com` / `demo@tripplanner.com`
+**三个演示账号都登不进去**，e2e 与联调全部受阻。
+
+**原因分析**
+
+1. **哈希是手写的，不是算出来的**。BCrypt 的 53 字符主体是 16 字节 salt +
+   bcrypt 摘要的 base64 编码，只能由实现产出；手写必然长度/字符集不对。
+   三个账号用同一条，说明作者连"每个哈希要独立加盐"这件事都没意识到。
+2. **脚本挂在 `docker-entrypoint-initdb.d` 下自动执行**，弱口令演示账号会被灌进
+   每一个新建的库 —— 等于一个随建库分发的后门账号。
+3. **口令明文写在注释里**，会随库 dump、建库日志一起扩散。
+
+**修复方案**
+
+1. 用 `BCryptPasswordEncoder(10)`（与 `SecurityConfig` 同一强度）真实生成三条哈希，
+   各自独立加盐；口令仍是 `Test@123`（满足 8-72 且含大小写+数字+特殊字符）。
+2. 文件移到 `init-sql/manual/03_test_data.sql` —— MySQL 镜像只执行
+   `docker-entrypoint-initdb.d/*` 这一层，子目录被忽略，演示数据从此必须显式手工执行。
+3. 口令明文从 SQL 删除，只写在 `init-sql/README.md`（含账号表与手工加载命令）；
+   另附 `scripts/demo-password-hash.java` 供改口令时重新生成哈希。
+4. `scripts/verify-init-sql.sh` 的漂移库基线改从 `manual/` 取演示数据，
+   `README.md` 的加载命令同步更新 —— 否则脚本会在基线初始化那一步失败。
+
+**验证方式**
+
+新增 `auth-service` 的 `DemoAccountPasswordTest`（10 项，全绿）：
+
+- 真的 `matches()`：三个哈希逐个用 `BCryptPasswordEncoder(10).matches("Test@123", h)`
+  验证 —— 手写/截断/复制都会红；
+- 格式与加盐：正则 `^\$2[aby]\$\d{2}\$[./A-Za-z0-9]{53}$`（总长 60）、三个哈希
+  互不相同、salt 前 29 字符互不相同；
+- 位置：`init-sql/*.sql` 这一层不得出现演示数据脚本；
+- 明文与残留：SQL 里不含口令明文、不含"密码均为"式注释；init-sql 全目录不含
+  ISSUE-053 那条伪哈希；
+- 文档同步：`init-sql/README.md`、`verify-init-sql.sh`、仓库 `README.md` 三处的
+  路径/说明与实际一致。
+
+反向验证：
+
+- **A（旧文件还原回自动初始化层）**：`git checkout HEAD -- init-sql/03_test_data.sql`
+  → **红 3 项**（"仍在自动初始化层"、"自动初始化层出现演示数据脚本"、
+  "全目录残留伪哈希"）。
+- **B（新文件语义退化）**：三账号共用同一哈希 + 第三个截断到 56 字符 +
+  明文口令写回注释 → **红 3 项**，取证：
+  `不是合法的 BCrypt 哈希…（实际长度 56）`、
+  `用文档里的演示口令登录 demo@tripplanner.com 会失败：matches() 返回 false`、
+  `演示数据 SQL 里出现了口令明文`。
+  单独只退化成"三账号共用同一条真哈希" → 红 1 项：
+  `三个演示账号的哈希完全相同 —— 说明是复制粘贴的占位串，未独立加盐`。
+
+恢复后 10/10 全绿；`bash -n scripts/verify-init-sql.sh` 语法通过；全仓
+`mvn -B clean test` 通过。
+
+---
+
 ## [1.38.52] - 2026-10-14
 
 ### ISSUE-052：PlanningPage 已完成态承诺『3 秒后自动跳转』但该分支没有定时器（P2）

@@ -1,6 +1,14 @@
 -- ==========================================
--- 开发/测试环境基础数据
--- 生产环境请勿执行
+-- 开发/测试环境基础数据（演示数据）
+--
+-- 本文件**不在** docker-entrypoint-initdb.d 的自动执行范围内：它位于
+-- init-sql/manual/ 子目录，MySQL 镜像只执行 init-sql/*.sql 这一层的文件
+-- （子目录因扩展名不匹配会被忽略）。演示账号是弱口令，绝不能随建库被自动灌入，
+-- 需要时按 init-sql/README.md 的说明手工执行。
+--
+-- 口令不写在本文件里（避免随库dump/建库日志扩散），见 init-sql/README.md。
+-- 三个哈希是 BCrypt(rounds=10) 真值、各自独立加盐，可直接用于登录验证；
+-- 校验见 auth-service 的 DemoAccountPasswordTest。
 -- ==========================================
 
 USE `trip_planner`;
@@ -8,11 +16,11 @@ USE `trip_planner`;
 -- ==========================================
 -- 测试用户
 -- ==========================================
--- 密码均为: Test@123 (BCrypt 加密)
+-- password_hash: 三个账号同一口令，但每个哈希独立加盐（前 29 字符不同）
 INSERT IGNORE INTO `users` (`id`, `email`, `password_hash`, `name`, `preferences`, `status`) VALUES
-('11111111-1111-1111-1111-111111111111', 'admin@tripplanner.com', '$2a$10$N.zmdr9k7uOCQb376NoUnuTJ8iYqiSJFqOQJ8qQ8qQ8qQ8qQ8qQ8q', 'Admin User', '{"theme": "dark"}', 'active'),
-('22222222-2222-2222-2222-222222222222', 'test@tripplanner.com', '$2a$10$N.zmdr9k7uOCQb376NoUnuTJ8iYqiSJFqOQJ8qQ8qQ8qQ8qQ8qQ8q', 'Test User', '{"theme": "light"}', 'active'),
-('33333333-3333-3333-3333-333333333333', 'demo@tripplanner.com', '$2a$10$N.zmdr9k7uOCQb376NoUnuTJ8iYqiSJFqOQJ8qQ8qQ8qQ8qQ8qQ8q', 'Demo User', '{}', 'active');
+('11111111-1111-1111-1111-111111111111', 'admin@tripplanner.com', '$2a$10$tUKmDSivLNjug273sFyF5efLt.eTLE6gDpb2fqWCi4nDkV.8/abH6', 'Admin User', '{"theme": "dark"}', 'active'),
+('22222222-2222-2222-2222-222222222222', 'test@tripplanner.com', '$2a$10$lO7bNoyFUE38XfW0UDjxj.enhhLj0E2XIdeNozcTUeW4yWAgAwGpC', 'Test User', '{"theme": "light"}', 'active'),
+('33333333-3333-3333-3333-333333333333', 'demo@tripplanner.com', '$2a$10$EeeNtJieRVWkvMKol9QVHOwFXfORA.YfgFx.5UlkIho8DCPla9RfG', 'Demo User', '{}', 'active');
 
 -- ==========================================
 -- 测试用户偏好

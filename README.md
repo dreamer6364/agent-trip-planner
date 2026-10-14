@@ -88,7 +88,7 @@ docker compose up -d zookeeper kafka
 mysql -uroot -p -e "CREATE DATABASE IF NOT EXISTS trip_planner DEFAULT CHARSET utf8mb4 COLLATE utf8mb4_unicode_ci;"
 mysql -uroot -p trip_planner < init-sql/01_schema.sql
 mysql -uroot -p trip_planner < init-sql/02_indexes.sql
-mysql -uroot -p trip_planner < init-sql/03_test_data.sql            # 演示数据（含演示账号）
+mysql -uroot -p trip_planner < init-sql/manual/03_test_data.sql     # 演示数据（手动，含演示账号）
 mysql -uroot -p trip_planner < init-sql/04_migration_20260926.sql
 ```
 

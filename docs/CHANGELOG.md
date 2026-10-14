@@ -11,6 +11,33 @@ TripForge 的所有重要变更都会记录在此文件中。
 
 ---
 
+## [1.38.53] - 2026-10-14
+
+### 修复（ISSUE-053，P2）：演示账号换成真 BCrypt 哈希，并移出自动初始化层
+
+- **`init-sql/03_test_data.sql` → `init-sql/manual/03_test_data.sql`**：MySQL 镜像只
+  执行 `docker-entrypoint-initdb.d/*` 这一层的文件，子目录因扩展名不匹配被忽略。
+  演示账号是弱口令，不该随任何一次建库被自动灌入，改为按 `init-sql/README.md`
+  手工执行（编号 03 保留，维持 01 → 02 → 03 → 04 的阅读顺序）。
+
+- **三个演示账号的 `password_hash` 换成 BCrypt(rounds=10) 真值**，各自独立加盐
+  （原先是同一条手写占位串：总长非 60、base64 主体非 53，`matches()` 恒为 false，
+  三个账号**根本登不进去**）。口令明文从 SQL 注释里删除，只留在
+  `init-sql/README.md` 与守卫测试中。
+
+- 新增 `init-sql/README.md`（哪些文件自动执行、如何手工灌演示数据、账号表）与
+  `scripts/demo-password-hash.java`（重新生成哈希的单文件工具）。
+
+- 新增 `auth-service` 的 `DemoAccountPasswordTest`（10 项）：逐条用
+  `BCryptPasswordEncoder(10).matches()` 验证哈希、断言三哈希互不相同且 salt 不同、
+  演示数据不在自动初始化层、SQL 里无明文口令、全目录无旧伪哈希残留、
+  `verify-init-sql.sh` 与仓库 `README.md` 的路径已同步。
+
+- `scripts/verify-init-sql.sh`：漂移库基线改从 `manual/` 取演示数据（否则基线初始化
+  那一步会失败）；`README.md` 的加载命令同步更新。
+
+---
+
 ## [1.38.52] - 2026-10-14
 
 ### 修复（ISSUE-052，P2）：规划完成后「3 秒自动跳转」的承诺一定会兑现

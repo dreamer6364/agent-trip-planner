@@ -15,7 +15,8 @@
 #   USE_DOCKER=1 ./scripts/verify-init-sql.sh    # 走 docker compose 里的 mysql 容器
 #
 # 三段检查：
-#   1) 全新环境：在一次性临时库上按 01 -> 02 -> 03 -> 04 完整回放
+#   1) 全新环境：在一次性临时库上按 01 -> 02 -> 04 完整回放（即 docker 自动执行的
+#      那一层；03 演示数据在 manual/ 子目录，不参与自动初始化，见 init-sql/README.md）
 #   2) 幂等性：同一套脚本再跑一遍，必须同样成功
 #   3) 存量漂移（ISSUE-037）：在另一个临时库上人为制造「缺表 / 缺 version 列 /
 #      poi_location 是 POINT 且已有数据」的线上漂移态，再跑 04 migration，
@@ -142,12 +143,14 @@ if [[ "$FAILED" -eq 0 ]]; then
   PRE_02="$TMP_DIR/drift_02_indexes.sql"
   PRE_03="$TMP_DIR/drift_03_test_data.sql"
   PRE_04="$TMP_DIR/drift_04_migration_20260926.sql"
-  for pre in "$INIT_DIR"/01_*.sql "$INIT_DIR"/02_*.sql "$INIT_DIR"/03_*.sql "$INIT_DIR"/04_*.sql; do
+  # 03 已移出自动初始化层（ISSUE-053：演示账号是弱口令，不能随建库自动灌入），
+  # 但漂移库基线需要它的数据行来断言 04 migration 的坐标收敛，故从 manual/ 取。
+  for pre in "$INIT_DIR"/01_*.sql "$INIT_DIR"/02_*.sql "$INIT_DIR"/manual/03_*.sql "$INIT_DIR"/04_*.sql; do
     [[ -f "$pre" ]] || continue
     sed "s/\`trip_planner\`/\`$DRIFT_DB\`/g" "$pre" > "$TMP_DIR/drift_$(basename "$pre")"
   done
 
-  # 先用修复后的 01/02/03 建出一个「干净但旧形态」的库，再把 ISSUE-037 描述
+  # 先用修复后的 01/02/manual-03 建出一个「干净但旧形态」的库，再把 ISSUE-037 描述
   # 的漂移原样施加回去：丢两张表、抽掉 3 个 version 列、几何列改回 POINT 且塞入
   # 既有坐标数据（这条最狠 —— POINT 二进制转 VARCHAR 是被 MySQL 直接拒绝的，
   # 04 migration 必须显式 ST_AsText() 才保得住数据）
