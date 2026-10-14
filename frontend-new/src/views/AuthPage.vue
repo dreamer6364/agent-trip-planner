@@ -24,6 +24,20 @@ function switchTab(tab: string) {
   router.push(tab === 'login' ? '/login' : '/register')
 }
 
+/**
+ * ISSUE-047：登录后回到被 401 打断的原页面。
+ *
+ * 只接受站内相对路径 —— `//evil.com` 会被浏览器当成协议相对 URL，
+ * `https://evil.com` 则是赤裸裸的开放重定向，两者都不能放行。
+ */
+function redirectTarget(): string {
+  const raw = route.query.redirect
+  if (typeof raw !== 'string' || raw.length === 0) return '/dashboard'
+  if (!raw.startsWith('/') || raw.startsWith('//')) return '/dashboard'
+  if (raw === '/login' || raw === '/register') return '/dashboard'
+  return raw
+}
+
 
 
 const loginForm = reactive({
@@ -173,7 +187,7 @@ async function handleLogin() {
   try {
     await authStore.login(loginForm.email, loginForm.password, loginForm.rememberMe)
     toast.success(t('auth.loginSuccess'))
-    router.push('/dashboard')
+    router.push(redirectTarget())
   } catch (err: unknown) {
     handleAuthError(err, 'login')
   } finally {
@@ -193,7 +207,7 @@ async function handleRegister() {
       registerForm.confirmPassword
     )
     toast.success(t('auth.registerSuccess'))
-    router.push('/dashboard')
+    router.push(redirectTarget())
   } catch (err: unknown) {
     handleAuthError(err, 'register')
   } finally {

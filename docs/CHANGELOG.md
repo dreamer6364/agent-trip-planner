@@ -11,6 +11,32 @@ TripForge 的所有重要变更都会记录在此文件中。
 
 ---
 
+## [1.38.47] - 2026-10-14
+
+### 安全/健壮性（ISSUE-047，P2）：令牌不再明文存 localStorage，401 兜底改为 SPA 跳转
+
+- **令牌介质分层（新增 `src/utils/tokenStorage.ts`）**：access token 与 refresh token
+  原先双双写进 `localStorage`（全标签页共享、关浏览器也不失效，任意 XSS 或恶意扩展
+  `getItem('tf_token')` 就能整份拿走，refresh 同处存放还能长期换票）。现在 access 落在
+  `sessionStorage`（标签页级，关闭即失效），**refresh token 只存内存**，不落到任何
+  可被脚本枚举的持久化介质。`localStorage` / `sessionStorage` 不可用时（隐私模式、
+  配额异常）自动降级到内存副本，不会让登录流程崩掉。
+- **旧令牌迁移**：新增 `migrateLegacyTokens()` 并在 `main.ts` 启动时执行 —— 把旧写入
+  `localStorage` 的两张票搬到新介质后**删干净**。不清理的话，老用户登录过一次，
+  令牌就永远留在 localStorage，这次等于没修。
+- **401 兜底（新增 `src/utils/authRedirect.ts`）**：拦截器不再执行
+  `window.location.href = '/login'`（整页刷新丢光 SPA 状态与未提交表单、硬编码根路径
+  在非根 base 部署直接 404、并发 401 还会重复跳转）。改为通知注册进来的路由处理器，
+  由 `router.push({ name: 'login', query: { redirect } })` 完成跳转，并带**并发去重闸门**
+  （同一轮失效只触发一次，登录成功或路由推进后解锁）。
+- **登录后回跳**：`AuthPage` 的 `redirectTarget()` 按 `redirect` 回到被 401 打断的页面，
+  只接受站内相对路径（`//evil.com` / 绝对 URL 一律落到 `/dashboard`，防开放重定向）；
+  路由守卫访问受保护路由时也补上了 `redirect` 参数。
+- 依赖面：`api/index.ts`、`api/auth.ts`、`stores/auth.ts`、`router/index.ts` 全部改为
+  经由 `tokenStorage` 存取，全源码除 `tokenStorage.ts` 自身外不再直连 `localStorage`。
+
+---
+
 ## [1.38.46] - 2026-10-14
 
 ### 数据正确性（ISSUE-046，P2）：落库活动时长恒为正，被剔除的活动不再写库

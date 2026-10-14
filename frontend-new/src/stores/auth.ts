@@ -2,10 +2,17 @@ import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import { authApi } from '@/api/auth'
 import type { UserProfile } from '@/api/types'
+import {
+  getAccessToken, getRefreshToken,
+  // store 内部导出的也叫 saveTokens，这里改名避免自己调自己
+  saveTokens as persistTokens, clearAuthTokens,
+} from '@/utils/tokenStorage'
+import { resetUnauthorizedGuard } from '@/utils/authRedirect'
 
 export const useAuthStore = defineStore('auth', () => {
-  const token = ref(localStorage.getItem('tf_token') || '')
-  const refreshToken = ref(localStorage.getItem('tf_refresh') || '')
+  // ISSUE-047：不再直接读 localStorage —— 令牌介质由 @/utils/tokenStorage 管理
+  const token = ref(getAccessToken())
+  const refreshToken = ref(getRefreshToken())
   const user = ref<UserProfile | null>(null)
   const loading = ref(false)
 
@@ -16,16 +23,16 @@ export const useAuthStore = defineStore('auth', () => {
   function saveTokens(access: string, refresh: string) {
     token.value = access
     refreshToken.value = refresh
-    localStorage.setItem('tf_token', access)
-    localStorage.setItem('tf_refresh', refresh)
+    persistTokens(access, refresh)
+    // 重新拿到令牌后解锁 401 跳转闸门（否则刷新令牌成功后旧的跳转闸门还关着）
+    resetUnauthorizedGuard()
   }
 
   function clearTokens() {
     token.value = ''
     refreshToken.value = ''
     user.value = null
-    localStorage.removeItem('tf_token')
-    localStorage.removeItem('tf_refresh')
+    clearAuthTokens()
   }
 
   async function login(email: string, password: string, rememberMe = false) {

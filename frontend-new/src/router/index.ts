@@ -1,4 +1,6 @@
 import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
+import { getAccessToken, clearAuthTokens } from '@/utils/tokenStorage'
+import { setUnauthorizedHandler, resetUnauthorizedGuard } from '@/utils/authRedirect'
 
 const routes: RouteRecordRaw[] = [
   {
@@ -57,19 +59,45 @@ function isTokenAlive(token: string | null): boolean {
   }
 }
 
+// ISSUE-047：令牌读取收口到 @/utils/tokenStorage（原来这里直接读 localStorage，
+// 任何一处漏改都会让"会话判断"与"令牌真实存放位置"脱节）
 router.beforeEach((to) => {
-  const token = localStorage.getItem('tf_token')
+  const token = getAccessToken()
   const alive = isTokenAlive(token)
   if (token && !alive) {
-    localStorage.removeItem('tf_token')
-    localStorage.removeItem('tf_refresh')
+    clearAuthTokens()
   }
   if (to.meta.requiresAuth && !alive) {
-    return { name: 'login' }
+    // 带上原路 addr，登录后可以直接回去（ISSUE-047 建议 2）
+    return { name: 'login', query: { redirect: to.fullPath } }
   }
   if (to.meta.guest && alive) {
     return { name: 'dashboard' }
   }
+})
+
+// 路由推进后解锁 401 跳转让位：上一轮的失效已经处理完，若之后又有新的 401 应当还能跳
+router.afterEach(() => {
+  resetUnauthorizedGuard()
+})
+
+/**
+ * ISSUE-047：axios 拦截器检测到令牌彻底不可用时调用这里，由路由层做 SPA 跳转。
+ *
+ * 原来是 `window.location.href = '/login'`：
+ *  - 整页刷新，SPA 状态与未提交的表单全丢；
+ *  - 硬编码根路径，非根 base 部署直接 404；
+ *  - 并发 401 会触发多次重复跳转（`notifyUnauthorized` 内部已去重）。
+ */
+setUnauthorizedHandler(() => {
+  const current = router.currentRoute.value
+  // 已经在认证页就不用跳了，否则会出现"跳了等于没跳"的死循环
+  if (current.name === 'login' || current.name === 'register') return
+  const redirect = current.fullPath
+  router.push({
+    name: 'login',
+    query: redirect && redirect !== '/' ? { redirect } : {},
+  })
 })
 
 export default router

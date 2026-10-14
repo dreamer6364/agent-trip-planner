@@ -11,6 +11,50 @@ TripForge 的所有 Bug 修复都会记录在此文件中。
 
 ---
 
+## [1.38.47] - 2026-10-14
+
+### 修复 P2 安全缺陷 ISSUE-047：令牌明文存 localStorage，401 兜底用整页硬跳转
+
+- **问题描述**：
+  1. `stores/auth.ts:19-20` 把 access 与 refresh token 一起写进 `localStorage`，
+     `api/index.ts:15`、`api/auth.ts:17/26/58`、`router/index.ts:61` 四处直接读取；
+  2. `api/index.ts:135/155` 在令牌不可恢复时执行 `window.location.href = '/login'`；
+  3. 并发 401 没有任何去重，6 个请求失败就是 6 次重复跳转。
+- **影响**：`localStorage` 对所有同源脚本、所有标签页开放且长期留存 —— 一次 XSS
+  （或恶意浏览器扩展）就能取走两张票，refresh token 的存在把危害放大到"可长期续期"。
+  硬跳转则整页刷新，正在填的表单、路由栈、滚动位置全部丢失；路径硬编码根，
+  非根 base 部署（`/app/`）直接 404。
+- **修复方案**：
+  1. 新增 `src/utils/tokenStorage.ts` 统一收口：access → `sessionStorage`，
+     refresh → **仅内存**；提供 `getAccessToken/setAccessToken/getRefreshToken/
+     setRefreshToken/saveTokens/saveRefreshedTokens/clearAuthTokens`，
+     并对 Storage 抛异常（Safari 隐私模式、配额超限）做内存降级；探活结果缓存，
+     避免每次都写探测键。
+  2. 新增 `migrateLegacyTokens()`，`main.ts` 启动时调用：旧 key 搬到新介质后
+     `removeItem` 擦除，且不会用旧值覆盖已存在的新令牌。
+  3. 新增 `src/utils/authRedirect.ts`（不依赖 axios / vue-router / i18n，便于直接打包验证）：
+     `setUnauthorizedHandler` / `notifyUnauthorized` / `resetUnauthorizedGuard`，
+     同一轮失效只触发一次；`router/index.ts` 在模块加载时注册处理器并在 `afterEach`
+     解锁，`stores/auth.ts` 拿到新令牌后也解锁。
+  4. `AuthPage` 新增 `redirectTarget()`：只放行站内相对路径（`//evil.com`、
+     绝对 URL、`/login`、`/register` 一律落到 `/dashboard`），登录/注册成功后回跳。
+  5. 路由守卫访问受保护路由时同步带上 `redirect`，口径与 401 处理一致。
+- **验证方式**：新增 `scripts/verify-token-storage.mjs` **20 项** —— 行为测试 10 项用
+  esbuild 打包**真实** `tokenStorage.ts` / `authRedirect.ts` 后在 Node 里配假
+  Storage 执行（access 落 sessionStorage 且 localStorage 干净、refresh 在两个 Storage
+  中都读不到、`saveRefreshedTokens` 同样分层、`clearAuthTokens` 三介质全空、
+  `migrateLegacyTokens` 擦除旧键且不覆盖新令牌、Storage 抛异常时不崩、
+  5 次并发 401 只触发 1 次跳转且 `reset` 后可再次触发、handler 未注册不抛异常）；
+  契约测试 10 项扫 86 个 `.ts/.vue` 文件（全源码不再从 localStorage 读写令牌、
+  拦截器里没有 `window.location`、`api/auth.ts` 与 `stores/auth.ts` 已收口、
+  路由层带 redirect、`main.ts` 执行迁移等）。**反向验证**：6 个源文件还原到 HEAD 后
+  **10 项契约全红**（取证：`src/api/auth.ts, src/api/index.ts, src/router/index.ts,
+  src/stores/auth.ts` 仍在 localStorage 读写令牌、`仍有 window.location 赋值/取址`、
+  `守卫重定向未带 redirect`），行为测试 10 项仍绿（它们是新增模块的自身契约）。
+  `npm run build`（vue-tsc --noEmit + vite）通过并 robocopy 同步到 gateway static。
+
+---
+
 ## [1.38.46] - 2026-10-14
 
 ### 修复 P2 数据正确性缺陷 ISSUE-046：落库活动时长可为负，被剔除的活动仍以 0 时长写入

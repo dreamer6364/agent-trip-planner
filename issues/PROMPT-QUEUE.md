@@ -50,7 +50,7 @@
 | 44 | ISSUE-044 | P2 | trip-service | 内联回退规划天数少算一天，且存在一行恒等的死分支 | **已关闭 1.38.44** |
 | 45 | ISSUE-045 | P2 | plan-service | 高德路线/地理编码解析在异常响应下 NPE，且 GeocodeCacheRepository 存在 ${} 注入点 | **已关闭 1.38.45** |
 | 46 | ~~ISSUE-046~~ | P2 | planning-worker | ~~落库活动时长可为负，且被剔除的活动仍以 0 时长写入~~ → **已修复 1.38.46**（`resolveDurationMin` 时长下限 + `isPersistable` 剔除活动不落库 + `buildStats` 同口径 + `parseTimeToMinutes` 改返回 `Integer`，缺 endTime 按 durationMin 补齐；新增 22 项守卫，反向验证 14 项变红） | [归档](../closed/ISSUE-046.md) |
-| 47 | ISSUE-047 | P2 | frontend-new | 令牌明文存 localStorage，401 兜底用整页硬跳转 | [打开](prompts/ISSUE-047.md) |
+| 47 | ~~ISSUE-047~~ | P2 | frontend-new | ~~令牌明文存 localStorage，401 兜底用整页硬跳转~~ → **已修复 1.38.47**（新增 `utils/tokenStorage.ts`：access 落 sessionStorage、refresh 仅内存，Storage 不可用时降级；`migrateLegacyTokens` 擦除旧 localStorage 令牌；新增 `utils/authRedirect.ts` 让 401 改走带 redirect 的 `router.push` 并做并发去重；AuthPage 回跳拒绝协议相对/站外地址。新增 20 项守卫，反向验证 10 项契约全红） | [归档](../closed/ISSUE-047.md) |
 | 48 | ISSUE-048 | P2 | frontend-new | TripForm 无日期范围与标题校验，可提交结束早于开始的空标题行程 | [打开](prompts/ISSUE-048.md) |
 | 49 | ISSUE-049 | P2 | frontend-new | 深色模式用组件本地 ref，与 store 不同步且不持久化 | [打开](prompts/ISSUE-049.md) |
 | 50 | ISSUE-050 | P2 | frontend-new | ExplorePage 与 SwapPanel 的防抖定时器未在卸载时清除 | [打开](prompts/ISSUE-050.md) |

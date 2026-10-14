@@ -1,4 +1,5 @@
 import { API_BASE, ApiError, apiGet, apiPost, apiPut, toApiError } from './index'
+import { getAccessToken, getRefreshToken, saveRefreshedTokens } from '@/utils/tokenStorage'
 import type {
   LoginRequest,
   LoginResponse,
@@ -14,7 +15,8 @@ import type {
  * 自动生成 multipart boundary，故此处绕开 axios。
  */
 async function fetchWithAuth(path: string, init: RequestInit): Promise<Response> {
-  const token = localStorage.getItem('tf_token') || ''
+  // ISSUE-047：令牌统一从 @/utils/tokenStorage 取（access 在 sessionStorage、refresh 在内存）
+  const token = getAccessToken()
   return fetch(`${API_BASE}${path}`, {
     ...init,
     headers: { ...(init.headers as Record<string, string> | undefined), Authorization: `Bearer ${token}` },
@@ -23,7 +25,7 @@ async function fetchWithAuth(path: string, init: RequestInit): Promise<Response>
 
 /** access token 过期时用 refresh token 换新（与 axios 拦截器逻辑一致），成功返回 true */
 async function tryRefreshAccessToken(): Promise<boolean> {
-  const refreshToken = localStorage.getItem('tf_refresh') || ''
+  const refreshToken = getRefreshToken()
   if (!refreshToken) return false
   try {
     const res = await fetch(`${API_BASE}/api/auth/refresh`, {
@@ -33,8 +35,7 @@ async function tryRefreshAccessToken(): Promise<boolean> {
     })
     const json = await res.json().catch(() => null)
     if (!res.ok || !json?.success) return false
-    localStorage.setItem('tf_token', json.data.accessToken)
-    localStorage.setItem('tf_refresh', json.data.refreshToken)
+    saveRefreshedTokens(json.data.accessToken, json.data.refreshToken)
     return true
   } catch {
     return false
@@ -55,7 +56,7 @@ export const authApi = {
   },
 
   logout() {
-    const refreshToken = localStorage.getItem('tf_refresh') || ''
+    const refreshToken = getRefreshToken()
     return apiPost<null>('/api/auth/logout', undefined, {
       headers: {
         'X-Refresh-Token': refreshToken,

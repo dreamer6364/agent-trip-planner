@@ -1,6 +1,8 @@
 import axios, { type AxiosInstance, type InternalAxiosRequestConfig } from 'axios'
 import i18n from '@/i18n'
 import type { ApiResponse } from './types'
+import { getAccessToken, clearAuthTokens, getRefreshToken, saveRefreshedTokens } from '@/utils/tokenStorage'
+import { notifyUnauthorized } from '@/utils/authRedirect'
 
 export const API_BASE = import.meta.env.VITE_API_BASE || ''
 
@@ -11,8 +13,10 @@ const instance: AxiosInstance = axios.create({
 })
 
 // 请求拦截器 - 注入 Token
+// ISSUE-047：令牌来源收口到 @/utils/tokenStorage —— access 在 sessionStorage，
+// refresh 只在内存，这里不再直接碰 localStorage。
 instance.interceptors.request.use((config: InternalAxiosRequestConfig) => {
-  const token = localStorage.getItem('tf_token')
+  const token = getAccessToken()
   if (token && config.headers) {
     config.headers.Authorization = `Bearer ${token}`
   }
@@ -103,8 +107,9 @@ const AUTH_URL_RE = /\/api\/auth\/(login|register|refresh|logout)/
 /**
  * ISSUE-034：分享访问的 401 同样是**业务失败** —— 后端
  * `TripShareService.validateShareAccess` 用 401 表示"需要密码或密码不正确"。
- * 若让它走进令牌刷新分支，匿名访客（localStorage 里没有 refresh token）
- * 会被 `window.location.href = '/login'` 直接弹到登录页，连"密码错误"都看不到。
+ * 若让它走进令牌刷新分支，匿名访客（没有 refresh token）会被直接弹到登录页，
+ * 连"密码错误"都看不到 —— 现在弹的是 router.push（ISSUE-047），比原来的整页
+ * 跳转温和，但同样不该触发，故此处依旧排除。
  */
 const SHARE_URL_RE = /\/api\/trips\/shared\//
 
@@ -127,12 +132,12 @@ instance.interceptors.response.use(
       originalRequest._retry = true
       isRefreshing = true
 
-      const refreshToken = localStorage.getItem('tf_refresh')
+      // ISSUE-047：refresh token 只存在内存中（刷新页面即失效）
+      const refreshToken = getRefreshToken()
       if (!refreshToken) {
         isRefreshing = false
-        localStorage.removeItem('tf_token')
-        localStorage.removeItem('tf_refresh')
-        window.location.href = '/login'
+        clearAuthTokens()
+        notifyUnauthorized('no-refresh-token')
         return Promise.reject(toApiError(error))
       }
 
@@ -141,8 +146,7 @@ instance.interceptors.response.use(
           refreshToken,
         })
         const { accessToken, refreshToken: newRefresh } = data.data
-        localStorage.setItem('tf_token', accessToken)
-        localStorage.setItem('tf_refresh', newRefresh)
+        saveRefreshedTokens(accessToken, newRefresh)
         if (originalRequest.headers) {
           originalRequest.headers.Authorization = `Bearer ${accessToken}`
         }
@@ -150,9 +154,9 @@ instance.interceptors.response.use(
         return instance(originalRequest)
       } catch (refreshError) {
         processQueue(refreshError)
-        localStorage.removeItem('tf_token')
-        localStorage.removeItem('tf_refresh')
-        window.location.href = '/login'
+        clearAuthTokens()
+        // ISSUE-047：不再整页跳转，交给路由层带 redirect 参数做 SPA 跳转（见 router/index.ts）
+        notifyUnauthorized('refresh-failed')
         return Promise.reject(toApiError(refreshError))
       } finally {
         isRefreshing = false
