@@ -11,6 +11,31 @@ TripForge 的所有重要变更都会记录在此文件中。
 
 ---
 
+## [1.38.45] - 2026-10-14
+
+### 健壮性/安全（ISSUE-045，P2）：外部地图 API 异常响应不再 NPE，批量缓存查询消除 SQL 注入点
+
+- **路线解析（`RouteService`）**：`response == null` 分支里取 `response.get("info")` 的 NPE 修掉，
+  空响应给出明确文案；`status != 1` 且无 `info` 时兜底 `UNKNOWN_ERROR`（原来是 `null`，
+  外层 catch 记下来就是"高德骑行规划失败: null"，限流/key 失效的真实原因被彻底盖掉）；
+  `route` / `paths` / 首条路径逐层判空。
+- **地理编码解析（`GeocodeService`）**：高德/百度各两个解析方法统一加判空 —— 响应为 null、
+  `geocodes` 为空、`location` 缺失 / 只有一个坐标 / 非数字、`result` / `location` 缺失
+  等一律转成明确的失败原因，不再抛 NPE / 数组越界 / `NumberFormatException` /
+  `ClassCastException`；新增 `splitLngLat` 与 `toDoubleOrNull` 两个安全取值辅助。
+- **SQL 注入（`GeocodeCacheRepository.findByHashes`）**：`WHERE query_hash IN (${hashes})`
+  是 MyBatis 的文本替换，参数原样拼进 SQL —— 这些哈希由用户输入的地点名算出，
+  一旦接上批量地理编码就是真实注入点（同文件 `findByHash` 用的是预编译 `#{}`，
+  说明是笔误）。改为 `<foreach>` + `#{}`，入参从 `String` 收紧为 `List<String>`
+  （原来是让调用方自己拼好 `'a','b'`，正是注入的温床）；空列表退化成 `1 = 0`，
+  不再生成语法非法的 `IN ()`。
+- **附带修掉的缺陷（issue 原文未提，写守卫时暴露）**：`GeocodeResponse.of(...)` 有 11 参
+  （带 location）与 10 参（不带 location）两个重载，百度地理编码与两个逆地理编码的调用
+  少传了参数，匹配上 10 参重载造成**省/市/区整体错位一位**（逆地理编码的 province 永远是
+  空串、district 被塞进 poiType 后丢失），百度地理编码还顺带**把经纬度传反了**。
+
+---
+
 ## [1.38.44] - 2026-10-14
 
 ### 正确性（ISSUE-044，P2）：行程天数统一为「日历日」口径，回退规划不再少算一天

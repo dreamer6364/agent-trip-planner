@@ -241,21 +241,36 @@ public class RouteService {
         }
     }
 
-    private RouteResponse parseAmapRouteResponse(Map<String, Object> response, String mode) {
-        if (response == null || !"1".equals(String.valueOf(response.get("status")))) {
-            return RouteResponse.builder()
-                    .success(false)
-                    .errorMessage("高德返回错误: " + response.get("info"))
-                    .mode(mode)
-                    .source("amap")
-                    .build();
+    /**
+     * 解析高德驾车/步行/骑行响应。
+     *
+     * <p>包级可见（而非 private）以便单元测试直接覆盖异常响应分支 —— 这些分支只在
+     * 高德返回脏数据时才走到，靠 mock WebClient 走公开入口很难稳定覆盖（ISSUE-045）。
+     */
+    RouteResponse parseAmapRouteResponse(Map<String, Object> response, String mode) {
+        // ISSUE-045：原实现在同一个 if 里判 response == null 之后又调 response.get("info")，
+        // 空响应时必然 NPE；NPE 文案还会把真正的失败原因（限流、key 失效）盖掉。
+        if (response == null) {
+            return routeFailure(mode, "高德返回为空响应");
+        }
+        if (!"1".equals(String.valueOf(response.get("status")))) {
+            return routeFailure(mode, "高德返回错误: " + response.getOrDefault("info", "UNKNOWN_ERROR"));
         }
 
         @SuppressWarnings("unchecked")
         Map<String, Object> route = (Map<String, Object>) response.get("route");
+        if (route == null) {
+            return routeFailure(mode, "高德响应缺少 route 字段");
+        }
         @SuppressWarnings("unchecked")
         List<Map<String, Object>> paths = (List<Map<String, Object>>) route.get("paths");
+        if (paths == null || paths.isEmpty()) {
+            return routeFailure(mode, "高德响应缺少可用路径（paths 为空）");
+        }
         Map<String, Object> path = paths.get(0);
+        if (path == null) {
+            return routeFailure(mode, "高德响应首条路径为空");
+        }
         List<RouteResponse.RouteStep> steps = parseAmapSteps(path);
         String polyline = firstNonBlank(
                 asString(path.get("polyline")),
@@ -276,6 +291,16 @@ public class RouteService {
 
     private String asString(Object val) {
         return val == null ? null : String.valueOf(val);
+    }
+
+    /** 统一构造失败响应，避免每个失败分支重复写一遍 builder（ISSUE-045） */
+    private RouteResponse routeFailure(String mode, String message) {
+        return RouteResponse.builder()
+                .success(false)
+                .errorMessage(message)
+                .mode(mode)
+                .source("amap")
+                .build();
     }
 
     private String firstNonBlank(String a, String b) {
@@ -311,21 +336,31 @@ public class RouteService {
         return 0;
     }
 
-    private RouteResponse parseAmapTransitResponse(Map<String, Object> response) {
-        if (response == null || !"1".equals(String.valueOf(response.get("status")))) {
-            return RouteResponse.builder()
-                    .success(false)
-                    .errorMessage("高德公交返回错误: " + response.get("info"))
-                    .mode("transit")
-                    .source("amap")
-                    .build();
+    /**
+     * 解析高德公交响应（包级可见以便单元测试覆盖异常响应，ISSUE-045）。
+     */
+    RouteResponse parseAmapTransitResponse(Map<String, Object> response) {
+        if (response == null) {
+            return routeFailure("transit", "高德返回为空响应");
+        }
+        if (!"1".equals(String.valueOf(response.get("status")))) {
+            return routeFailure("transit", "高德公交返回错误: " + response.getOrDefault("info", "UNKNOWN_ERROR"));
         }
 
         @SuppressWarnings("unchecked")
         Map<String, Object> route = (Map<String, Object>) response.get("route");
+        if (route == null) {
+            return routeFailure("transit", "高德响应缺少 route 字段");
+        }
         @SuppressWarnings("unchecked")
         List<Map<String, Object>> transits = (List<Map<String, Object>>) route.get("transits");
+        if (transits == null || transits.isEmpty()) {
+            return routeFailure("transit", "高德响应缺少可用公交方案（transits 为空）");
+        }
         Map<String, Object> transit = transits.get(0);
+        if (transit == null) {
+            return routeFailure("transit", "高德响应首条公交方案为空");
+        }
 
         List<RouteResponse.RouteStep> steps = parseTransitSteps(transit);
         String polyline = firstNonBlank(

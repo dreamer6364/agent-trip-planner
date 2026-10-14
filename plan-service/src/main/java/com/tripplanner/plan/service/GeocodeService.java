@@ -422,81 +422,177 @@ public class GeocodeService {
         }
     }
 
-    private GeocodeResponse parseAmapGeocodeResponse(Map<String, Object> response, String query) {
-        if (response == null || !"1".equals(response.get("status"))) {
-            String info = (String) response.getOrDefault("info", "UNKNOWN_ERROR");
-            return GeocodeResponse.failure("高德返回错误: " + info);
+    /**
+     * 解析高德地理编码响应。
+     *
+     * <p>包级可见（而非 private）以便单元测试直接覆盖异常响应分支 —— 这些分支只在
+     * 高德返回脏数据时才走到，靠 mock WebClient 走公开入口很难稳定覆盖（ISSUE-045）。
+     *
+     * <p>原实现在 {@code response == null} 分支里取 {@code response.getOrDefault(...)} 必然 NPE；
+     * 且 {@code location} 为 null 时直接 {@code split(",")}、坐标不足两位时取 {@code coords[1]}
+     * 越界 —— 外部 API 的脏数据不该变成 500，一律转成明确的失败原因。
+     */
+    GeocodeResponse parseAmapGeocodeResponse(Map<String, Object> response, String query) {
+        if (response == null) {
+            return GeocodeResponse.failure(query, "高德返回为空响应");
+        }
+        if (!"1".equals(String.valueOf(response.get("status")))) {
+            return GeocodeResponse.failure(query,
+                    "高德返回错误: " + response.getOrDefault("info", "UNKNOWN_ERROR"));
         }
 
         @SuppressWarnings("unchecked")
         List<Map<String, Object>> geocodes = (List<Map<String, Object>>) response.get("geocodes");
         if (geocodes == null || geocodes.isEmpty()) {
-            return GeocodeResponse.failure("未找到匹配地点");
+            return GeocodeResponse.failure(query, "未找到匹配地点");
         }
 
         Map<String, Object> geo = geocodes.get(0);
-        String location = (String) geo.get("location"); // "lng,lat"
-        String[] coords = location.split(",");
-        
+        if (geo == null) {
+            return GeocodeResponse.failure(query, "高德响应首条地理编码为空");
+        }
+        String[] coords = splitLngLat(geo.get("location")); // 形如 "lng,lat"
+        if (coords == null) {
+            return GeocodeResponse.failure(query, "地理编码坐标缺失或格式非法: " + geo.get("location"));
+        }
+        Double lng = toDoubleOrNull(coords[0]);
+        Double lat = toDoubleOrNull(coords[1]);
+        if (lng == null || lat == null) {
+            return GeocodeResponse.failure(query, "地理编码坐标无法解析为数字: " + geo.get("location"));
+        }
+
         return GeocodeResponse.of(query, true, (String) geo.get("formatted_address"),
-                Double.parseDouble(coords[1]), Double.parseDouble(coords[0]),
-                GeoUtils.toWktPoint(Double.parseDouble(coords[0]), Double.parseDouble(coords[1])),
+                lat, lng,
+                GeoUtils.toWktPoint(lng, lat),
                 (String) geo.get("province"), (String) geo.get("city"), (String) geo.get("district"),
                 (String) geo.get("category"), "amap");
     }
 
-    private GeocodeResponse parseBaiduGeocodeResponse(Map<String, Object> response, String query) {
-        if (response == null || !"0".equals(String.valueOf(response.get("status")))) {
-            return GeocodeResponse.failure("百度返回错误: " + response.get("message"));
+    /**
+     * 解析百度地理编码响应（包级可见以便单元测试覆盖异常响应，ISSUE-045）。
+     */
+    GeocodeResponse parseBaiduGeocodeResponse(Map<String, Object> response, String query) {
+        if (response == null) {
+            return GeocodeResponse.failure(query, "百度返回为空响应");
+        }
+        if (!"0".equals(String.valueOf(response.get("status")))) {
+            return GeocodeResponse.failure(query,
+                    "百度返回错误: " + response.getOrDefault("message", "UNKNOWN_ERROR"));
         }
 
         @SuppressWarnings("unchecked")
         Map<String, Object> result = (Map<String, Object>) response.get("result");
+        if (result == null) {
+            return GeocodeResponse.failure(query, "百度响应缺少 result 字段");
+        }
         @SuppressWarnings("unchecked")
         Map<String, Object> location = (Map<String, Object>) result.get("location");
-        
+        if (location == null) {
+            return GeocodeResponse.failure(query, "百度响应缺少 location 字段");
+        }
+        Double lng = toDoubleOrNull(location.get("lng"));
+        Double lat = toDoubleOrNull(location.get("lat"));
+        if (lng == null || lat == null) {
+            return GeocodeResponse.failure(query, "百度坐标缺失或无法解析为数字");
+        }
+
+        // ISSUE-045 附带：这里原来是 10 个实参，匹配上的是「无 location」的 10 参重载，
+        // 于是 WKT 被当成 province、province 被当成 city、city 被当成 district、district 被
+        // 当成 poiType —— 省市区整体错位一位且 district 丢失；经纬度也是反着传的。
+        // 显式补齐 poiType 走 11 参重载（带 location），字段各就各位。
         return GeocodeResponse.of(query, true, (String) result.get("formatted_address"),
-                ((Number) location.get("lng")).doubleValue(),
-                ((Number) location.get("lat")).doubleValue(),
-                GeoUtils.toWktPoint(((Number) location.get("lng")).doubleValue(), ((Number) location.get("lat")).doubleValue()),
+                lat, lng,
+                GeoUtils.toWktPoint(lng, lat),
                 (String) result.get("province"), (String) result.get("city"), (String) result.get("district"),
-                "baidu");
+                null, "baidu");
     }
 
-    private GeocodeResponse parseAmapRegeocodeResponse(Map<String, Object> response) {
-        if (response == null || !"1".equals(response.get("status"))) {
-            return GeocodeResponse.failure("高德逆地理编码错误: " + response.get("info"));
+    /** 拆分 "lng,lat" 形式的坐标串；缺失或不足两位时返回 null */
+    private static String[] splitLngLat(Object location) {
+        String raw = location == null ? "" : String.valueOf(location).trim();
+        if (raw.isEmpty()) {
+            return null;
+        }
+        String[] parts = raw.split(",");
+        return parts.length < 2 ? null : parts;
+    }
+
+    /** 安全取 double：无法解析时返回 null（外部 API 的脏数据不该变成 NumberFormatException） */
+    private static Double toDoubleOrNull(Object val) {
+        if (val instanceof Number n) {
+            return n.doubleValue();
+        }
+        if (val == null) {
+            return null;
+        }
+        try {
+            return Double.parseDouble(String.valueOf(val).trim());
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    /**
+     * 解析高德逆地理编码响应（包级可见以便单元测试覆盖异常响应，ISSUE-045）。
+     *
+     * <p>原实现在 {@code response == null} 分支里取 {@code response.get("info")} 必然 NPE，
+     * 且 {@code regeocode} / {@code addressComponent} 未判空。
+     */
+    GeocodeResponse parseAmapRegeocodeResponse(Map<String, Object> response) {
+        if (response == null) {
+            return GeocodeResponse.failure("高德返回为空响应");
+        }
+        if (!"1".equals(String.valueOf(response.get("status")))) {
+            return GeocodeResponse.failure("高德逆地理编码错误: "
+                    + response.getOrDefault("info", "UNKNOWN_ERROR"));
         }
 
         @SuppressWarnings("unchecked")
         Map<String, Object> regeocode = (Map<String, Object>) response.get("regeocode");
+        if (regeocode == null) {
+            return GeocodeResponse.failure("高德逆地理编码响应缺少 regeocode 字段");
+        }
         @SuppressWarnings("unchecked")
         Map<String, Object> addressComponent = (Map<String, Object>) regeocode.get("addressComponent");
-        
+
+        // ISSUE-045 附带：原来传 10 个实参，多出来的 "" 被当成 province，导致省/市/区
+        // 整体错位一位（province 永远是空串、district 被塞进 poiType 后丢失）。
+        // 显式补齐 location 与 poiType，走 11 参重载。
         return GeocodeResponse.of("reverse", true,
                 (String) regeocode.get("formatted_address"),
-                0, 0, "",
-                (String) addressComponent.get("province"),
-                (String) addressComponent.get("city"),
-                (String) addressComponent.get("district"),
-                "amap");
+                Double.valueOf(0), Double.valueOf(0), "",
+                addressComponent == null ? null : (String) addressComponent.get("province"),
+                addressComponent == null ? null : (String) addressComponent.get("city"),
+                addressComponent == null ? null : (String) addressComponent.get("district"),
+                null, "amap");
     }
 
-    private GeocodeResponse parseBaiduRegeocodeResponse(Map<String, Object> response) {
-        if (response == null || !"0".equals(String.valueOf(response.get("status")))) {
-            return GeocodeResponse.failure("百度逆地理编码错误: " + response.get("message"));
+    /**
+     * 解析百度逆地理编码响应（包级可见以便单元测试覆盖异常响应，ISSUE-045）。
+     */
+    GeocodeResponse parseBaiduRegeocodeResponse(Map<String, Object> response) {
+        if (response == null) {
+            return GeocodeResponse.failure("百度返回为空响应");
+        }
+        if (!"0".equals(String.valueOf(response.get("status")))) {
+            return GeocodeResponse.failure("百度逆地理编码错误: "
+                    + response.getOrDefault("message", "UNKNOWN_ERROR"));
         }
 
         @SuppressWarnings("unchecked")
         Map<String, Object> result = (Map<String, Object>) response.get("result");
-        
+        if (result == null) {
+            return GeocodeResponse.failure("百度逆地理编码响应缺少 result 字段");
+        }
+
+        // 同上（ISSUE-045 附带）：补齐 location 与 poiType，避免省市区错位一位。
         return GeocodeResponse.of("reverse", true,
                 (String) result.get("formatted_address"),
-                0, 0, "",
+                Double.valueOf(0), Double.valueOf(0), "",
                 (String) result.get("province"),
                 (String) result.get("city"),
                 (String) result.get("district"),
-                "baidu");
+                null, "baidu");
     }
 
     private GeocodeResponse toResponse(GeocodeCache cache) {

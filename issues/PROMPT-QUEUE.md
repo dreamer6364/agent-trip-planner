@@ -48,7 +48,7 @@
 | 42 | ~~ISSUE-042~~ | P1 | frontend-new | ~~TripMap 大行程下串行 POI 补全 + N-1 次路径规划，界面卡死并打爆后端~~ → **已修复 1.38.42**（POI 补全改按查询名聚合 + 有界缓存 + `mapWithConcurrency` 并发 3，新增 `searchPoiCoord` 带 8s 超时兜底防回调永不触发挂死；路径规划按 `routeSegmentKey` 去重 + 段缓存 + 并发 3；watcher 去 `deep:true` 改指纹比对 + 300ms 防抖 + 卸载取消；新增纯函数模块 `utils/mapPerf.ts` 与 27 项守卫脚本 `scripts/verify-tripmap-throttle.mjs`。反向验证 10 项契约全红 → 恢复 27/27 全绿） | [归档](../closed/ISSUE-042.md) |
 | 43 | ~~ISSUE-043~~ | P2 | trip-service | ~~行程列表 N+1 查询，每条行程额外查一次版本~~ → **已修复 1.38.43**（`loadCurrentVersions` 一次 `where id in (...)` 批量取回 + 内存映射，`listTrips`/`listPublicTrips` 各只查 1 次；批量查询显式 `select(id,stats,activities)`；活动数优先取 `stats.totalActivities`、超 512KB 跳过解析；**关键：用 `QueryWrapper` 列名常量而非 `LambdaQueryWrapper` 方法引用** —— 后者依赖 Spring 初始化的 lambda 缓存，拿不到时抛 `can not find lambda cache` 被 fail-open catch 静默吞掉、悄悄退回 N+1。附带修掉：详情路径同一版本查两次、`Map.of().get(null)` 让草稿行程列表 500、空白 versionId 也查库。新增 12 项守卫，反向验证 9/12 变红 → 恢复 12/12 全绿；全仓 756 全绿） | [归档](../closed/ISSUE-043.md) |
 | 44 | ISSUE-044 | P2 | trip-service | 内联回退规划天数少算一天，且存在一行恒等的死分支 | **已关闭 1.38.44** |
-| 45 | ISSUE-045 | P2 | plan-service | 高德路线/地理编码解析在异常响应下 NPE，且 GeocodeCacheRepository 存在 ${} 注入点 | [打开](prompts/ISSUE-045.md) |
+| 45 | ISSUE-045 | P2 | plan-service | 高德路线/地理编码解析在异常响应下 NPE，且 GeocodeCacheRepository 存在 ${} 注入点 | **已关闭 1.38.45** |
 | 46 | ISSUE-046 | P2 | planning-worker | 落库活动时长可为负，且被剔除的活动仍以 0 时长写入 | [打开](prompts/ISSUE-046.md) |
 | 47 | ISSUE-047 | P2 | frontend-new | 令牌明文存 localStorage，401 兜底用整页硬跳转 | [打开](prompts/ISSUE-047.md) |
 | 48 | ISSUE-048 | P2 | frontend-new | TripForm 无日期范围与标题校验，可提交结束早于开始的空标题行程 | [打开](prompts/ISSUE-048.md) |
@@ -61,3 +61,4 @@
 | 55 | ISSUE-055 | P2 | 构建 | maven-wrapper.jar 未入库，无系统 Maven 的全新克隆环境构建失败 | [打开](prompts/ISSUE-055.md) |
 | 56 | ISSUE-056 | P2 | gateway | Client IP 完全取自客户端可控头，导致审计日志投毒与限流可绕过 | [打开](prompts/ISSUE-056.md) |
 | 57 | ISSUE-057 | P1 | plan-service | PlanEventConsumer 同类缺陷：catch 吞异常 + 无重试上限 + 无死信，null 消息体直接 NPE | [打开](open/ISSUE-057.md) |
+| 58 | ISSUE-058 | P2 | gateway | ActuatorSecurityTest 的 health 端点用例依赖真实下游，WebTestClient 默认 5s 超时下必然偶发失败，污染全仓回归结果 | [打开](open/ISSUE-058.md) |
