@@ -1,66 +1,97 @@
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
+/**
+ * ISSUE-051：这个铃铛此前有三处「一次性」：
+ *   1) `onMounted` 只拉一次未读数 —— 之后停留多久都不会再变；
+ *   2) `togglePanel` 里 `notifications.value.length === 0` 才拉列表 ——
+ *      列表一旦非空就**永不刷新**；
+ *   3) `markAsRead` 只改本地 read 字段并本地减 1，从不与服务端对账。
+ *
+ * 现在：未读数与列表都以 `notificationStore` 为唯一数据源（与通知页共享），
+ * 由 `createUnreadPoller` 每 30s 轮询一次（页面不可见时跳过当次），
+ * 路由变化 / 标签页重新可见 / 打开面板都会立刻取一次。
+ * 轮询定时器走 taskScope，组件卸载即作废（沿用 ISSUE-050 的约定）。
+ */
+import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { notificationApi } from '@/api/notification'
-import type { Notification } from '@/api/types'
+import { useNotificationStore } from '@/stores/notification'
+import { createTaskScope } from '@/utils/taskScope'
+import {
+  UNREAD_POLL_INTERVAL_MS,
+  createUnreadPoller,
+  isDocumentHidden,
+} from '@/utils/notificationRefresh'
 
 const { t } = useI18n()
+const route = useRoute()
+const store = useNotificationStore()
 
-const unreadCount = ref(0)
 const panelOpen = ref(false)
 
-const hasUnread = computed(() => unreadCount.value > 0)
+const unreadCount = computed(() => store.unreadCount)
+const hasUnread = computed(() => store.unreadCount > 0)
+const notifications = computed(() => store.notifications.slice(0, 10))
 
-const notifications = ref<Notification[]>([])
+/** 轮询与「打开面板刷新」共用一个作用域：卸载时一次清干净 */
+const scope = createTaskScope()
 
-onMounted(async () => {
-  try {
-    const data = await notificationApi.getUnreadCount()
-    unreadCount.value = data?.count ?? 0
-  } catch {
-    // Silently fail - notification count is non-critical
-  }
+function pageHidden(): boolean {
+  return isDocumentHidden(typeof document === 'undefined' ? null : document)
+}
+
+const poller = createUnreadPoller(
+  {
+    schedule: (task, delayMs) => scope.schedule(task, delayMs),
+    cancel: () => scope.cancel(),
+    isActive: () => scope.isActive(),
+    isHidden: pageHidden,
+    fetch: () => store.fetchUnreadCount(),
+  },
+  UNREAD_POLL_INTERVAL_MS,
+)
+
+function handleVisibilityChange() {
+  // 切回前台时立刻补一次：后台期间累计的通知不该等到下一个轮询周期
+  if (!pageHidden()) void poller.pollNow()
+}
+
+onMounted(() => {
+  void poller.pollNow()
+  document.addEventListener('visibilitychange', handleVisibilityChange)
+})
+
+// 路由变化时刷新未读数：跨页操作（比如规划完成跳回 dashboard）后红点要跟上
+watch(() => route.fullPath, () => {
+  void poller.pollNow()
+})
+
+onUnmounted(() => {
+  poller.stop()
+  scope.dispose()
+  document.removeEventListener('visibilitychange', handleVisibilityChange)
 })
 
 function togglePanel() {
   panelOpen.value = !panelOpen.value
-  if (panelOpen.value && notifications.value.length === 0) {
-    fetchNotifications()
-  }
-}
-
-async function fetchNotifications() {
-  try {
-    const page = await notificationApi.list({ page: 0, size: 10 })
-    notifications.value = page?.content ?? []
-    const countData = await notificationApi.getUnreadCount()
-    unreadCount.value = countData?.count ?? 0
-  } catch {
-    // Silently fail
-  }
+  if (!panelOpen.value) return
+  // 每次打开都刷（内部有 2s 节流），不再看「列表是不是空的」
+  void store.refreshList({ page: 0, size: 10 })
+  void poller.pollNow()
 }
 
 async function markAsRead(id: string) {
   try {
-    await notificationApi.markOneAsRead(id)
-
-    const notification = notifications.value.find((n) => n.id === id)
-    if (notification && !notification.read) {
-      notification.read = true
-      unreadCount.value = Math.max(0, unreadCount.value - 1)
-    }
+    await store.markAsRead([id])
   } catch {
-    // Silently fail
+    // 静默失败：标记已读不是关键路径，store 内部已用服务端数据对账
   }
 }
 
 async function markAllRead() {
   try {
-    await notificationApi.markAllAsRead()
-    notifications.value.forEach((n) => { n.read = true })
-    unreadCount.value = 0
+    await store.markAllAsRead()
   } catch {
-    // Silently fail
+    // 静默失败
   }
 }
 

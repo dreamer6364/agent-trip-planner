@@ -11,6 +11,65 @@ TripForge 的所有 Bug 修复都会记录在此文件中。
 
 ---
 
+## [1.38.51] - 2026-10-14
+
+### ISSUE-051：通知未读数只在挂载时取一次，且列表非空后永不再刷新（P2）
+
+**问题描述**
+
+登录后长时间停留在页面上，新通知不会点亮红点；通知面板**打开过一次之后，列表永远
+定格在第一次的内容** —— 通知功能几乎失效。
+
+**原因分析**
+
+`NotificationBell.vue` 有三处「一次性」：
+
+1. `onMounted` 里只拉一次 `getUnreadCount()`，既没有轮询、没有 store 订阅，也没有
+   路由变化监听 —— 之后停留多久都不会再取。
+2. `togglePanel` 的刷新条件是 `notifications.value.length === 0`：列表一旦非空就
+   **永不刷新**。这条判定之所以写成这样，是因为组件里**没有任何时间戳**可以判断
+   "距上次拉取过了多久"，只能拿"列表是不是空的"当代理指标。
+3. `markAsRead` 只改本地 `read` 字段并把 `unreadCount` 减 1，在下次拉取前从不与
+   服务端对账；别处（其他端/其他页）已读的通知会让本地计数持续偏大。
+
+此外组件自己维护了一份 `notifications` ref，与 `notificationStore` 完全无关，
+通知页与铃铛各看各的。
+
+**修复方案**
+
+1. 新增 `frontend-new/src/utils/notificationRefresh.ts`（纯逻辑，不 import
+   vue / pinia，守卫脚本可把它单独打包后在 Node 里真实执行）：
+   - `createUnreadPoller(host, intervalMs)`：宿主能力全部注入（`schedule` / `cancel` /
+     `isActive` / `isHidden` / `fetch`），组件传 `taskScope`，于是卸载即作废。
+     每轮结束后重新排下一轮；页面不可见时跳过当次请求但**不停止**；单次失败吞掉后
+     继续排；`stop()` 后连已排好的那一轮都不再执行；`pollNow()` 立即取一次并
+     重新起算下一轮（手动刷完不会紧接着又刷）。
+   - `shouldRefresh(lastAt, now, intervalMs)`：`lastAt` 为 null / undefined / NaN
+     （从没拉过）一律返回 true，避免"没有时间戳"退化成"永不刷新"。
+   - `decrementUnread()`：夹在 `[0, +∞)`；`isDocumentHidden()`：拿不到 document 或
+     对象畸形时判定为可见（失败时倾向于继续轮询）。
+2. `NotificationBell.vue`：未读数与列表改为读 `notificationStore`（与通知页共享）；
+   挂载 + 30s 轮询 + 路由变化（`watch route.fullPath`）+ 标签页重新可见
+   （`visibilitychange`）+ 每次打开面板，五个时机都会取一次；卸载时 `poller.stop()` →
+   `scope.dispose()` → `removeEventListener`，顺序固定。
+3. `stores/notification.ts`：新增 `lastListFetchAt`（仅在成功拉取后写入，失败不冒充
+   新鲜）与 `refreshList()`（每次开面板都刷，2s 内节流）；`markAsRead` /
+   `markAllAsRead` 本地乐观更新后调用 `fetchUnreadCount()` 回服务端对账；未读数取值
+   兜底为 0。
+
+**验证方式**
+
+- 新增 `scripts/verify-notification-refresh.mjs`（25 项：13 行为 + 12 契约）：
+  esbuild 打包真实模块后在 Node 里**真排定时器、真等到触发时刻过去**再断言取数次数
+  （"30 秒后还会再拉一次""stop 后不再拉""卸载后不再拉"都是运行时性质，扫源码证明不了）。
+- 反向验证 A：`git checkout HEAD --` 还原 `NotificationBell.vue` 与
+  `stores/notification.ts` → 11 项契约变红。
+- 反向验证 B：把 `notificationRefresh.ts` 语义退化（shouldRefresh 退回"有时间戳就永不
+  刷"、tick 不再重排、不再看可见性、失败即中断链条、减法不夹取）→ 6 项行为变红；
+  单独退化 `tick` 的存活判定 → "组件已释放后既不取数也不再排程"变红。
+- `npm run build` 通过，产物已同步至 `gateway/src/main/resources/static`；
+  全仓 `mvn -B clean test` 通过。
+
 ## [1.38.50] - 2026-10-14
 
 ### ISSUE-050：ExplorePage 与 SwapPanel 的防抖定时器未在卸载时清除（P2）

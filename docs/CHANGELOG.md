@@ -11,6 +11,32 @@ TripForge 的所有重要变更都会记录在此文件中。
 
 ---
 
+## [1.38.51] - 2026-10-14
+
+### 修复（ISSUE-051，P2）：通知未读数持续刷新，面板不再"第一次打开后定格"
+
+- **新增 `utils/notificationRefresh.ts`**（刻意不 import vue / pinia，可被 esbuild
+  单独打包后在 Node 里真实执行）：
+  - `createUnreadPoller(host, intervalMs)` —— 周期性拉取未读数；页面不可见时**跳过当次
+    请求但链条不断**，单次失败被吞掉后继续排下一轮；`stop()` 之后连已排好的那一轮都
+    不再执行；`pollNow()` 立即取一次并重新起算下一轮。
+  - `shouldRefresh(lastAt, now, intervalMs)` —— 「从没拉过」一律判定为需要刷新，这是
+    本次的根因：旧代码没有时间戳可依，只能用"列表是不是空的"来决定拉不拉。
+  - `decrementUnread()` / `isDocumentHidden()` —— 未读数不会减成负数；拿不到
+    `document` 或宿主对象畸形时判定为**可见**（宁可多打一次请求，也不因探测失败停轮询）。
+
+- **`NotificationBell`**：未读数与列表改为以 `notificationStore` 为唯一数据源（与通知页
+  共享同一份计数）；挂载时取一次 + 每 **30s** 轮询一次；**路由变化**、**标签页重新
+  可见**、**每次打开面板**都会立刻取一次。轮询定时器挂在 `taskScope` 上（沿用
+  ISSUE-050 的约定），卸载时停轮询 + 释放作用域 + 摘 `visibilitychange` 监听。
+
+- **`stores/notification.ts`**：新增 `lastListFetchAt`（只在**成功**拉取后写入）与
+  `refreshList()` —— 每次开面板都刷，但 2s 内不重复打接口；`markAsRead` /
+  `markAllAsRead` 在本地乐观更新后**回服务端对账**，不再只改本地计数；
+  `fetchUnreadCount` 对空响应兜底为 0。
+
+- **守卫**：新增 `scripts/verify-notification-refresh.mjs`（25 项，13 行为 + 12 契约）。
+
 ## [1.38.50] - 2026-10-14
 
 ### 修复/资源泄漏（ISSUE-050，P2）：组件卸载后不再有幽灵任务
