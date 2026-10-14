@@ -11,6 +11,39 @@ TripForge 的所有重要变更都会记录在此文件中。
 
 ---
 
+## [1.38.54] - 2026-10-14
+
+### 修复（ISSUE-054，P2）：软删除策略对齐、重复索引收敛、补齐核心外键
+
+- **软删除**：`auth-service` / `trip-service` 的 `mybatis-plus.global-config.db-config`
+  里删掉 `logic-delete-field: deleted` 等三行。全库没有任何一张表有 `deleted` 列、
+  也没有任何实体声明该字段或 `@TableLogic` —— 这段配置从未生效，却让人误以为
+  `deleteById()` 是逻辑删除（实际是物理删除）。软删除实际由业务代码按
+  `users.status='deleted'` / `trips.status IN ('deleted','archived')` 实现，
+  已在原位置注释写明，并说明"将来若要改回 MP 逻辑删除必须先补列"。
+
+- **重复索引**：`users.idx_email`（与 `email` 的 UNIQUE 重复）、
+  `trips.idx_share_token`（与 `share_token` 的 UNIQUE 重复）从 `01_schema.sql` 移除；
+  存量库由 `04_migration_20260926.sql` 新增的 `tp_drop_index_if_exists` 收敛。
+
+- **外键**：`04_migration` 新增 `tp_add_fk_if_absent`，补上
+  `trips.current_version_id → trip_versions(id)` 与 `audit_logs.user_id → users(id)`，
+  均为 **ON DELETE SET NULL**（删行程会级联删掉它的所有版本，RESTRICT 会让最基础的
+  删除操作直接失败）；加约束前先清孤儿行，否则存量库会 ERROR 1452 中断迁移。
+  `activities.poi_id` **有意不建外键**（pois 是缓存表，POI 行可能未缓存或被清理，
+  activities 已冗余 poi_name/address/location），理由写在 `01_schema.sql` 里。
+
+- 新增 `common-module` 的 `SchemaIndexAndDeletePolicyTest`（9 项）：软删除配置与
+  `deleted` 列同真同假、UNIQUE 与普通 INDEX 不得重复（含列级 UNIQUE）、02 不得有裸
+  `CREATE INDEX`、外键必须存在且先清孤儿、裸 `ADD CONSTRAINT`/`DROP INDEX` 一律禁止、
+  poi_id 的豁免必须写明理由。
+
+- 验证：`scripts/verify-init-sql.sh` 实跑通过（全新环境 + 幂等复跑 + 存量漂移收敛）；
+  另在临时库上实测——孤儿 `current_version_id` 现在被 ERROR 1452 拒绝，删除版本后
+  `trips.current_version_id` 自动置 NULL。
+
+---
+
 ## [1.38.53] - 2026-10-14
 
 ### 修复（ISSUE-053，P2）：演示账号换成真 BCrypt 哈希，并移出自动初始化层

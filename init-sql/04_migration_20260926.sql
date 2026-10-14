@@ -281,6 +281,100 @@ CALL `tp_convert_point_to_latlng`('activities', 'poi_location');
 CALL `tp_convert_point_to_latlng`('user_preferences', 'home_location');
 CALL `tp_convert_point_to_latlng`('user_preferences', 'work_location');
 
+-- ==========================================================
+--         6. ISSUE-054：重复索引收敛 + 补齐核心外键
+--
+--             6.1 重复索引：`users.email` / `trips.share_token` 各自同时有 UNIQUE
+--                 约束和一个普通的 `idx_email` / `idx_share_token`。MySQL 的 UNIQUE
+--                 约束**本身就是一个索引**，再建一个同列同序的普通索引纯属浪费：
+--                 每次 INSERT/UPDATE 都要多维护一棵 B+Tree，且优化器在两者之间随机挑，
+--                 执行计划不稳定。01_schema.sql 已不再建它们，这里负责把存量库也收敛掉。
+--
+--             6.2 缺失外键：`trips.current_version_id` 与 `audit_logs.user_id` 此前
+--                 没有任何约束，版本被删后行程会指向一个不存在的版本（孤儿指针），
+--                 表现为详情页取不到活动却又不报错。这里补上 ON DELETE SET NULL ——
+--                 注意必须是 SET NULL 而不是 RESTRICT：trip_versions 走
+--                 `fk_version_trip ON DELETE CASCADE`，删行程会连带删掉所有版本，
+--                 RESTRICT 会让"删除行程"这个最基础的操作直接失败。
+--
+--             6.3 有意不补的：`activities.poi_id` → `pois(id)`。pois 是一张**缓存表**，
+--                 POI 行可能尚未缓存、也可能被定期清理，而 activities 已冗余保存
+--                 poi_name / poi_address / poi_location，查询从不 JOIN。加外键会让
+--                 任何一条未缓存 POI 的活动在落库时 ERROR 1452，风险远大于收益
+--                 （理由同步写在 01_schema.sql 的 activities 段）。
+--
+--             两段都走 information_schema 守卫：本文件在全新库与存量漂移库上都会跑，
+--                 裸 DROP INDEX / ADD CONSTRAINT 在重复执行时报 ERROR 1061/1826。
+-- ==========================================================
+
+DROP PROCEDURE IF EXISTS `tp_drop_index_if_exists`;
+DELIMITER $$
+CREATE PROCEDURE `tp_drop_index_if_exists`(
+    IN p_table VARCHAR(64),
+    IN p_index VARCHAR(64)
+)
+BEGIN
+    IF EXISTS (
+        SELECT 1
+        FROM `information_schema`.`STATISTICS`
+        WHERE `TABLE_SCHEMA` = DATABASE()
+          AND `TABLE_NAME`   = p_table
+          AND `INDEX_NAME`   = p_index
+    ) THEN
+        SET @tp_sql = CONCAT('DROP INDEX `', p_index, '` ON `', p_table, '`');
+        PREPARE tp_stmt FROM @tp_sql; EXECUTE tp_stmt; DEALLOCATE PREPARE tp_stmt;
+        SET @tp_sql = NULL;
+    END IF;
+END $$
+DELIMITER ;
+
+DROP PROCEDURE IF EXISTS `tp_add_fk_if_absent`;
+DELIMITER $$
+CREATE PROCEDURE `tp_add_fk_if_absent`(
+    IN p_table      VARCHAR(64),
+    IN p_constraint VARCHAR(64),
+    IN p_ddl        TEXT
+)
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM `information_schema`.`TABLE_CONSTRAINTS`
+        WHERE `CONSTRAINT_SCHEMA` = DATABASE()
+          AND `TABLE_NAME`        = p_table
+          AND `CONSTRAINT_NAME`   = p_constraint
+          AND `CONSTRAINT_TYPE`   = 'FOREIGN KEY'
+    ) THEN
+        SET @tp_sql = p_ddl;
+        PREPARE tp_stmt FROM @tp_sql; EXECUTE tp_stmt; DEALLOCATE PREPARE tp_stmt;
+        SET @tp_sql = NULL;
+    END IF;
+END $$
+DELIMITER ;
+
+-- 6.4 收敛重复索引
+CALL `tp_drop_index_if_exists`('users', 'idx_email');
+CALL `tp_drop_index_if_exists`('trips', 'idx_share_token');
+
+-- 6.5 加外键前必须先清孤儿行：只要表里还有一行指向不存在的版本/用户，
+--     ADD CONSTRAINT 就会 ERROR 1452 中断整条迁移（且前面的步骤已提交）。
+UPDATE `trips` `t`
+    LEFT JOIN `trip_versions` `v` ON `v`.`id` = `t`.`current_version_id`
+   SET `t`.`current_version_id` = NULL
+ WHERE `t`.`current_version_id` IS NOT NULL AND `v`.`id` IS NULL;
+
+UPDATE `audit_logs` `a`
+    LEFT JOIN `users` `u` ON `u`.`id` = `a`.`user_id`
+   SET `a`.`user_id` = NULL
+ WHERE `a`.`user_id` IS NOT NULL AND `u`.`id` IS NULL;
+
+-- 6.6 补外键
+CALL `tp_add_fk_if_absent`('trips', 'fk_trips_current_version',
+    'ALTER TABLE `trips` ADD CONSTRAINT `fk_trips_current_version` FOREIGN KEY (`current_version_id`) REFERENCES `trip_versions`(`id`) ON DELETE SET NULL');
+CALL `tp_add_fk_if_absent`('audit_logs', 'fk_audit_user',
+    'ALTER TABLE `audit_logs` ADD CONSTRAINT `fk_audit_user` FOREIGN KEY (`user_id`) REFERENCES `users`(`id`) ON DELETE SET NULL');
+
+DROP PROCEDURE IF EXISTS `tp_drop_index_if_exists`;
+DROP PROCEDURE IF EXISTS `tp_add_fk_if_absent`;
 DROP PROCEDURE IF EXISTS `tp_add_column_if_absent`;
 DROP PROCEDURE IF EXISTS `tp_ensure_column`;
 DROP PROCEDURE IF EXISTS `tp_convert_point_to_latlng`;

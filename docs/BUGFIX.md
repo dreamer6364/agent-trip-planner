@@ -11,6 +11,93 @@ TripForge 的所有 Bug 修复都会记录在此文件中。
 
 ---
 
+## [1.38.54] - 2026-10-14
+
+### ISSUE-054：软删除配置与实现不一致，索引脚本不可重入且存在重复索引（P2）
+
+**问题描述**
+
+四个各自独立、但都不报错的问题：
+
+1. `auth-service` / `trip-service` 的 `application.yml` 配了
+   `logic-delete-field: deleted` / `logic-delete-value: 1`，而全库 9 张表**没有任何
+   `deleted` 列**（软删除实际靠 `users.status='deleted'`、`trips.status='archived'`）；
+2. `02_indexes.sql` 的 `CREATE INDEX` 未加 `IF NOT EXISTS`，重复执行报 ERROR 1061；
+3. `email` 的 UNIQUE 与 `idx_email`、`share_token` 的 UNIQUE 与 `idx_share_token`
+   两两重复建索引；
+4. `trips.current_version_id` / `activities.poi_id` / `audit_logs.user_id` 无外键。
+
+**原因分析**
+
+- **死配置最危险**：MyBatis-Plus 的全局 `logic-delete-field` **只对"实体真有该字段"的
+  表生效**。全项目没有一个实体声明 `deleted`，也没有 `@TableLogic` —— 这段配置从头到尾
+  没起过作用，但每个读配置的人都会以为 `deleteById()` 是逻辑删除。它是
+  "看起来在保护数据、实际什么也没做"的典型。
+- **UNIQUE 自带索引**：MySQL 的 UNIQUE 约束本身就会建一棵 B+Tree，再建一个同列同序的
+  普通索引是纯浪费：每次写入多维护一棵树，且优化器在两个等价索引之间随机挑，
+  执行计划不稳定。
+- **外键缺失是静默的**：没有约束时，版本被删后 `trips.current_version_id` 会指向一个
+  不存在的版本 —— 详情页取不到活动却也不报错，只有看到空页面才发现。
+- 第 2 点（02 不可重入）在 ISSUE-012 时已修：现在整份脚本走
+  `tp_create_index_if_absent` + `information_schema.STATISTICS` 守卫。本次复查确认
+  没有裸 `CREATE INDEX`，并把它写进守卫防回退。
+
+**修复方案**
+
+1. 删掉两处 `logic-delete-*` 配置，原地注释说明"软删除由 status 列实现"及
+   "将来改回 MP 逻辑删除必须先给所有表补 deleted 列"；
+2. `01_schema.sql` 移除 `idx_email` / `idx_share_token`；`04_migration` 新增
+   `tp_drop_index_if_exists` 把存量库也收敛掉；
+3. `04_migration` 新增 `tp_add_fk_if_absent`，补
+   `fk_trips_current_version` 与 `fk_audit_user`，**都是 ON DELETE SET NULL**
+   （`trip_versions` 走 `fk_version_trip ON DELETE CASCADE`，删行程会级联删掉所有版本，
+   RESTRICT 会让"删除行程"直接失败）；加约束前先清孤儿行；
+4. `activities.poi_id` **有意不建外键**，理由写进 `01_schema.sql`：pois 是缓存表，
+   POI 行可能未缓存或被清理，而 activities 已冗余 poi_name / poi_address /
+   poi_location，加外键会让一条未缓存 POI 的活动在落库时报 ERROR 1452。
+
+**验证方式**
+
+新增 `common-module` 的
+`SchemaIndexAndDeletePolicyTest`（9 项，全绿）：软删除配置与 `deleted` 列同真同假、
+UNIQUE 与普通 INDEX 不得重复（含列级 UNIQUE）、02 不得有裸 `CREATE INDEX`、
+两个外键必须存在且带 `ON DELETE SET NULL`、加外键前必须有孤儿清理、
+裸 `ADD CONSTRAINT` / `DROP INDEX` 一律禁止、poi_id 豁免必须写明理由。
+
+**实跑验证**（本机 MySQL）：
+
+- `scripts/verify-init-sql.sh` 通过：全新环境回放 + 幂等复跑 + 存量漂移收敛，
+  收敛结果 `11/2/7/3/30.244752,120.153576`；
+- 临时库上 `information_schema.KEY_COLUMN_USAGE` 显示两个新外键已生效；
+  `users` 只剩 `email`（UNIQUE）/`idx_status`/`PRIMARY`，`trips` 只剩
+  `share_token`（UNIQUE）等，两个重复索引确实消失；
+- 行为验证：插入一条 `current_version_id='no-such-version'` 的行程 →
+  **ERROR 1452**（修复前静默接受）；删掉被引用的版本后 `trips.current_version_id`
+  自动变 NULL（不再留孤儿指针）。
+
+**反向验证**
+
+- **A（四个文件还原 HEAD）**：`01_schema.sql` + `04_migration_20260926.sql` +
+  两个 `application.yml` → **红 6 项**，取证：
+  `这些文件配了 logic-delete-field，但只有 0/11 张表有 deleted 列`、
+  `与 UNIQUE 约束重复的索引：[trips.idx_share_token 与 UNIQUE (share_token;) 重复,
+  users.idx_email 与 UNIQUE (email;) 重复]`、
+  `04_migration 应补上 trips.current_version_id → trip_versions(id) 的外键`、
+  `未找到对 trips.current_version_id 的孤儿清理`、`poi_id 不建外键必须写明理由`。
+- **B（语义退化，三种分别跑）**：
+  - `ON DELETE SET NULL` → `RESTRICT`：红 1 项（正是 RESTRICT 会让删行程失败那一条）；
+  - 删掉孤儿清理整段：红 1 项（ERROR 1452 那条）；
+  - `users` 加回 `idx_email`：红 2 项（重复索引检测 + 点名索引不得复活）。
+
+恢复后 9/9 全绿；全仓 `mvn -B clean test` 通过。
+
+**遗留**
+
+- `activities.poi_id` 仍无外键（有意豁免，理由已写入 DDL 注释）。
+- 索引可重入那条（02 脚本）本次复查是"已修"，未做新改动，只补了防回退的守卫。
+
+---
+
 ## [1.38.53] - 2026-10-14
 
 ### ISSUE-053：测试数据使用伪 BCrypt 哈希，演示账号实际无法登录（P2）

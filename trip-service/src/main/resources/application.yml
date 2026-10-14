@@ -63,9 +63,12 @@ mybatis-plus:
   global-config:
     db-config:
       id-type: assign_uuid
-      logic-delete-field: deleted
-      logic-delete-value: 1
-      logic-not-delete-value: 0
+      # ISSUE-054：这里曾配置 logic-delete-field: deleted，但全库没有任何一张表有
+      # deleted 列，也没有任何实体声明该字段或 @TableLogic —— 这段配置从未生效，
+      # 却让人误以为 deleteById() 是逻辑删除（实际是物理删除）。
+      # 软删除统一由业务代码按 status 列实现（users.status='deleted'、
+      # trips.status IN ('deleted','archived')）。若将来要改回 MyBatis-Plus 逻辑删除，
+      # 必须先给所有表补 deleted 列并迁移存量数据，否则这段配置仍然是死的。
 
 # JWT 配置 (用于权限评估)
 jwt:

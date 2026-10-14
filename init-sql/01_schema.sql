@@ -29,7 +29,9 @@ CREATE TABLE IF NOT EXISTS `users` (
     -- 线上该列是 int，与 trips/notifications 等的 bigint 不一致，统一为 BIGINT；
     -- 存量库的类型对齐由 04_migration_20260926.sql 负责。
     `version` BIGINT NOT NULL DEFAULT 0 COMMENT 'ISSUE-037 补：乐观锁版本号（User.version）',
-    INDEX `idx_email` (`email`),
+    -- ISSUE-054：email 上的 UNIQUE 约束本身就是一个索引，原先另建的 `idx_email`
+    -- 与它完全重复（同样的列、同样的顺序）—— 每次写 users 都要多维护一棵 B+Tree。
+    -- 存量库上该重复索引由 04_migration 收敛。
     INDEX `idx_status` (`status`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='用户表';
 
@@ -59,9 +61,13 @@ CREATE TABLE IF NOT EXISTS `trips` (
     `version` BIGINT NOT NULL DEFAULT 0 COMMENT 'ISSUE-037 补：乐观锁版本号（Trip.version）',
     INDEX `idx_user_created` (`user_id`, `created_at` DESC),
     INDEX `idx_status` (`status`),
-    INDEX `idx_share_token` (`share_token`),
+    -- ISSUE-054：share_token 上的 UNIQUE 已经自带索引，原先另建的 `idx_share_token`
+    -- 与之完全重复，去掉（存量库由 04_migration 收敛）。
     INDEX `idx_time_range` (`time_start`, `time_end`),
     CONSTRAINT `fk_trips_user` FOREIGN KEY (`user_id`) REFERENCES `users`(`id`) ON DELETE SET NULL
+    -- ISSUE-054：current_version_id → trip_versions(id) 的外键不能写在这里 ——
+    -- trips 是第 2 节、trip_versions 是第 3 节，InnoDB 要求被引用的表先存在。
+    -- 该外键统一由 04_migration_20260926.sql 的「ISSUE-054」段补齐（全新库同样会跑到）。
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='行程主表';
 
 -- ==========================================
@@ -97,7 +103,11 @@ CREATE TABLE IF NOT EXISTS `activities` (
     `id` CHAR(36) PRIMARY KEY DEFAULT (UUID()),
     `version_id` CHAR(36) NOT NULL,
     `seq` INT NOT NULL COMMENT '在行程中的顺序',
-    `poi_id` CHAR(36) NULL COMMENT '关联 POI 表',
+    -- ISSUE-054（有意不建外键）：poi_id 是对 `pois` 缓存表的**软引用** —— POI 行
+    -- 可能尚未被缓存、也可能被定期清理，而 activities 已冗余保存 poi_name /
+    -- poi_address / poi_location，查询从不 JOIN pois。若在这里加外键，任何一条
+    -- 未缓存 POI 的活动都会让整个版本落库失败（ERROR 1452），风险远大于收益。
+    `poi_id` CHAR(36) NULL COMMENT '关联 POI 表（软引用，pois 是缓存表，故不建外键）',
     `poi_name` VARCHAR(200) NOT NULL COMMENT '地点名称（冗余，避免连表）',
     `poi_category` VARCHAR(50) NULL COMMENT '地点分类',
     -- ISSUE-037: 三方不一致 —— 实体 Activity.poiLocation 是 String、线上实际是 varchar(100)，
@@ -215,6 +225,8 @@ CREATE TABLE IF NOT EXISTS `user_preferences` (
 -- ==========================================
 CREATE TABLE IF NOT EXISTS `audit_logs` (
     `id` BIGINT PRIMARY KEY AUTO_INCREMENT,
+    -- ISSUE-054：user_id → users(id) 的外键由 04_migration 补齐（ON DELETE SET NULL），
+    -- 用户是软删除（status='deleted'），故不会因删账号而丢审计记录。
     `user_id` CHAR(36) NULL,
     `action` VARCHAR(50) NOT NULL COMMENT 'create_trip, update_trip, delete_trip, plan, replan, export, share',
     `resource_type` VARCHAR(30) NOT NULL COMMENT 'trip, version, user',
