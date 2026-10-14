@@ -104,9 +104,10 @@ async function saveProfile() {
 }
 
 function savePreferences() {
-  if (prefsForm.theme !== (appStore.darkMode ? 'dark' : 'light')) {
-    appStore.toggleTheme()
-  }
+  // ISSUE-049：改用幂等的 setTheme，不再"先比较再 toggle"。
+  // 后者的正确性依赖比较口径与 toggle 方向严格互补，一旦写反就把主题翻到
+  // 相反方向；直接按表单取值设下去则没有这个失效模式。
+  appStore.setTheme(prefsForm.theme === 'dark')
   if (prefsForm.locale !== appStore.locale) {
     appStore.setLocale(prefsForm.locale)
   }

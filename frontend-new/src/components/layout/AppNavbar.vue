@@ -15,7 +15,6 @@ const { t, locale } = useI18n()
 
 const mobileMenuOpen = ref(false)
 const userDropdownOpen = ref(false)
-const darkMode = ref(false)
 
 const navLinks = computed(() => [
   { label: t('nav.dashboard'), to: '/dashboard', icon: 'ri-route-line' },
@@ -28,9 +27,15 @@ const userMenuItems = computed(() => [
   { label: t('nav.logout'), icon: '🚪', danger: true, action: () => handleLogout() },
 ])
 
+/**
+ * ISSUE-049：这里原本维护了一个与 store 完全无关的本地 `ref(false)`，
+ * 只负责翻转 `<html>` 上的 class —— 既不改 store 也不写 localStorage。
+ * 于是在设置页选了深色并刷新后：页面是深色，图标却显示"当前浅色"，
+ * 点一下还会把页面切回浅色，跟图标语义正好相反。
+ * 现在图标状态与点击行为都只认 appStore 这一份数据。
+ */
 function toggleDarkMode() {
-  darkMode.value = !darkMode.value
-  document.documentElement.classList.toggle('dark')
+  appStore.toggleTheme()
 }
 
 function toggleLanguage() {
@@ -96,7 +101,7 @@ function handleLogout() {
             @click="toggleDarkMode"
           >
             <svg
-              v-if="!darkMode"
+              v-if="!appStore.darkMode"
               class="h-5 w-5 transition-transform duration-300"
               fill="none"
               viewBox="0 0 24 24"

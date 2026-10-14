@@ -11,6 +11,33 @@ TripForge 的所有重要变更都会记录在此文件中。
 
 ---
 
+## [1.38.49] - 2026-10-14
+
+### 功能/一致性（ISSUE-049，P2）：深色模式收敛到单一数据源
+
+- **删除导航栏的本地状态**：`AppNavbar` 原本自己持有一个 `ref(false)` 的 `darkMode`，
+  点击时只 `document.documentElement.classList.toggle('dark')` —— 既不改 store 也不写
+  `localStorage`。于是在「个人资料 → 偏好设置」里选了深色并刷新后：页面确实是深色，
+  导航栏图标却显示「当前浅色」，点一下还会把页面切回浅色，**与图标语义正好相反**。
+  现在图标显示与点击行为都只认 `appStore.darkMode` 这一份数据。
+- **新增 `src/utils/themeManager.ts`**（不依赖 vue / pinia，可被 esbuild 单独打包执行），
+  把三件此前分散各处的事收口：读取持久化偏好、跟随系统 `prefers-color-scheme`、
+  把状态落到 `<html>` 的 class。两处关键取舍：
+  - `classList.toggle(name, force)` 用**两参**形式：不带 `force` 的 `toggle` 依赖
+    「当前是否已带该类」来翻转，历史上导航栏自己翻转过一次之后方向就反了；
+  - `localStorage` / `matchMedia` 不可用时（隐私模式、老浏览器、返回值畸形）
+    一律静默降级到浅色，**不让主题问题拖垮整个应用启动**。
+- **消除首帧闪白**：`darkMode` 的初值改为 `ref(resolveInitialTheme())`，一上来就是
+  正确值；原先是 `ref(false)` + `onMounted` 里 `initTheme()` 纠正，中间那一帧是浅色。
+  `initTheme()` 也改为幂等（只落 DOM、不再重解析存储），否则它会把本次会话内
+  手动切换过的主题用旧存储值覆盖回去。
+- **设置页改用幂等 `setTheme()`**：原先是「先比较当前值、不同才 `toggle()`」，
+  正确性依赖比较口径与翻转方向严格互补，写反就等于反向切换；现在按表单值直设。
+- 新增 `scripts/verify-theme-sync.mjs` **19 项**：10 项用 esbuild 打包真实
+  `themeManager.ts` 在会抛异常的假 `localStorage` / 缺失的 `matchMedia` 上执行；
+  9 项扫全仓源码，确认没有第二份暗色状态、没有绕过收口直接改 `<html>` class 的地方、
+  也没有第二套主题持久化键。
+
 ## [1.38.48] - 2026-10-14
 
 ### 健壮性（ISSUE-048，P2）：行程表单起止时间前置校验 + 天数口径统一

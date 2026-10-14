@@ -11,6 +11,73 @@ TripForge 的所有 Bug 修复都会记录在此文件中。
 
 ---
 
+## [1.38.49] - 2026-10-14
+
+### ISSUE-049：深色模式用组件本地 ref，与 store 不同步且不持久化（P2）
+
+**现象**：在「个人资料 → 偏好设置」里选深色 → 刷新 → 页面确实是深色，但导航栏的主题图标
+显示「当前浅色」；点一下图标，**页面反而切回浅色**，与图标语义正好相反。
+
+**定位**：`frontend-new/src/components/layout/AppNavbar.vue` / `src/stores/app.ts`
+
+```ts
+// AppNavbar.vue:18  与 store 完全无关的另一份状态
+const darkMode = ref(false)
+// AppNavbar.vue:31-34  只翻转 <html> 上的 class，不改 store 也不写 localStorage
+function toggleDarkMode() {
+  darkMode.value = !darkMode.value
+  document.documentElement.classList.toggle('dark')
+}
+// stores/app.ts:28-37  这一份会写 tf_theme，但导航栏从来不读它
+```
+
+同一个「当前是否深色」的事实存在**三份**状态：`AppNavbar` 的本地 ref、
+`appStore.darkMode`、`document.documentElement` 的 class 列表。刷新后
+`initTheme()` 按存储值把页面设成深色、图标却从本地 ref 的 `false` 起算，
+于是图标显示浅色；此时点击一次，`classList.toggle` 把深色页面翻成浅色 ——
+**图标说的是"我要切到深色"，实际做的是切到浅色**。
+
+顺带发现三个同源问题：
+
+1. `darkMode` 初值是 `ref(false)`，正确值要等 `onMounted` 里的 `initTheme()` 才补上，
+   深色用户每次刷新都能看到一帧浅色闪白。
+2. `initTheme()` 会**重新解析**存储值。它的本意是"启动即同步"，但也就意味着若某处
+   在会话内改过主题再调它，旧存储值会把新状态覆盖回去 —— 不是幂等的操作。
+3. `ProfilePage.savePreferences` 用「先比较当前值、不同才 `toggle()`」的写法，正确性
+   依赖比较口径与翻转方向严格互补，一旦写反就把主题翻到相反方向。
+
+**修复**：
+
+- 新增 `src/utils/themeManager.ts`（**不依赖 vue / pinia**，一是可被 esbuild 单独打包
+  执行，二是主题状态要在 Pinia store 建立之前就能读到）。收口三件事：读持久化偏好、
+  跟随系统 `prefers-color-scheme`、把状态落到 `<html>` 的 class。两处关键取舍：
+  - `classList.toggle(name, force)` 用**两参**形式 —— 不带 `force` 的 `toggle` 依赖
+    「当前是否已带该类」来翻转，历史 bug 正是导航栏自己翻转过一次之后方向就反了；
+    两参形式是幂等的，传什么状态就是什么状态。
+  - `localStorage` 访问即抛（隐私模式）、`matchMedia` 缺失 / 抛异常 / 返回畸形结果时，
+    一律静默降级到浅色 —— 主题是锦上添花，不该拖垮整个应用启动。
+  - 存储键沿用 `tf_theme`，老用户升级后偏好不丢；脏值（`'DARK'`、`'blue'`、空串）
+    一律视为「没存过」，退化为跟随系统。
+- `AppNavbar`：删掉本地 ref，图标绑定 `appStore.darkMode`，点击走 `appStore.toggleTheme()`。
+- `stores/app.ts`：`darkMode` 初值改为 `ref(resolveInitialTheme())`（消除首帧闪白）；
+  `initTheme()` 改为幂等（只落 DOM，不重解析存储）；新增幂等的 `setTheme(isDark)`，
+  `toggleTheme()` 建立在它之上，避免两条路径走偏。
+- `ProfilePage`：`appStore.setTheme(prefsForm.theme === 'dark')`，按表单值直设。
+
+**验证**：新增 `scripts/verify-theme-sync.mjs` **19 项**（10 项 esbuild 打包真实
+`themeManager.ts` 在会抛异常的假 `localStorage` / 缺失的 `matchMedia` 上执行 +
+9 项扫全仓源码）。
+
+- **反向验证 A**：三个文件还原到 HEAD，19 项中 **7 项契约红** —— 取证：
+  `AppNavbar 仍在维护本地 darkMode ref`、`仍有绕过收口的直接 DOM 操作：AppNavbar.vue, stores/app.ts`、
+  `darkMode 初值仍是硬编码 false（首帧会闪一下浅色）`、`initTheme 仍在重解析存储值`、
+  `缺少幂等的 setTheme`、`仍在用「比较当前值再决定要不要 toggle」的脆弱写法`。
+- **反向验证 B**：把 `themeManager.ts` 语义退化（去掉两处 try/catch、`toggle` 退回单参、
+  脏值不退化），**4 项行为红** —— 取证：`"DARK" 被当成了合法偏好`、
+  `safeWindow(...).matchMedia is not a function`、`SecurityError: get is denied` 抛给调用方、
+  `toggle 调用应为两参形式，实际 ["toggle","dark",null]`。
+- 恢复后 **19/19 全绿**；`npm run build`（`vue-tsc --noEmit` + vite）通过。
+
 ## [1.38.48] - 2026-10-14
 
 ### ISSUE-048：TripForm 无日期范围与标题校验，可提交结束早于开始的空标题行程（P2）

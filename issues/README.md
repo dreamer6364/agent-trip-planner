@@ -52,7 +52,7 @@
 | [ISSUE-046](closed/ISSUE-046.md) | P2 | planning-worker | 落库活动时长可为负，且被剔除的活动仍以 0 时长写入（**已关闭**，1.38.46） |
 | [ISSUE-047](closed/ISSUE-047.md) | P2 | frontend-new | 令牌明文存 localStorage，401 兜底用整页硬跳转（**已关闭**，1.38.47） |
 | [ISSUE-048](closed/ISSUE-048.md) | P2 | frontend-new | TripForm 无日期范围与标题校验，可提交结束早于开始的空标题行程（**已关闭**，1.38.48） |
-| [ISSUE-049](open/ISSUE-049.md) | P2 | frontend-new | 深色模式用组件本地 ref，与 store 不同步且不持久化 |
+| [ISSUE-049](closed/ISSUE-049.md) | P2 | frontend-new | 深色模式用组件本地 ref，与 store 不同步且不持久化（**已关闭**，1.38.49） |
 | [ISSUE-050](open/ISSUE-050.md) | P2 | frontend-new | ExplorePage 与 SwapPanel 的防抖定时器未在卸载时清除 |
 | [ISSUE-051](open/ISSUE-051.md) | P2 | frontend-new | 通知未读数只在挂载时取一次，且列表非空后永不再刷新 |
 | [ISSUE-052](open/ISSUE-052.md) | P2 | frontend-new | PlanningPage 已完成态承诺『3 秒后自动跳转』但该分支没有定时器 |
