@@ -122,7 +122,9 @@
     "searchEmptyTitle": "未找到「{kw}」相关地点",
     "searchEmptyHint": "换个关键词试试，或清除搜索查看推荐备选",
     "viewRecommended": "查看推荐备选",
-    "searchFailed": "搜索失败，请重试"
+    "searchFailed": "搜索失败，请重试",
+    "loadFailed": "备选景点加载失败",
+    "loadFailedToast": "备选景点加载失败，请重试"
   },
   "planning": {
     "title": "AI 正在规划",

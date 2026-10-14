@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { ref, onMounted } from 'vue'
+import { ref, onMounted, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { tripApi } from '@/api/trip'
 import type { Trip } from '@/api/types'
 import TripCard from '@/components/trip/TripCard.vue'
+import { createTaskScope } from '@/utils/taskScope'
 
 const router = useRouter()
 const { t } = useI18n()
@@ -17,39 +18,58 @@ const loading = ref(false)
 const error = ref(false)
 const keyword = ref('')
 
-let debounceTimer: ReturnType<typeof setTimeout> | undefined
-
 const totalPages = () => Math.max(1, Math.ceil(total.value / size.value))
 
+/**
+ * ISSUE-050：所有「延时 + 异步」统一挂在这个作用域上，卸载时一次性作废。
+ *
+ * <p>原先 `debounceTimer` 只在 `searchNow` / `onSearchInput` 里清，组件本身
+ * **没有 `onUnmounted`** —— 于是「输入关键词后 300ms 内点卡片跳走」，定时器
+ * 照样触发，一个已经没人等的请求照样发出去，回来还照样写 `trips` / `error`。
+ */
+const scope = createTaskScope()
+
 async function load() {
+  if (!scope.isActive()) return
   loading.value = true
   error.value = false
   try {
-    const kw = keyword.value.trim()
-    const data = await tripApi.getPublicTrips({
-      page: page.value,
-      size: size.value,
-      ...(kw ? { keyword: kw } : {}),
-    })
-    trips.value = data.items || []
-    total.value = data.total || 0
-  } catch {
-    error.value = true
-    trips.value = []
+    await scope.run(
+      async () => {
+        const kw = keyword.value.trim()
+        return tripApi.getPublicTrips({
+          page: page.value,
+          size: size.value,
+          ...(kw ? { keyword: kw } : {}),
+        })
+      },
+      {
+        // 卸载后到达的结果不再写状态：写了对用户不可见，却会让 error/loading
+        // 停在一个已经没有组件去纠正的状态上
+        onSuccess: (data) => {
+          trips.value = data.items || []
+          total.value = data.total || 0
+        },
+        onError: () => {
+          error.value = true
+          trips.value = []
+        },
+      },
+    )
   } finally {
+    // 加载态无条件复位：它只影响已卸载组件里的一个 ref，卡在 true 反而更糟
     loading.value = false
   }
 }
 
 function searchNow() {
-  if (debounceTimer) clearTimeout(debounceTimer)
+  scope.cancel()
   page.value = 1
   load()
 }
 
 function onSearchInput() {
-  if (debounceTimer) clearTimeout(debounceTimer)
-  debounceTimer = setTimeout(searchNow, 300)
+  scope.schedule(searchNow, 300)
 }
 
 function clearSearch() {
@@ -78,6 +98,7 @@ function onTripDeleted(id: string) {
 }
 
 onMounted(load)
+onUnmounted(() => scope.dispose())
 </script>
 
 <template>

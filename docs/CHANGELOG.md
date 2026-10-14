@@ -11,6 +11,33 @@ TripForge 的所有重要变更都会记录在此文件中。
 
 ---
 
+## [1.38.50] - 2026-10-14
+
+### 修复/资源泄漏（ISSUE-050，P2）：组件卸载后不再有幽灵任务
+
+- **新增 `utils/taskScope.ts`**：把「延时任务」与「异步任务」收进一个作用域对象，
+  卸载时一次性作废。原先的防抖写法要在**四个**地方同时写对（排新任务前清旧的、
+  `onUnmounted` 里清、`await` 后判活再写状态、`catch` 里同样判活），漏一处就是一个
+  bug，而第 2、3 条在开发环境几乎看不出来。
+
+- **`ExplorePage`**：原先 `debounceTimer` 只在 `searchNow` / `onSearchInput` 里清，
+  组件本身**没有 `onUnmounted`** —— 「输入关键词后 300ms 内点卡片跳走」，定时器照样
+  触发、请求照样发、回来照样写 `trips` / `error`。现在统一走作用域，结果只在存活时
+  经 `onSuccess` / `onError` 回写。
+
+- **`SwapPanel`**：`onUnmounted` 原本只清了 keydown 监听与 body overflow，唯独漏了
+  `clearTimeout(searchTimer)`。而 `doSearch` 里的 `!props.open` 守卫在「面板随父级
+  `v-if` 一起卸载」时**拦不住** —— props 停在运行时的最后一帧，`open` 仍是 `true`。
+  现在加了「面板已关闭 + 作用域已释放」双重守卫，卸载后不再弹全局 toast。
+
+- **同源清扫**（扫描全仓定时器时发现，同一写法另有四处）：`NotificationPanel` 的延时
+  挂监听与 `onUnmounted` 存在竞态（监听器可能在摘除之后才被加上，永久残留在 document
+  上）；`PlanningProgress` 的撒花收尾、`ShareDialog` 的「已复制」复位、`TripDetailPage`
+  的时间线高亮摘除，三处定时器均无回收。
+
+- **顺带**：`SwapPanel` 里硬编码的 `Failed to load alternative attractions` 改为 i18n
+  （新增 `swap.loadFailed` / `swap.loadFailedToast`，中英双语）。
+
 ## [1.38.49] - 2026-10-14
 
 ### 功能/一致性（ISSUE-049，P2）：深色模式收敛到单一数据源

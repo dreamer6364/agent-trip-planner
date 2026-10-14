@@ -7,6 +7,7 @@ import { useToast } from '@/composables/useToast'
 import AlternativeCard from './AlternativeCard.vue'
 import SwapConfirm from './SwapConfirm.vue'
 import type { ActivityAlternative, PoiSearchItem } from '@/api/types'
+import { createTaskScope } from '@/utils/taskScope'
 
 interface Activity {
   id: string
@@ -43,7 +44,17 @@ const searchKeyword = ref('')
 const searchResults = ref<ActivityAlternative[]>([])
 const searching = ref(false)
 const searchDone = ref(false)
-let searchTimer: ReturnType<typeof setTimeout> | undefined
+
+/**
+ * ISSUE-050：换景点面板的定时器与异步统一挂在这个作用域上。
+ *
+ * <p>这里的 `onUnmounted` 原本**是有的**，但只清了 keydown 监听与 body overflow，
+ * 唯独漏了 `clearTimeout(searchTimer)`。于是「输入关键词后 500ms 内按 Esc 关闭
+ * 面板」：定时器照样触发，`doSearch` 里的 `!props.open` 守卫在「面板随父级
+ * `v-if` 一起卸载」的分支下**拦不住** —— props 停在运行时的最后一帧，
+ * `open` 仍然是 `true`，于是请求照发、失败时还在已关闭的面板上弹全局 toast。
+ */
+const scope = createTaskScope()
 
 const showSearchResults = computed(() => searchDone.value || searching.value)
 
@@ -69,37 +80,48 @@ function mapSearchItem(item: PoiSearchItem, idx: number): ActivityAlternative {
 
 async function doSearch() {
   const kw = searchKeyword.value.trim()
-  if (!kw || !props.open) return
-  if (searchTimer) clearTimeout(searchTimer)
+  // 双重守卫：作用域已释放（卸载）或面板已关闭，都不该再走下去
+  if (!kw || !props.open || !scope.isActive()) return
+  scope.cancel()
   searching.value = true
   searchDone.value = true
   try {
-    const list = await planApi.poiSearch({
-      keyword: kw,
-      city: props.activity?.city,
-      limit: 6,
-    })
-    searchResults.value = (list || []).map(mapSearchItem)
-  } catch (e: any) {
-    searchResults.value = []
-    toast.error(e?.message || t('swap.searchFailed'))
+    await scope.run(
+      () =>
+        planApi.poiSearch({
+          keyword: kw,
+          city: props.activity?.city,
+          limit: 6,
+        }),
+      {
+        onSuccess: (list) => {
+          searchResults.value = (list || []).map(mapSearchItem)
+        },
+        onError: (e: any) => {
+          searchResults.value = []
+          // 卸载后再弹 toast 就是「幽灵提示」—— 用户已经关掉面板了，
+          // 一条跟他当前操作无关的全局错误仅次于白屏级别的困惑
+          toast.error(e?.message || t('swap.searchFailed'))
+        },
+      },
+    )
   } finally {
     searching.value = false
   }
 }
 
 function onSearchInput() {
-  if (searchTimer) clearTimeout(searchTimer)
   if (!searchKeyword.value.trim()) {
+    scope.cancel()
     searchResults.value = []
     searchDone.value = false
     return
   }
-  searchTimer = setTimeout(doSearch, 500)
+  scope.schedule(doSearch, 500)
 }
 
 function clearSearch() {
-  if (searchTimer) clearTimeout(searchTimer)
+  scope.cancel()
   searchKeyword.value = ''
   searchResults.value = []
   searchDone.value = false
@@ -120,25 +142,34 @@ const currentTypeStyle = computed(() => {
   return typeIconMap[props.activity.type] || typeIconMap.default
 })
 
+/** 备选列表同样挂在作用域上：面板开着时切走页面，错误 toast 不该再弹 */
 async function fetchAlternatives() {
-  if (!props.activity || !props.tripId) return
+  if (!props.activity || !props.tripId || !scope.isActive()) return
   loading.value = true
   error.value = ''
   alternatives.value = []
 
   try {
-    const response = await tripApi.getAlternatives(props.tripId, {
-      activityId: props.activity.id,
-      activityName: props.activity.name,
-      seq: props.activity.seq,
-      city: props.activity.city,
-      activityType: props.activity.type,
-      limit: 10,
-    })
-    alternatives.value = response.alternatives || []
-  } catch (e: any) {
-    error.value = e?.message || 'Failed to load alternatives'
-    toast.error('Failed to load alternative attractions')
+    await scope.run(
+      () =>
+        tripApi.getAlternatives(props.tripId, {
+          activityId: props.activity!.id,
+          activityName: props.activity!.name,
+          seq: props.activity!.seq,
+          city: props.activity!.city,
+          activityType: props.activity!.type,
+          limit: 10,
+        }),
+      {
+        onSuccess: (response) => {
+          alternatives.value = response.alternatives || []
+        },
+        onError: (e: any) => {
+          error.value = e?.message || t('swap.loadFailed')
+          toast.error(t('swap.loadFailedToast'))
+        },
+      },
+    )
   } finally {
     loading.value = false
   }
@@ -215,6 +246,9 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  // ISSUE-050：先作废作用域，再摘监听 —— 顺序反了的话，
+  // 监听器里残余的异步回调还有机会在卸载后再排一个定时器
+  scope.dispose()
   document.removeEventListener('keydown', onKeydown)
   document.body.style.overflow = ''
 })

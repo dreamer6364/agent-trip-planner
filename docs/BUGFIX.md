@@ -11,6 +11,70 @@ TripForge 的所有 Bug 修复都会记录在此文件中。
 
 ---
 
+## [1.38.50] - 2026-10-14
+
+### ISSUE-050：ExplorePage 与 SwapPanel 的防抖定时器未在卸载时清除（P2）
+
+**问题描述**
+
+两处防抖搜索的定时器在组件卸载后仍会触发，造成卸载后的无效网络请求、状态写入，
+以及 `SwapPanel` 失败分支在已关闭面板上弹出的全局 toast。
+
+**原因分析**
+
+`ExplorePage` 有 `debounceTimer` 但**完全没有 `onUnmounted`**；`SwapPanel` 的
+`onUnmounted` 清了 keydown 监听与 body overflow，唯独漏了 `clearTimeout(searchTimer)`。
+
+更深一层的根因是「手写 `setTimeout` + 模块级 `let`」这种写法本身：它要求调用方在
+四个地方同时写对 —— 排新任务前清旧的、`onUnmounted` 里清、`await` 后判活再写状态、
+`catch` 里同样判活。漏一处就是 bug，而第 2、3 条在开发环境下几乎看不出来：请求确实
+发出去了、状态确实写了，只是没人再看那个组件。
+
+`SwapPanel` 还有一层隐蔽之处：`doSearch` 开头有 `if (!props.open) return` 守卫，但
+当面板随父级 `v-if` 一起卸载时，props 停在运行时的最后一帧，`open` 仍然是 `true` ——
+这道守卫在那个分支上形同虚设。
+
+**修复方案**
+
+1. 新增 `frontend-new/src/utils/taskScope.ts`（刻意不 import `vue`，因此能被 esbuild
+   单独打包后在 Node 里真实执行）：
+   - `schedule(task, delay, { replace })` —— 默认防抖（后一次清掉前一次），传
+     `{ replace: false }` 可让多个定时器并存；已释放则不排程，触发时若已释放则丢弃。
+   - `run(task, { onSuccess, onError })` —— 已释放则**连请求都不发**；请求途中被释放时
+     结果仍返回给 `await` 处，但 `onSuccess` / `onError` 都不会被调用（那正是「卸载后
+     写状态 / 弹 toast」的入口）；未提供 `onError` 且仍存活时异常照原样上抛，不静默吞掉。
+   - `dispose()` 幂等，一次性清空所有挂起定时器。
+2. 六个文件接入作用域：`ExplorePage`、`SwapPanel`、`NotificationPanel`、
+   `PlanningProgress`、`ShareDialog`、`TripDetailPage`。
+3. `SwapPanel.doSearch` 加「面板已关闭 + 作用域已释放」双重守卫；硬编码的
+   `Failed to load alternative attractions` 改为 i18n。
+
+**同源清扫**
+
+扫描全仓定时器时发现同一写法另有四处，一并修掉：
+`NotificationPanel` 的 `setTimeout(..., 0)` 挂 mousedown 监听与 `onUnmounted` 存在竞态
+（监听器可能在摘除之后才被加上，永久残留在 document 上）；`PlanningProgress` 的撒花
+收尾、`ShareDialog` 的「已复制」复位、`TripDetailPage` 的时间线高亮摘除，三处定时器
+均无回收（`TripDetailPage` 因需支持连点多个活动，用 `{ replace: false }`）。
+
+**验证方式**
+
+新增 `scripts/verify-task-disposal.mjs` **25 项**：15 项行为测试用 esbuild 打包真实
+`taskScope.ts` 后**真正排定时器、真正 `dispose()`、真正等它本该触发的时刻过去**，再断言
+回调一次都没被调用（「卸载后回调不会执行」是运行时性质，只扫源码文本证明不了）；
+10 项契约测试扫全仓源码，含白名单机制（7 个保留裸定时器的文件均写明回收理由）。
+
+- **反向验证 A**：6 个组件 + 2 个 i18n 文件还原 HEAD → **25 项红 10 项**，取证：
+  `仍有裸 setTimeout 的文件：NotificationPanel, PlanningProgress, ShareDialog, SwapPanel,
+  ExplorePage, TripDetailPage`、`作用域使用者实际 0`、`仍在维护手写 debounceTimer`、
+  `缺少作用域存活守卫`、`仍有硬编码英文错误文案`。
+- **反向验证 B**：`taskScope` 语义退化（去掉三处 `disposed` 判定 + `dispose` 不再清
+  定时器）→ **红 6 项**，取证：`已释放的作用域仍发起了请求`、`卸载后 onSuccess
+  被调用了 1 次`、`卸载后 onError 被调用了 1 次`、`定时器仍会触发`。
+
+恢复后 25/25 全绿；`npm run build`（`vue-tsc --noEmit` + vite）通过并 robocopy 同步
+gateway static。
+
 ## [1.38.49] - 2026-10-14
 
 ### ISSUE-049：深色模式用组件本地 ref，与 store 不同步且不持久化（P2）

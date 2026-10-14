@@ -122,7 +122,9 @@
     "searchEmptyTitle": "No places found for \"{kw}\"",
     "searchEmptyHint": "Try another keyword, or clear the search to see recommended alternatives",
     "viewRecommended": "View recommended alternatives",
-    "searchFailed": "Search failed, please try again"
+    "searchFailed": "Search failed, please try again",
+    "loadFailed": "Could not load alternatives",
+    "loadFailedToast": "Could not load alternatives — please try again"
   },
   "planning": {
     "title": "AI Planning",

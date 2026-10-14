@@ -8,6 +8,7 @@ import { tripApi } from '@/api/trip'
 import type { Activity, TripVersion, ActivityAlternative, VersionStats } from '@/api/types'
 import { normalizeActivities, resolveVersionStats } from '@/utils/activity'
 import { dayNumberOf, sortDayItems, reorderActivities } from '@/utils/reorder'
+import { createTaskScope } from '@/utils/taskScope'
 
 import TripStatusBadge from '@/components/trip/TripStatusBadge.vue'
 import AiParseSummaryCard from '@/components/trip/AiParseSummaryCard.vue'
@@ -47,6 +48,13 @@ const compareRightId = ref<string>('')
 const swapActivity = ref<Activity | null>(null)
 const swapOpen = ref(false)
 
+/**
+ * ISSUE-050（同源）：时间线高亮的 1.6 秒摘除定时器没有回收。它操作的是 DOM
+ * 节点而非组件状态，卸载后执行通常是无害的，但会把「延时任务不用管」这个
+ * 写法留在仓库里 —— 本 issue 的两处主犯正是同一种写法。
+ */
+const highlightScope = createTaskScope()
+
 function scrollToActivity(activity: Activity) {
   activeTab.value = 'timeline'
   showMobileMap.value = false
@@ -56,9 +64,12 @@ function scrollToActivity(activity: Activity) {
     if (el) {
       el.scrollIntoView({ behavior: 'smooth', block: 'center' })
       el.classList.add('ring-2', 'ring-brand-500', 'ring-offset-2')
-      setTimeout(() => {
+      // ISSUE-050（同源）：这里必须用 `replace: false` —— 用户会连点多个活动，
+      // 若沿用默认防抖语义，后一次会把前一次的「摘高亮」取消掉，
+      // 前一个活动的高亮环就永久留在页面上了
+      highlightScope.schedule(() => {
         el.classList.remove('ring-2', 'ring-brand-500', 'ring-offset-2')
-      }, 1600)
+      }, 1600, { replace: false })
     }
   })
 }
@@ -383,6 +394,7 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  highlightScope.dispose()
   tripStore.currentTrip = null
   tripStore.currentVersion = null
 })

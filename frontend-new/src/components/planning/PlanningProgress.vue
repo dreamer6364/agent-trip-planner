@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, watch, ref } from 'vue'
+import { computed, watch, ref, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import StageIndicator from './StageIndicator.vue'
+import { createTaskScope } from '@/utils/taskScope'
 
 interface Props {
   progress: number
@@ -24,6 +25,14 @@ const emit = defineEmits<{
 const { t } = useI18n()
 
 const showConfetti = ref(false)
+
+/**
+ * ISSUE-050（同源）：3 秒的撒花收尾定时器原先没有任何回收 —— 规划完成后立刻
+ * 跳转，就会在已卸载的组件上写 ref。撒花本身无害，但同一个写法留在仓库里，
+ * 下一个人照抄到一个会发请求的场景上就是本 issue 的翻版。
+ */
+const confettiScope = createTaskScope()
+onUnmounted(() => confettiScope.dispose())
 
 const STAGE_ALIASES: Record<string, string> = {
   PARSE_INPUT: 'PARSE_INPUT',
@@ -98,12 +107,13 @@ watch(
   (val) => {
     if (val === 'completed') {
       showConfetti.value = true
-      setTimeout(() => {
+      confettiScope.schedule(() => {
         showConfetti.value = false
       }, 3000)
     }
   }
 )
+
 </script>
 
 <template>

@@ -4,6 +4,7 @@ import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useNotificationStore } from '@/stores/notification'
 import NotificationItem from './NotificationItem.vue'
+import { createTaskScope } from '@/utils/taskScope'
 
 interface Props {
   open: boolean
@@ -19,6 +20,15 @@ const router = useRouter()
 const { t } = useI18n()
 const store = useNotificationStore()
 const panelRef = ref<HTMLElement | null>(null)
+
+/**
+ * ISSUE-050（同源）：这个面板原先 `setTimeout(..., 0)` 挂 mousedown 监听后
+ * 从不回收那个定时器。真问题是 `onUnmounted` 与它的**竞态** —— 若面板在
+ * 下一个宏任务之前就被卸载，`removeEventListener` 会先跑、随后定时器才把
+ * 监听器加回去，于是 document 上永久残留一个指向已销毁组件的 handler，
+ * 之后每次点击页面都会触发一次无用的 `emit('close')`。
+ */
+const panelScope = createTaskScope()
 
 const recentNotifications = computed(() => {
   return store.notifications.slice(0, 10)
@@ -51,10 +61,14 @@ watch(
   (isOpen) => {
     if (isOpen) {
       store.fetchUnread()
-      setTimeout(() => {
+      // 延后一拍再挂监听：否则「点铃铛」这一次 mousedown 会立刻被判成点击外部，
+      // 面板刚打开就被关掉
+      panelScope.schedule(() => {
         document.addEventListener('mousedown', handleClickOutside)
       }, 0)
     } else {
+      // 关闭时必须一并取消：否则上一拍排的「加监听」会在摘除之后才执行
+      panelScope.cancel()
       document.removeEventListener('mousedown', handleClickOutside)
     }
   }
@@ -65,6 +79,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  panelScope.dispose()
   document.removeEventListener('mousedown', handleClickOutside)
   document.removeEventListener('keydown', handleKeydown)
 })

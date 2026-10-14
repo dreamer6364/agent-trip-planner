@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { ref, watch, computed } from 'vue'
+import { ref, watch, computed, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import UIModal from '@/components/ui/UIModal.vue'
 import UIButton from '@/components/ui/UIButton.vue'
 import UIInput from '@/components/ui/UIInput.vue'
 import { tripApi } from '@/api/trip'
 import type { ShareResponse } from '@/api/types'
+import { createTaskScope } from '@/utils/taskScope'
 
 interface Props {
   open: boolean
@@ -28,6 +29,23 @@ const loading = ref(false)
 const copying = ref(false)
 const copied = ref(false)
 const error = ref('')
+
+/**
+ * ISSUE-050（同源）：「已复制」提示的 2 秒复位定时器没有回收，复制完立刻关对话框
+ * 就会在已卸载的组件上写 ref。这里用 `replace: false` 之外还要注意：
+ * 复制按钮可以连点，默认防抖语义（后一次清掉前一次）反而更合适 ——
+ * 用户想看到的就是「最后一次复制」的反馈。
+ */
+const dialogScope = createTaskScope()
+onUnmounted(() => dialogScope.dispose())
+
+/** 显示「已复制」并在 2 秒后复位 */
+function flashCopied() {
+  copied.value = true
+  dialogScope.schedule(() => {
+    copied.value = false
+  }, 2000)
+}
 
 const expireOptions = computed(() => [
   { value: 7, label: t('share.days', { n: 7 }) },
@@ -105,21 +123,16 @@ async function handleCopy() {
   try {
     await navigator.clipboard.writeText(shareLink.value)
     copying.value = true
-    copied.value = true
-    setTimeout(() => {
-      copied.value = false
-    }, 2000)
+    flashCopied()
   } catch {
+    // 非安全上下文（http 内网部署）下没有 Clipboard API，退回 execCommand
     const input = document.createElement('input')
     input.value = shareLink.value
     document.body.appendChild(input)
     input.select()
     document.execCommand('copy')
     document.body.removeChild(input)
-    copied.value = true
-    setTimeout(() => {
-      copied.value = false
-    }, 2000)
+    flashCopied()
   }
 }
 </script>
