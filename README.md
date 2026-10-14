@@ -62,7 +62,8 @@
 
 ### 环境要求
 
-- JDK 21、Maven 3.8+、Node.js 18+
+- JDK 21、Node.js 18+
+- Maven 3.8+（也可以不装：仓库自带 [`mvnw.cmd`](mvnw.cmd) / [`mvnw`](mvnw)，会按 `.mvn/wrapper/maven-wrapper.properties` 自动准备 Maven 3.9.6，仅首次需要联网）
 - MySQL 8.0、Redis 7、Kafka + ZooKeeper（本机服务或 Docker 任一）
 
 ### 1. 获取代码并配置环境变量
@@ -138,6 +139,7 @@ robocopy frontend-new\dist gateway\src\main\resources\static /MIR
 
 ```bash
 mvn -o test                 # 后端全量单测
+.\mvnw.cmd -o test          # 同上，但不需要预装 Maven
 node verify-rest.js          # REST 回归（需服务已启动）
 node e2e-pace.js             # 节奏分档端到端（创建真实行程，约 1-2 分钟）
 node e2e-diversity.js        # 多样化与时间约束端到端

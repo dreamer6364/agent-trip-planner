@@ -3,3 +3,9 @@
 *.sh text eol=lf
 .github/workflows/*.yml text eol=lf
 init-sql/*.sql text eol=lf
+
+# Maven Wrapper 启动脚本（ISSUE-055）：mvnw 没有扩展名，不受上面 *.sh 规则保护，
+# 而本机 core.autocrlf=true 会把它转成 CRLF —— Linux 上 shebang 变成 #!/bin/sh^M，
+# 直接 "bad interpreter: No such file or directory"，恰好是它最该派上用场的环境。
+mvnw text eol=lf
+mvnw.cmd text eol=crlf

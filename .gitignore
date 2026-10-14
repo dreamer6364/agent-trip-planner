@@ -13,7 +13,8 @@ target/
 *.nar
 hs_err_pid*
 replay_pid*
-.mvn/wrapper/maven-wrapper.jar
+# 注意：Maven Wrapper 的引导 jar 曾被这里忽略（ISSUE-055），现已在本文件末尾
+# 「构建引导」段显式开例外 —— 它是可复现构建的入口之一，不能只存在于某个人的磁盘上。
 
 # Maven 包装器生成的文件
 .mvn/timing.properties
@@ -204,3 +205,13 @@ gateway/src/main/resources/static/
 agent-fallback-debug.txt
 e2e-*-report.txt
 stdout.log
+
+# ------------------------------------------
+# 构建引导（ISSUE-055）
+# ------------------------------------------
+# 上面「编译输出」段的 *.jar 会把 Maven Wrapper 的引导 jar 一并忽略：全新克隆里
+# 没有它，而机器上又没装 Maven 时，start-all.ps1 与 mvnw 两条构建入口同时失效，
+# 且报错只是一句 "Could not find or load main class"，看不出该装 Maven 还是仓库不完整。
+# 该 jar 仅 60KB 出头，是构建入口的一部分（不是构建产物），必须入库。
+# 例外必须写在 *.jar 之后才生效 —— 移动规则位置时留意顺序。
+!.mvn/wrapper/maven-wrapper.jar

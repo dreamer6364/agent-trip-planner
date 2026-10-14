@@ -476,14 +476,35 @@ function Get-MvnExe {
     return $null
 }
 
+function Get-WrapperJar {
+    return (Join-Path $Root '.mvn\wrapper\maven-wrapper.jar')
+}
+
 function Build-Backend {
     Write-Title '构建后端 (mvn -o package -DskipTests)'
     $mvn = Get-MvnExe
     $java = Get-JavaExe
-    if (-not $mvn -and -not $java) {
-        Write-Bad '找不到 Maven 也找不到 Java，无法构建'
-        Restore-InjectedEnv
-        exit 1
+    $wrapperJar = Get-WrapperJar
+
+    # ISSUE-055：系统没有 Maven 时只剩 wrapper 这条路，而 wrapper 的引导 jar 是随仓库
+    # 分发的（.gitignore 里为它开了例外）。旧逻辑在这里直接 `java -cp <jar>`，jar 一旦
+    # 缺失只会得到一句 "Could not find or load main class" —— 用户根本无从判断该去装
+    # Maven 还是仓库不完整。先把路堵死在明处。
+    if (-not $mvn -or $mvn.Kind -ne 'mvn') {
+        if (-not (Test-Path $wrapperJar)) {
+            Write-Bad '未找到可用的 Maven，也未找到 .mvn\wrapper\maven-wrapper.jar'
+            Write-Info '二选一即可：'
+            Write-Info '  1) 安装 Maven 3.8+（mvn 进入 PATH），或先设置 $env:MVN_CMD 指向 mvn.cmd'
+            Write-Info ('  2) 恢复仓库自带的引导 jar：git checkout -- .mvn\wrapper\maven-wrapper.jar')
+            Write-Info '     （该 jar 应随仓库分发；若 clone 后就不存在，说明 .gitignore 又把它排除了）'
+            Restore-InjectedEnv
+            exit 1
+        }
+        if (-not $java) {
+            Write-Bad '找不到 Java，无法用 Maven Wrapper 构建，请先安装 JDK 21'
+            Restore-InjectedEnv
+            exit 1
+        }
     }
 
     Push-Location $Root
@@ -491,13 +512,10 @@ function Build-Backend {
         if ($mvn -and $mvn.Kind -eq 'mvn') {
             Write-Info ("使用 Maven: " + $mvn.Path)
             & $mvn.Path -o -q package -DskipTests
-        } elseif ($mvn) {
-            Write-Info '使用 Maven Wrapper'
-            # -D 参数必须整体加引号，否则 PowerShell 会把它拆成多个参数
-            & $java "-Dmaven.multiModuleProjectDirectory=$Root" -cp $mvn.Path org.apache.maven.wrapper.MavenWrapperMain -o -q package -DskipTests
         } else {
-            Write-Info '使用 Maven Wrapper'
-            & $java "-Dmaven.multiModuleProjectDirectory=$Root" -cp (Join-Path $Root '.mvn\wrapper\maven-wrapper.jar') org.apache.maven.wrapper.MavenWrapperMain -o -q package -DskipTests
+            Write-Info ("使用 Maven Wrapper: " + $wrapperJar)
+            # -D 参数必须整体加引号，否则 PowerShell 会把它拆成多个参数
+            & $java "-Dmaven.multiModuleProjectDirectory=$Root" -cp $wrapperJar org.apache.maven.wrapper.MavenWrapperMain -o -q package -DskipTests
         }
         if ($LASTEXITCODE -eq 0) { Write-Ok '后端构建完成' }
         else { Write-Bad ("后端构建失败，exit=" + $LASTEXITCODE); Restore-InjectedEnv; exit 1 }

@@ -11,6 +11,79 @@ TripForge 的所有 Bug 修复都会记录在此文件中。
 
 ---
 
+## [1.38.55] - 2026-10-14
+
+### ISSUE-055：maven-wrapper.jar 未入库，无系统 Maven 的全新克隆环境构建失败（P2）
+
+**问题描述**
+
+- `.gitignore:16` 直接忽略 `.mvn/wrapper/maven-wrapper.jar`，第 134 行的 `*.jar` 也会
+  命中它 —— 该文件在磁盘上存在（`git ls-files .mvn` 只有 `.properties`），但**不在
+  仓库里**；
+- `start-all.ps1` 的 `Get-MvnExe` 在找不到系统 `mvn` 时回退使用该 jar，仓库里没有它
+  就只剩一句 `Could not find or load main class`；
+- 仓库还缺 `mvnw` / `mvnw.cmd`，除了 `start-all.ps1` 之外没有别的免装 Maven 入口。
+
+于是：**只装了 JDK 的干净机器上 `clone` 后构建直接失败**，README 的快速开始流程
+不可复现。
+
+**原因分析**
+
+1. `*.jar` 这条规则本意是"别提交构建产物"，可 wrapper 的引导 jar 是**构建入口**，
+   不是产物 —— 规则粒度太粗，把入口一起排除了；
+2. 更隐蔽的是**失败方式**：jar 缺失时 `java -cp <不存在.jar>` 只报 class not found，
+   用户无法据此判断"该装 Maven"还是"clone 不完整"。**静默且指向错误的失败**比
+   直接失败更难修。
+
+**修复方案**
+
+1. `.gitignore` 末尾新增「构建引导」段：`!.mvn/wrapper/maven-wrapper.jar`。
+   例外必须写在 `*.jar` 之后才生效（gitignore 后规则覆盖先规则），已在注释里写明；
+   同时删掉第 16 行那条专项忽略规则，避免"一处忽略、一处豁免"的自相矛盾。
+2. 新增 `mvnw`（sh）与 `mvnw.cmd`，均指向仓库内 jar 并 `exec` / `exit /b %ERRORLEVEL%`
+   透传退出码；两个脚本**全 ASCII**，并各自在 jar 缺失时打印 `[mvnw] missing ...`。
+3. `mvnw.cmd` 里用 `for %%i in ("%~dp0.")` 去掉路径末尾反斜杠 —— 带尾反斜杠的路径
+   放进引号会转义掉结束引号，导致下一个参数被吞、java 只打印用法。
+4. `start-all.ps1` 的 `Build-Backend`：wrapper 分支前先 `Test-Path` 引导 jar，缺失时
+   给出三条可执行的下一步（装 Maven 3.8+ / `$env:MVN_CMD` / `git checkout`）。
+5. README 环境要求与测试命令同步。
+6. `.gitattributes` 补 `mvnw text eol=lf` / `mvnw.cmd text eol=crlf`（`mvnw` 无扩展名，
+   不受既有 `*.sh` 规则保护，本机 `core.autocrlf=true` 会把它检成 CRLF，Linux 上
+   shebang 变 `#!/bin/sh^M` 直接 bad interpreter）；并 `git update-index --chmod=+x mvnw`
+   让索引里带上可执行位。
+
+**验证方式**
+
+- 新增 `scripts/verify-build-bootstrap.mjs` **20/20 全绿**：
+  - 行为：`git check-ignore --no-index` 退出 1（未被忽略）、`git ls-files .mvn` 含该
+    jar、jar 魔数为 PK 且含 `MavenWrapperMain.class`、`mvnw.cmd -v` 与 `bash mvnw -v`
+    真跑出 Apache Maven 3.9.6、**把 jar 藏起来后两个脚本都明确报 missing 而不是
+    class not found**、"模拟干净克隆（只带 `.mvn` + `pom.xml` + `mvnw`）也能起 Maven"；
+  - 契约：例外必须在 `*.jar` 之后、无残留直接忽略规则、两个脚本的 jar 路径/主类/
+    退出码/ASCII/`exec "$@"`、`start-all.ps1` 的 `Test-Path` 必须早于 `MavenWrapperMain`
+    调用、提示含 Maven 3.8+ 与 MVN_CMD、wrapper 分发仍优先复用 `~/.m2/wrapper/dists`、
+    `distributionUrl` 为 https 且锁 3.9.6、`.gitattributes` 把 `mvnw` 钉成 LF、
+    `mvnw` 在索引里是 100755、README 提到 mvnw。
+- 反向验证 A：`.gitignore` / `start-all.ps1` / `README.md` 还原 HEAD → **红 6 项**
+  （取证：`check-ignore 退出码 0`、`第 16 行仍在直接忽略`、`Build-Backend 里没有
+  Test-Path 检查引导 jar`）。
+- 反向验证 B：六种语义退化各红 —— 去掉 jar 存在性检查**红 1**（退化为
+  `找不到或无法加载主类`）、退出码吞成 0 **红 1**、例外搬到 `*.jar` 之前**红 2**、
+  `mvnw` 去掉 `exec` **红 1**、去掉 `.gitattributes` 的 eol 规则**红 1**
+  （`没有 mvnw text eol=lf`）、`chmod=-x` **红 1**（`索引模式是 100644，应为 100755`）。
+  恢复后 20/20 全绿。
+- `start-all.ps1` 经 PowerShell `Parser::ParseFile` 语法检查通过；全仓
+  `mvn -B clean test` 通过。
+
+**遗漏 / 后续**
+
+- `mvnw` 首次运行仍需要联网下载 Maven 3.9.6 分发（缓存在 `~/.m2/wrapper/dists`）。
+  完全离线的环境需预置该目录，或由运维把分发打进镜像。
+- 未验证 Linux/macOS 上 `./mvnw` 的真实执行（本机为 Windows，sh 版仅在 Git Bash 下
+  跑通）；`cygpath` 分支在纯 Linux 不生效，路径保持原样。
+
+---
+
 ## [1.38.54] - 2026-10-14
 
 ### ISSUE-054：软删除配置与实现不一致，索引脚本不可重入且存在重复索引（P2）

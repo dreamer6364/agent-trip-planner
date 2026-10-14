@@ -11,6 +11,35 @@ TripForge 的所有重要变更都会记录在此文件中。
 
 ---
 
+## [1.38.55] - 2026-10-14
+
+### 修复（ISSUE-055，P2）：构建引导 jar 入库 + 补上 mvnw 入口
+
+- **`.mvn/wrapper/maven-wrapper.jar` 入库**：`.gitignore` 的「编译输出」段有 `*.jar`
+  （以及早期一条针对该 jar 的专项规则），把它一并忽略掉了。文件只存在于某个人的
+  磁盘上，全新克隆里没有它 —— 没装 Maven 的机器两条构建入口同时失效。现于
+  `.gitignore` 末尾（必须在 `*.jar` 之后，否则例外不生效）为它开例外并入仓，
+  60KB 出头，是构建入口的一部分而非构建产物。
+- **新增 `mvnw` / `mvnw.cmd`**：此前仓库只有 jar 与 properties，没有标准 wrapper 入口
+  （`start-all.ps1` 是自己拼 `java -cp` 调 `MavenWrapperMain`）。现在 `mvnw.cmd -o test`
+  / `./mvnw -o test` 用法与 `mvn` 完全一致，脚本自身不下载任何东西，由 Wrapper 按
+  `maven-wrapper.properties` 准备 Maven 3.9.6（仅首次联网，之后缓存在
+  `~/.m2/wrapper/dists`）。两个脚本均**全 ASCII**（cmd.exe 按系统 ANSI 码页解码，
+  UTF-8 中文注释会变乱码甚至破坏解析）。
+- **`start-all.ps1`**：`Build-Backend` 在动用 wrapper 之前先 `Test-Path` 引导 jar，
+  缺失时明确告知"装 Maven 3.8+ / 设 `$env:MVN_CMD` / `git checkout` 恢复 jar"，
+  不再退化成一句 `Could not find or load main class`。
+- **README**：环境要求写清 Maven 3.8+ 与 `mvnw` 这条免装路径；测试段补
+  `.\mvnw.cmd -o test`。
+- **`.gitattributes`**：补 `mvnw text eol=lf` / `mvnw.cmd text eol=crlf`。`mvnw` 没有
+  扩展名，不受既有 `*.sh` 规则保护，而本机 `core.autocrlf=true` 会把它检成 CRLF，
+  Linux 上 shebang 变 `#!/bin/sh^M` 直接 bad interpreter —— 恰好毁掉它最该派上用场的
+  环境；`mvnw` 在索引里也带上了 100755 可执行位。
+- 新增 `scripts/verify-build-bootstrap.mjs`（20 项：8 行为 + 12 契约），含"模拟干净
+  克隆：只带 `.mvn` + `pom.xml` + `mvnw` 也能起 Maven"。
+
+---
+
 ## [1.38.54] - 2026-10-14
 
 ### 修复（ISSUE-054，P2）：软删除策略对齐、重复索引收敛、补齐核心外键
