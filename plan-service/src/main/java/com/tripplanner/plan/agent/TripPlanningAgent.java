@@ -4916,10 +4916,9 @@ public class TripPlanningAgent {
         try {
             LocalDateTime s = LocalDateTime.parse(timeStart);
             LocalDateTime e = LocalDateTime.parse(timeEnd);
-            return (int) Math.max(1,
-                    java.time.temporal.ChronoUnit.DAYS.between(s.toLocalDate(), e.toLocalDate()) + 1);
+            return com.tripplanner.common.util.TripDateUtils.calculateDays(s, e);
         } catch (Exception ex) {
-            return 1;
+            return com.tripplanner.common.util.TripDateUtils.MIN_DAYS;
         }
     }
 
@@ -5057,8 +5056,10 @@ public class TripPlanningAgent {
 
         LocalDateTime start = LocalDateTime.parse(timeStart);
         LocalDateTime end = LocalDateTime.parse(timeEnd);
-        int totalDays = (int) Math.ceil((double) java.time.Duration.between(start, end).toHours() / 24);
-        totalDays = Math.max(1, totalDays);
+        // ISSUE-044：原来用 ceil(Duration.toHours() / 24) 按时长折算，会把「跨日但不足 24 小时」
+        // 的行程少算一天（5/1 22:00 → 5/2 10:00 算 1 天，正确是 2 天），与同文件 calcTotalDays
+        // 的日历日口径不一致。统一改用 TripDateUtils。
+        int totalDays = com.tripplanner.common.util.TripDateUtils.planningDays(start, end);
 
         String city = extractCity(rawInput);
         Set<String> usedRestaurants = new HashSet<>();

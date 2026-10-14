@@ -2,12 +2,12 @@ package com.tripplanner.trip.service;
 
 import com.tripplanner.common.util.CityOwnershipUtils;
 import com.tripplanner.common.util.JsonUtils;
+import com.tripplanner.common.util.TripDateUtils;
 import com.tripplanner.trip.entity.Trip;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
-import java.time.Duration;
 import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
@@ -346,16 +346,11 @@ public class InlinePlanningService {
         }
         List<String> mentionedPlaces = extractPlaces(rawInput, city);
 
-        // 计算天数
-        int totalDays = 1;
-        if (trip.getTimeStart() != null && trip.getTimeEnd() != null) {
-            totalDays = (int) Math.max(1, Duration.between(trip.getTimeStart(), trip.getTimeEnd()).toDays());
-            // 如果开始和结束是同一天但时间不同，按半天算
-            if (totalDays <= 0) {
-                long hours = Duration.between(trip.getTimeStart(), trip.getTimeEnd()).toHours();
-                totalDays = hours >= 4 ? 1 : 1;
-            }
-        }
+        // 计算天数（ISSUE-044）：必须与 TripService.calculateDays 同为「日历日」口径。
+        // 原实现用 Duration.toDays() 算整段时长：5/1 10:00 → 5/3 18:00 只有 2 天（正确 3 天），
+        // 5/1 22:00 → 5/2 10:00 只有 0 天（正确 2 天），回退行程会整整少一天甚至少两天。
+        // 原来补的 hours >= 4 ? 1 : 1 两个分支恒等，删掉。
+        int totalDays = TripDateUtils.planningDays(trip.getTimeStart(), trip.getTimeEnd());
 
         log.info("规划参数: city={}, totalDays={}, mentionedPlaces={}", city, totalDays, mentionedPlaces);
 

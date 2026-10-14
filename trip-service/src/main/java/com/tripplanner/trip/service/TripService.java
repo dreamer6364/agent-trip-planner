@@ -8,6 +8,7 @@ import com.tripplanner.common.response.ApiResponse;
 import com.tripplanner.common.response.Meta;
 import com.tripplanner.common.util.CityOwnershipUtils;
 import com.tripplanner.common.util.JsonUtils;
+import com.tripplanner.common.util.TripDateUtils;
 import com.tripplanner.trip.client.AuthUserClient;
 import com.tripplanner.trip.client.PlanServiceClient;
 import com.tripplanner.trip.dto.request.CreateTripRequest;
@@ -1552,11 +1553,9 @@ public class TripService {
     }
 
     /**
-     * 计算天数
+     * 计算天数（日历日口径，与内联规划共用 {@link TripDateUtils}）
      */
     private int calculateDays(LocalDateTime start, LocalDateTime end) {
-        if (start == null || end == null) return 1;
-        long days = java.time.temporal.ChronoUnit.DAYS.between(start.toLocalDate(), end.toLocalDate());
-        return (int) Math.max(1, days + 1);
+        return TripDateUtils.calculateDays(start, end);
     }
 }

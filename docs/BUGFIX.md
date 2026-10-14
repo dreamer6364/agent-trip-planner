@@ -11,6 +11,50 @@ TripForge 的所有 Bug 修复都会记录在此文件中。
 
 ---
 
+## [1.38.44] - 2026-10-14
+
+### 修复 P2 功能正确性缺陷 ISSUE-044：内联回退规划天数少算一天，且存在一行恒等的死分支
+
+- **问题描述**：`InlinePlanningService.planTrip` 用
+  `Math.max(1, Duration.between(start, end).toDays())` 计算天数 —— 这是**时长折算**，
+  而正确口径是 `TripService.calculateDays` 用的日历日
+  （`DAYS.between(start.toLocalDate(), end.toLocalDate()) + 1`，起止各算一天）。
+  5/1 10:00 → 5/3 18:00：正确 3 天，此处算出 2 天；5/1 22:00 → 5/2 10:00：正确 2 天，
+  此处算出 0 天。紧随其后的 `totalDays = hours >= 4 ? 1 : 1` 两个分支恒等，
+  不但没有修正问题，还把它伪装成"考虑过不足一天的情况"。
+- **影响**：LLM / 网络不可用走内联回退时，行程**整整少一天甚至少两天** ——
+  最后一天的所有活动（景点、餐食、交通）直接不生成。回退本就是异常路径，
+  用户看到的是"断网后行程莫名少了一天"，很难与天数算法联系起来。
+- **根因**：同一份天数口径在三个地方各自实现（trip-service 内联规划、
+  trip-service 详情统计、plan-service 本地回退），其中两处用时长折算。
+  口径分散在跨服务、跨入口的位置，改一处不会想起另一处。
+- **修复方案**：
+  1. 新增 `com.tripplanner.common.util.TripDateUtils`，统一提供日历日口径的
+     `calculateDays(LocalDateTime, LocalDateTime)` / `calculateDays(LocalDate, LocalDate)`，
+     以及规划路径专用的 `planningDays()`（日历日口径 + 截断到 `MAX_PLANNING_DAYS=60`）；
+  2. `TripService.calculateDays` 与 `InlinePlanningService.planTrip` 均改为调用它，
+     删除恒等分支与不再需要的 `Duration` 导入；
+  3. plan-service 的 `generateLocalItinerary`（原 `ceil(Duration.toHours() / 24)`）
+     与 `calcTotalDays` 一并收敛到 `TripDateUtils`，消除同文件内口径不一致。
+- **附带修掉的隐患**：规划路径的天数没有上限，而起止时间由用户提交、服务端只校验
+  非空（`CreateTripRequest` 仅 `@NotNull`）。反向验证时旧代码对"100 年后"的跨度
+  实测产出 `totalDays = 36524`，即循环生成约 3.6 万天的活动。
+  现由 `planningDays()` 截断到 60 天；统计口径仍返回真实天数，不受截断影响。
+- **验证方式**：
+  - 新增 `TripDateUtilsTest`（14 项，common-module）：跨天、跨日不足 24 小时、
+    同一天、跨月、跨年、闰年 2 月、结束早于开始、起止为 null、日期版一致性、
+    极端跨度不溢出（用 `LocalDate.MIN` → `LocalDate.MAX` 断言截断到
+    `Integer.MAX_VALUE`）、规划截断、常量自洽。
+  - 新增 `InlinePlanningDaysTest`（9 项，trip-service）：**真实调用**
+    `planTrip(Trip)`，断言 `stats.totalDays` 与"活动里 `day` 字段是否从 1
+    连续覆盖到期望天数" —— 少算一天时最后一天的活动会整个消失，
+    这是用户能直接看见的后果，比只断言统计数字更能防止回归。
+  - **反向验证**：`InlinePlanningService.java` 还原到 HEAD 后 **9 项变红 6 项**
+    （3 天算成 2 天、2 天算成 1 天、跨月跨年各少一天、无城市提示少两天、
+    大跨度未截断 36524），恢复后 23/23 全绿。
+
+---
+
 ## [1.38.43] - 2026-10-14
 
 ### 修复 P2 性能缺陷 ISSUE-043：行程列表 N+1 查询，每条行程额外查一次版本

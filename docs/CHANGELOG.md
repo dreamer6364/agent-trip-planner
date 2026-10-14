@@ -11,6 +11,26 @@ TripForge 的所有重要变更都会记录在此文件中。
 
 ---
 
+## [1.38.44] - 2026-10-14
+
+### 正确性（ISSUE-044，P2）：行程天数统一为「日历日」口径，回退规划不再少算一天
+
+- **新增公共工具 `TripDateUtils`（common-module）**：天数一律按
+  `DAYS.between(start.toLocalDate(), end.toLocalDate()) + 1` 计算（起止各算一天）。
+  此前至少三处各自实现过天数计算，其中两处用 `Duration.toDays()` /
+  `ceil(Duration.toHours() / 24)` 按时长折算，跨日但不足 24 小时的行程会少算一天。
+- **内联回退规划（`InlinePlanningService.planTrip`）**：改用统一口径。
+  5/1 10:00 → 5/3 18:00 原先算 2 天（正确 3 天），5/1 22:00 → 5/2 10:00 原先算 1 天
+  （正确 2 天）；同时删掉 `hours >= 4 ? 1 : 1` 这行两个分支恒等的死代码。
+- **plan-service 本地回退（`generateLocalItinerary`）**：与同文件的
+  `calcTotalDays` 口径不一致的问题一并修正为日历日口径，两处现均走 `TripDateUtils`。
+- **规划天数截断（新增防御）**：`TripDateUtils.planningDays()` 把按天循环展开的规划
+  天数截断到 `MAX_PLANNING_DAYS = 60`。起止时间由用户提交且服务端只校验非空，
+  未截断时一个"100 年后"的跨度会循环产出约 3.6 万天的活动直接撑爆内存
+  （反向验证里旧代码实测 `totalDays = 36524`）。统计口径不受影响，仍返回真实天数。
+
+---
+
 ## [1.38.43] - 2026-10-14
 
 ### 性能（ISSUE-043，P2）：行程列表消除 N+1 版本查询，摘要字段能不算就不算
