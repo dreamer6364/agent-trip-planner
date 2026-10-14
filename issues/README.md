@@ -49,7 +49,7 @@
 | [ISSUE-043](closed/ISSUE-043.md) | P2 | trip-service | 行程列表 N+1 查询，每条行程额外查一次版本（**已关闭**，1.38.43） |
 | [ISSUE-044](closed/ISSUE-044.md) | P2 | trip-service | 内联回退规划天数少算一天，且存在一行恒等的死分支（**已关闭**，1.38.44） |
 | [ISSUE-045](closed/ISSUE-045.md) | P2 | plan-service | 高德路线/地理编码解析在异常响应下 NPE，且 GeocodeCacheRepository 存在 ${} 注入点（**已关闭**，1.38.45） |
-| [ISSUE-046](open/ISSUE-046.md) | P2 | planning-worker | 落库活动时长可为负，且被剔除的活动仍以 0 时长写入 |
+| [ISSUE-046](closed/ISSUE-046.md) | P2 | planning-worker | 落库活动时长可为负，且被剔除的活动仍以 0 时长写入（**已关闭**，1.38.46） |
 | [ISSUE-047](open/ISSUE-047.md) | P2 | frontend-new | 令牌明文存 localStorage，401 兜底用整页硬跳转 |
 | [ISSUE-048](open/ISSUE-048.md) | P2 | frontend-new | TripForm 无日期范围与标题校验，可提交结束早于开始的空标题行程 |
 | [ISSUE-049](open/ISSUE-049.md) | P2 | frontend-new | 深色模式用组件本地 ref，与 store 不同步且不持久化 |

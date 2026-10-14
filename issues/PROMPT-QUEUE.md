@@ -49,7 +49,7 @@
 | 43 | ~~ISSUE-043~~ | P2 | trip-service | ~~行程列表 N+1 查询，每条行程额外查一次版本~~ → **已修复 1.38.43**（`loadCurrentVersions` 一次 `where id in (...)` 批量取回 + 内存映射，`listTrips`/`listPublicTrips` 各只查 1 次；批量查询显式 `select(id,stats,activities)`；活动数优先取 `stats.totalActivities`、超 512KB 跳过解析；**关键：用 `QueryWrapper` 列名常量而非 `LambdaQueryWrapper` 方法引用** —— 后者依赖 Spring 初始化的 lambda 缓存，拿不到时抛 `can not find lambda cache` 被 fail-open catch 静默吞掉、悄悄退回 N+1。附带修掉：详情路径同一版本查两次、`Map.of().get(null)` 让草稿行程列表 500、空白 versionId 也查库。新增 12 项守卫，反向验证 9/12 变红 → 恢复 12/12 全绿；全仓 756 全绿） | [归档](../closed/ISSUE-043.md) |
 | 44 | ISSUE-044 | P2 | trip-service | 内联回退规划天数少算一天，且存在一行恒等的死分支 | **已关闭 1.38.44** |
 | 45 | ISSUE-045 | P2 | plan-service | 高德路线/地理编码解析在异常响应下 NPE，且 GeocodeCacheRepository 存在 ${} 注入点 | **已关闭 1.38.45** |
-| 46 | ISSUE-046 | P2 | planning-worker | 落库活动时长可为负，且被剔除的活动仍以 0 时长写入 | [打开](prompts/ISSUE-046.md) |
+| 46 | ~~ISSUE-046~~ | P2 | planning-worker | ~~落库活动时长可为负，且被剔除的活动仍以 0 时长写入~~ → **已修复 1.38.46**（`resolveDurationMin` 时长下限 + `isPersistable` 剔除活动不落库 + `buildStats` 同口径 + `parseTimeToMinutes` 改返回 `Integer`，缺 endTime 按 durationMin 补齐；新增 22 项守卫，反向验证 14 项变红） | [归档](../closed/ISSUE-046.md) |
 | 47 | ISSUE-047 | P2 | frontend-new | 令牌明文存 localStorage，401 兜底用整页硬跳转 | [打开](prompts/ISSUE-047.md) |
 | 48 | ISSUE-048 | P2 | frontend-new | TripForm 无日期范围与标题校验，可提交结束早于开始的空标题行程 | [打开](prompts/ISSUE-048.md) |
 | 49 | ISSUE-049 | P2 | frontend-new | 深色模式用组件本地 ref，与 store 不同步且不持久化 | [打开](prompts/ISSUE-049.md) |

@@ -11,6 +11,29 @@ TripForge 的所有重要变更都会记录在此文件中。
 
 ---
 
+## [1.38.46] - 2026-10-14
+
+### 数据正确性（ISSUE-046，P2）：落库活动时长恒为正，被剔除的活动不再写库
+
+- **时长下限（`ResultPersistService`）**：`durationMin = latestMin - earliestMin` 没有任何
+  保护，时间窗一倒挂就落库负数，且 `scheduledEnd` 直接用 `latestMin`，库里出现
+  "结束早于开始"的卡片；新增 `resolveDurationMin()`，倒挂/零长时依次回退到
+  `minDurationMin` → `preferredDurationMin` → 默认 60 分钟，结束时刻改为
+  "开始 + 修正后时长"，保证 `scheduledEnd` 永不早于 `scheduledStart`。
+- **剔除活动不落库**：`mergeSolutions` 把被移除的活动标记成 `earliestMin = -1 /
+  latestMin = -1`，旧代码照写不误，只是 status 打成 `removed` —— 前端照样渲染
+  （1970 年时间戳 + 0 时长）。现在落库/统计用同一个 `isPersistable()` 口径过滤，
+  被剔除的活动直接不发往 trip-service，丢弃数量记 WARN 日志。
+- **统计口径（`buildStats`）**：`mapToLong` 直接累加差值，一条倒挂活动就能把
+  `totalDurationMin` 拉成负数；现在与落库口径一致，只统计真正落库的活动且时长非负。
+- **LLM 时间解析（`PlanningJobConsumer`）**：`parseTimeToMinutes` 解析不出就返回 0，
+  调用方分不清"真的 00:00"和"字段缺失" —— 缺 `endTime` 的活动拿到 `endMin = 0`，
+  再被"跨午夜"逻辑回绕成 `+1440`，凭空多出 15 小时。改为返回 `Integer`（缺失/非法
+  返回 `null`），缺 `endTime` 时按声明的 `durationMin` 补齐；LLM 给 0/负时长兜底成 60，
+  负的 `travelTimeMin` 归零。
+
+---
+
 ## [1.38.45] - 2026-10-14
 
 ### 健壮性/安全（ISSUE-045，P2）：外部地图 API 异常响应不再 NPE，批量缓存查询消除 SQL 注入点

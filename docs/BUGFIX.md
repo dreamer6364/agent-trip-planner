@@ -11,6 +11,45 @@ TripForge 的所有 Bug 修复都会记录在此文件中。
 
 ---
 
+## [1.38.46] - 2026-10-14
+
+### 修复 P2 数据正确性缺陷 ISSUE-046：落库活动时长可为负，被剔除的活动仍以 0 时长写入
+
+- **问题描述**：
+  1. `ResultPersistService.toActivityMap` 里 `map.put("durationMin", latestMin - earliestMin)`
+     没有下限保护，`scheduledEnd` 直接用 `latestMin`；
+  2. `IncrementalReplanner.mergeSolutions` 把被移除的活动标记成 `earliestMin = -1 /
+     latestMin = -1`，`doPersist` 仍把它们一起发往 trip-service（只把 status 打成
+     `removed`）；
+  3. `buildStats` 用 `mapToLong(a -> latestMin - earliestMin)` 累加，负值直接进统计；
+  4. `PlanningJobConsumer.parseTimeToMinutes` 缺 `endTime` 时返回 0，调用方无法与
+     真实的 "00:00" 区分。
+- **影响**：LLM 少给一个 `endTime`（这是常见的脏输出），该活动的时长就变成
+  `0 - start + 1440`——09:00 开始的活动被算成 900 分钟；倒挂的活动落库成负数，
+  前端渲染出倒序卡片，`stats.totalDurationMin` 被一条坏数据拉成负值。被剔除的活动
+  虽然标了 `removed`，仍占着数据库行与前端列表。
+- **修复方案**：
+  1. 新增 `ResultPersistService.resolveDurationMin(act)`：时间窗合法取差值；被剔除
+     （任一为 -1）返回 0；倒挂/零长依次回退 `minDurationMin` → `preferredDurationMin`
+     → `DEFAULT_DURATION_MIN`（60）。`toActivityMap` 的 `scheduledEnd` 改由
+     `earliestMin + durationMin` 推出。
+  2. 新增 `isPersistable(act)`，`doPersist` 落库前与 `buildStats` 统计前用同一口径过滤，
+     被剔除的活动不再出现在请求载荷里，丢弃数量记 WARN。
+  3. `buildStats` 四个时长累加统一走 `resolveDurationMin`，`bufferDurationMin` 不会为负。
+  4. `parseTimeToMinutes` 返回类型改 `Integer`（保留方法名），缺失/非法返回 `null`，
+     新增 `hour ∈ [0,23]`、`minute ∈ [0,59]` 范围校验；`convertLlmActivities` 中
+     `endTime` 缺失时按 `durationMin` 补齐，`durationMin <= 0` 兜底成 60，
+     `travelTimeMin` 取 `Math.max(0, ...)`。
+- **验证方式**：新增 `PlanningJobConsumerTimeParseGuardTest`（6 项，缺 endTime / 负时长 /
+  跨午夜 / 跨天 / 解析返回值）与 `ResultPersistServiceDurationGuardTest`（16 项，时长与
+  可落库判定、`toActivityMap` / `buildStats`、以及起一个 JDK `HttpServer` 假 trip-service
+  直接检查**发出去的 JSON 载荷**里每个活动 `durationMin > 0`、结束晚于开始、被剔除的
+  活动不在 `activities` 中）。反向验证：把实现语义还原到修复前，22 项中 14 项变红
+  —— 载荷里活动数 3 vs 1、`stats.totalDurationMin` 为 `-740`（应为 120）、缺 `endTime`
+  的活动 `endMin` 为 1440（应为 630）。
+
+---
+
 ## [1.38.45] - 2026-10-14
 
 ### 修复 P2 健壮性/安全缺陷 ISSUE-045：高德路线/地理编码解析在异常响应下 NPE，且 GeocodeCacheRepository 存在 ${} 注入点

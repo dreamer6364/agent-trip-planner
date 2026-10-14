@@ -495,17 +495,32 @@ public class PlanningJobConsumer {
             String startTime = (String) llmAct.getOrDefault("startTime", "");
             String endTime = (String) llmAct.getOrDefault("endTime", "");
             int durationMin = llmAct.get("durationMin") != null ? ((Number) llmAct.get("durationMin")).intValue() : 60;
+            // ISSUE-046：LLM 偶尔给 0 或负时长，会同时污染时间窗（end<start）与统计
+            if (durationMin <= 0) {
+                durationMin = ResultPersistService.DEFAULT_DURATION_MIN;
+            }
             String transport = (String) llmAct.getOrDefault("transportToNext", "");
-            int travelTime = llmAct.get("travelTimeMin") != null ? ((Number) llmAct.get("travelTimeMin")).intValue() : 0;
+            int travelTime = llmAct.get("travelTimeMin") != null
+                    ? Math.max(0, ((Number) llmAct.get("travelTimeMin")).intValue()) : 0;
             String priority = (String) llmAct.getOrDefault("priority", "recommended");
 
             int day = toDayIndex(llmAct.get("day"));
             int dayOffset = (day - 1) * ItinerarySanitizer.MINUTES_PER_DAY;
-            int startMin = dayOffset + parseTimeToMinutes(startTime) - tripStartAbsMin;
-            int endMin = dayOffset + parseTimeToMinutes(endTime) - tripStartAbsMin;
-            if (endMin < startMin) {
-                // 跨午夜（如 23:30 -> 00:30）
-                endMin += ItinerarySanitizer.MINUTES_PER_DAY;
+            Integer startPart = parseTimeToMinutes(startTime);
+            Integer endPart = parseTimeToMinutes(endTime);
+            int startMin = dayOffset + (startPart == null ? 0 : startPart) - tripStartAbsMin;
+            int endMin;
+            if (endPart != null) {
+                endMin = dayOffset + endPart - tripStartAbsMin;
+                if (endMin < startMin) {
+                    // 跨午夜（如 23:30 -> 00:30）
+                    endMin += ItinerarySanitizer.MINUTES_PER_DAY;
+                }
+            } else {
+                // ISSUE-046：缺 endTime 时旧的 parseTimeToMinutes 返回 0，
+                // 于是 endMin 被回绕成 startMin + 1440（15 小时幽灵时长）。
+                // 这里按声明时长补齐，保证 endMin > startMin。
+                endMin = startMin + durationMin;
             }
 
             double lat = 0, lng = 0;
@@ -575,16 +590,23 @@ public class PlanningJobConsumer {
         }
     }
 
-    /** "HH:mm"（或 "HH:mm:ss"）→ 当天 0 点起的分钟数；解析失败回退 0 */
-    private int parseTimeToMinutes(String timeStr) {
-        if (timeStr == null || timeStr.isEmpty()) return 0;
+    /**
+     * "HH:mm"（或 "HH:mm:ss"）→ 当天 0 点起的分钟数。
+     *
+     * <p>ISSUE-046：原来解析不出就返回 0，调用方分不清"真的 00:00"和"字段缺失"，
+     * 缺失 endTime 的活动因此拿到 endMin=0 再被跨午夜逻辑回绕成 +1440 分钟。
+     * 现在缺失/非法一律返回 {@code null}，由调用方决定兜底策略。</p>
+     */
+    Integer parseTimeToMinutes(String timeStr) {
+        if (timeStr == null || timeStr.isBlank()) return null;
         try {
             String[] parts = timeStr.split(":");
             int hour = Integer.parseInt(parts[0].trim());
             int min = parts.length > 1 ? Integer.parseInt(parts[1].trim()) : 0;
-            return Math.max(0, hour * 60 + min);
+            if (hour < 0 || hour > 23 || min < 0 || min > 59) return null;
+            return hour * 60 + min;
         } catch (Exception e) {
-            return 0;
+            return null;
         }
     }
 

@@ -43,6 +43,49 @@ public class ResultPersistService {
     private final JsonUtils jsonUtils;
 
     /**
+     * ISSUE-046：LLM 缺失 endTime 时会被解析成 0，{@code latest - earliest} 直接为负，
+     * 库里于是出现"结束早于开始"的活动卡片，buildStats 用 mapToLong 累加负值把总时长
+     * 也带成负数。时间窗倒挂/零长时按这个兜底时长补齐。
+     */
+    public static final int DEFAULT_DURATION_MIN = 60;
+
+    /**
+     * ISSUE-046：落库时长，恒为正。
+     *
+     * <p>时间窗合法时取 {@code latest - earliest}；被剔除（任一为 -1）返回 0；
+     * 倒挂或零长时依次回退到 minDurationMin → preferredDurationMin → 默认时长。</p>
+     */
+    public static int resolveDurationMin(ActivityVar act) {
+        if (act == null) {
+            return 0;
+        }
+        int start = act.getEarliestMin();
+        int end = act.getLatestMin();
+        // 被剔除的活动：mergeSolutions 会把 earliest/latest 都置 -1
+        if (start < 0 || end < 0) {
+            return 0;
+        }
+        int raw = end - start;
+        if (raw > 0) {
+            return raw;
+        }
+        if (act.getMinDurationMin() > 0) {
+            return act.getMinDurationMin();
+        }
+        if (act.getPreferredDurationMin() > 0) {
+            return act.getPreferredDurationMin();
+        }
+        return DEFAULT_DURATION_MIN;
+    }
+
+    /**
+     * 是否落库：被剔除的活动（时间窗为 -1）不写库，时长无法修正的同样丢弃。
+     */
+    public static boolean isPersistable(ActivityVar act) {
+        return act != null && act.getEarliestMin() >= 0 && resolveDurationMin(act) > 0;
+    }
+
+    /**
      * 持久化规划结果（新建版本）
      */
     public String persistResult(String tripId, String baseVersionId, String taskId, 
@@ -66,6 +109,17 @@ public class ResultPersistService {
             // 行程起始时刻 → day1 00:00 锚点（求解窗口自 day1 00:00 起算，保持 HH:mm 往返一致）
             LocalDateTime tripStart = getTripStartTime(tripId).toLocalDate().atStartOfDay();
 
+            // ISSUE-046：被剔除的活动（时间窗 -1）不再一并落库，否则前端会渲染出
+            // 1970 年/负时长的幽灵卡片，统计也会被算进去
+            List<ActivityVar> persistable = activities == null
+                    ? List.of()
+                    : activities.stream().filter(ResultPersistService::isPersistable).toList();
+            int dropped = (activities == null ? 0 : activities.size()) - persistable.size();
+            if (dropped > 0) {
+                log.warn("ISSUE-046 剔除不可落库活动: tripId={}, taskId={}, dropped={}/{}",
+                        tripId, taskId, dropped, activities == null ? 0 : activities.size());
+            }
+
             // 构建版本数据
             java.util.HashMap<String, Object> versionData = new java.util.HashMap<>();
             versionData.put("tripId", tripId);
@@ -73,10 +127,10 @@ public class ResultPersistService {
             if (targetVersionId != null) {
                 versionData.put("targetVersionId", targetVersionId);
             }
-            versionData.put("activities", activities.stream().map(a -> toActivityMap(a, tripStart)).toList());
-            versionData.put("routes", buildRoutes(activities));
+            versionData.put("activities", persistable.stream().map(a -> toActivityMap(a, tripStart)).toList());
+            versionData.put("routes", buildRoutes(persistable));
             versionData.put("conflicts", List.of());
-            versionData.put("stats", buildStats(activities));
+            versionData.put("stats", buildStats(persistable));
             // ISSUE-016：带上 taskId —— trip-service 的 createVersion 据此查找"这个任务
             // 是否已经产出过版本"，作为 Redis 幂等守卫之外的最后一道数据库级兜底
             versionData.put("solverMeta", Map.of(
@@ -136,7 +190,7 @@ public class ResultPersistService {
         }
     }
 
-    private Map<String, Object> toActivityMap(ActivityVar act, LocalDateTime tripStart) {
+    Map<String, Object> toActivityMap(ActivityVar act, LocalDateTime tripStart) {
         Map<String, Object> map = new java.util.HashMap<>();
         map.put("id", act.getId());
         map.put("seq", act.getSeq());
@@ -152,9 +206,11 @@ public class ResultPersistService {
         map.put("cost", act.getCost());
         map.put("activityType", act.getType() != null ? act.getType() : "visit");
         map.put("priority", act.getPriority() != null ? act.getPriority() : "recommended");
+        // ISSUE-046：结束时刻由"开始 + 修正后时长"推出，绝不会早于开始
+        int durationMin = resolveDurationMin(act);
         map.put("scheduledStart", toIsoTime(act.getEarliestMin(), tripStart));
-        map.put("scheduledEnd", toIsoTime(act.getLatestMin(), tripStart));
-        map.put("durationMin", act.getLatestMin() - act.getEarliestMin());
+        map.put("scheduledEnd", toIsoTime(act.getEarliestMin() + durationMin, tripStart));
+        map.put("durationMin", durationMin);
         map.put("minDuration", act.getMinDurationMin());
         map.put("maxDuration", act.getMaxDurationMin());
         map.put("status", act.getEarliestMin() >= 0 ? "scheduled" : "removed");
@@ -171,28 +227,30 @@ public class ResultPersistService {
         return List.of();
     }
 
-    private Map<String, Object> buildStats(List<ActivityVar> activities) {
-        List<ActivityVar> scheduled = activities.stream()
-                .filter(a -> a.getEarliestMin() >= 0)
+    Map<String, Object> buildStats(List<ActivityVar> activities) {
+        // ISSUE-046：过滤口径与落库口径一致（剔除 earliest<0 的活动），时长一律走
+        // resolveDurationMin，负时长不会再被累加进统计
+        List<ActivityVar> scheduled = (activities == null ? List.<ActivityVar>of() : activities).stream()
+                .filter(ResultPersistService::isPersistable)
                 .toList();
 
         long totalDuration = scheduled.stream()
-                .mapToLong(a -> a.getLatestMin() - a.getEarliestMin())
+                .mapToLong(ResultPersistService::resolveDurationMin)
                 .sum();
 
         long transitDuration = scheduled.stream()
                 .filter(a -> "transit".equals(a.getType()))
-                .mapToLong(a -> a.getLatestMin() - a.getEarliestMin())
+                .mapToLong(ResultPersistService::resolveDurationMin)
                 .sum();
 
         long visitDuration = scheduled.stream()
                 .filter(a -> "visit".equals(a.getType()))
-                .mapToLong(a -> a.getLatestMin() - a.getEarliestMin())
+                .mapToLong(ResultPersistService::resolveDurationMin)
                 .sum();
 
         long mealDuration = scheduled.stream()
                 .filter(a -> "meal".equals(a.getType()))
-                .mapToLong(a -> a.getLatestMin() - a.getEarliestMin())
+                .mapToLong(ResultPersistService::resolveDurationMin)
                 .sum();
 
         return Map.of(
