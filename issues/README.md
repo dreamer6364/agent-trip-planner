@@ -55,7 +55,7 @@
 | [ISSUE-049](closed/ISSUE-049.md) | P2 | frontend-new | 深色模式用组件本地 ref，与 store 不同步且不持久化（**已关闭**，1.38.49） |
 | [ISSUE-050](closed/ISSUE-050.md) | P2 | frontend-new | ExplorePage 与 SwapPanel 的防抖定时器未在卸载时清除（**已关闭**，1.38.50） |
 | [ISSUE-051](closed/ISSUE-051.md) | P2 | frontend-new | 通知未读数只在挂载时取一次，且列表非空后永不再刷新（**已关闭**，1.38.51） |
-| [ISSUE-052](open/ISSUE-052.md) | P2 | frontend-new | PlanningPage 已完成态承诺『3 秒后自动跳转』但该分支没有定时器 |
+| [ISSUE-052](closed/ISSUE-052.md) | P2 | frontend-new | PlanningPage 已完成态承诺『3 秒后自动跳转』但该分支没有定时器（**已关闭**，1.38.52） |
 | [ISSUE-053](open/ISSUE-053.md) | P2 | init-sql | 测试数据使用伪 BCrypt 哈希，演示账号实际无法登录 |
 | [ISSUE-054](open/ISSUE-054.md) | P2 | init-sql / 配置 | 软删除配置与实现不一致，索引脚本不可重入且存在重复索引 |
 | [ISSUE-055](open/ISSUE-055.md) | P2 | 构建 | maven-wrapper.jar 未入库，无系统 Maven 的全新克隆环境构建失败 |

@@ -11,6 +11,60 @@ TripForge 的所有 Bug 修复都会记录在此文件中。
 
 ---
 
+## [1.38.52] - 2026-10-14
+
+### ISSUE-052：PlanningPage 已完成态承诺『3 秒后自动跳转』但该分支没有定时器（P2）
+
+**问题描述**
+
+对已完成的行程重新进入 `/trips/{id}/planning`，页面显示"将在 3 秒后自动跳转..."，
+但**永远不跳转** —— 用户会误以为页面卡住。
+
+**原因分析**
+
+`PlanningPage.vue` 里有三条会进完成态的路径，各自手抄一遍状态赋值：
+
+| 路径 | 是否排跳转定时器 |
+|---|---|
+| `handleProgressMessage` 收到 `COMPLETED` | 排了（3000ms） |
+| 行程本就 `planned` / `completed`（本 issue 主犯） | **没有，只设状态就 return** |
+| 从 `getTripTasks` 恢复出的已完成任务 | **没有，只设状态就 return** |
+
+模板里那句 `{{ t('planningPage.autoRedirect', { seconds: 3 }) }}` 却是**无条件渲染**的 ——
+文案与行为分处两地，各自演进，于是承诺落空。
+
+更深一层是"两条信息不同源"：文案里的 `3` 是写死的常量，定时器里的 `3000` 是另一个
+写死的常量，谁也没法保证它们一致；而"到底有没有排定时器"这个事实，模板根本无从得知。
+
+**修复方案**
+
+1. 新增 `frontend-new/src/utils/autoRedirect.ts`（纯逻辑，不 import vue，守卫脚本可
+   把它单独打包后在 Node 里真实执行）：`createAutoRedirect(host, onTick, options)`
+   把「倒计时 → 跳转」收成一个对象，组件只有 `arm()` / `cancel()` 两个动作；
+   **剩余秒数由它回传**，模板照着渲染 —— 于是"显示几秒"与"真的会跳"在结构上不可能
+   再对不上。定时器挂在 `taskScope` 上（沿用 ISSUE-050），卸载即作废。
+2. `PlanningPage` 新增**进完成态的唯一入口 `markCompleted(versionId?)`**：置完成态、
+   把阶段推到 `SAVE_RESULT`、`stopMonitoring()`、`autoRedirect.arm()`。三条完成路径
+   （行程已完成 / 已完成任务 / 进度消息）全部改走它，"漏排定时器"这件事在结构上就
+   不再可能发生。失败分支顺带补上 `stopMonitoring()` 与错误文案。
+3. 模板改为 `v-if="autoRedirectIn !== null"` 条件渲染，秒数取自倒计时对象（真实递减
+   3 → 2 → 1）；跳转那一刻先收掉文案再跳。
+
+**验证方式**
+
+- 新增 `scripts/verify-auto-redirect.mjs`（19 项：8 行为 + 11 契约）：esbuild 打包真实
+  模块后在 Node 里**真排定时器、真等到跳转时刻过去**，断言回传序列 `3,2,1,null` 与
+  跳转次数；并覆盖"取消后不跳""取消后仍可重新 arm""已释放时既不 arm 也不跳转"
+  "每轮只挂一个定时器"等。
+- 反向验证 A：`git checkout HEAD -- PlanningPage.vue` → **红 8 项**（取证：`进完成态
+  只有一个入口 markCompleted`、`「行程已完成」分支仍在手抄完成态赋值`、`倒计时文案
+  仍是条件渲染缺失`、`卸载时没有取消倒计时`）。
+- 反向验证 B：`autoRedirect.ts` 语义退化（归零不跳转、cancel 不真取消、tick 不看存活、
+  归零判定写错）→ **红 7 项**；单独去掉 `isActive` 判定 → "组件已释放时既不 arm 也不
+  navigate"变红。
+- `npm run build`（`vue-tsc --noEmit` + vite）通过并 robocopy 同步 gateway static；
+  全仓 `mvn -B clean test` 通过。
+
 ## [1.38.51] - 2026-10-14
 
 ### ISSUE-051：通知未读数只在挂载时取一次，且列表非空后永不再刷新（P2）

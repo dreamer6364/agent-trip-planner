@@ -302,7 +302,7 @@ const TIMER_ALLOWLIST = {
   'utils/mapPerf.ts': '通用防抖工具，返回的 runner 自带 cancel()，由 TripMap 在 onUnmounted 调用',
   'components/map/TripMap.vue': '8s 超时是 Promise 内部的兜底，Promise 结算时即被丢弃，且 TripMap 已调 cancel()',
   'composables/useWebSocket.ts': '重连定时器已有 clearTimeout，且 onUnmounted 已释放',
-  'views/PlanningPage.vue': '轮询与自动跳转定时器已有 clearInterval/clearTimeout，onUnmounted 已释放',
+  'views/PlanningPage.vue': '仅剩 2s 轮询 interval（已有 clearInterval 且 onUnmounted 释放）；自动跳转定时器已改走 utils/autoRedirect + taskScope',
   'components/trip/AIPlanIntroModal.vue': '两个阶段定时器已有 clearInterval，onUnmounted 已调 stopTimers',
 }
 

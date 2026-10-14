@@ -9,6 +9,8 @@ import { planApi } from '@/api/plan'
 import { tripApi } from '@/api/trip'
 import type { PlanTaskProgress } from '@/api/types'
 import AiParseSummaryCard from '@/components/trip/AiParseSummaryCard.vue'
+import { createTaskScope } from '@/utils/taskScope'
+import { createAutoRedirect } from '@/utils/autoRedirect'
 
 const route = useRoute()
 const router = useRouter()
@@ -25,7 +27,28 @@ const variantReplan = computed(() => route.query.variant === '1' || route.query.
 const taskProgress = ref<PlanTaskProgress | null>(null)
 const pollingTimer = ref<ReturnType<typeof setInterval> | null>(null)
 const wsRef = ref<WebSocket | null>(null)
-const autoNavigateTimer = ref<ReturnType<typeof setTimeout> | null>(null)
+
+/**
+ * ISSUE-052：自动跳转改用 `utils/autoRedirect` 的倒计时对象 + taskScope。
+ *
+ * 原先是「模块级 `autoNavigateTimer` ref + 手写 setTimeout 3000」，代价是三处地方
+ * 必须各自记得 `clearTimeout`（`handleViewTrip` / `handleBackToDashboard` /
+ * `onUnmounted`），而现在只剩 `autoRedirect.cancel()` 一个出口。
+ * `autoRedirectIn` 由倒计时对象回传，模板照着它渲染 —— 于是「文案说几秒」与
+ * 「真的会跳」不可能再对不上（原状是文案无条件显示 3 秒、定时器却只在另一条
+ * 分支上排，行程本就已完成时永远不跳）。
+ */
+const navigateScope = createTaskScope()
+const autoRedirectIn = ref<number | null>(null)
+const autoRedirect = createAutoRedirect(
+  {
+    schedule: (task, delayMs) => navigateScope.schedule(task, delayMs),
+    cancel: () => navigateScope.cancel(),
+    isActive: () => navigateScope.isActive(),
+    navigate: () => router.push(`/trips/${tripId.value}`),
+  },
+  (value) => { autoRedirectIn.value = value },
+)
 const taskId = ref<string>('')
 const taskStatus = ref<'pending' | 'running' | 'completed' | 'failed'>('pending')
 const status = computed(() => taskStatus.value)
@@ -49,6 +72,24 @@ const wsBaseUrl = computed(() => {
   return `${protocol}//${window.location.host}`
 })
 
+/**
+ * ISSUE-052：进完成态的**唯一入口**。
+ *
+ * 原先每处完成分支都各自手抄一遍 `taskStatus = 'completed' / progress = 100 / ...`，
+ * 于是「排自动跳转定时器」这一句在「行程本就已完成」那条分支上被漏掉了 ——
+ * 而模板的倒计时文案是无条件渲染的，用户看到的承诺永远不兑现。
+ * 现在所有完成路径都必须经过这里，漏排定时器这件事在结构上就不可能发生。
+ */
+function markCompleted(versionId?: string): void {
+  taskStatus.value = 'completed'
+  progress.value = 100
+  stage.value = 'SAVE_RESULT'
+  stageMessage.value = t('planning.completed')
+  if (versionId) resultVersionId.value = versionId
+  stopMonitoring()
+  autoRedirect.arm()
+}
+
 async function initPlanning() {
   await tripStore.fetchTrip(tripId.value)
 
@@ -61,10 +102,7 @@ async function initPlanning() {
 
   // 非强制/非换版重规划时，已完成行程直接展示完成态
   if (!forceReplan.value && !variantReplan.value && (trip.status === 'planned' || trip.status === 'completed') && trip.latestVersion) {
-    taskStatus.value = 'completed'
-    progress.value = 100
-    stage.value = 'SAVE_RESULT'
-    resultVersionId.value = trip.latestVersion.id
+    markCompleted(trip.latestVersion.id)
     return
   }
 
@@ -99,7 +137,16 @@ async function initPlanning() {
       stageMessage.value = latestTask.message || ''
       resultVersionId.value = latestTask.resultVersionId || ''
 
-      if (latestTask.status === 'completed' || latestTask.status === 'failed') {
+      // ISSUE-052 同源：这两条分支原先也是「设完状态就 return」，
+      // 从任务列表恢复出来的完成态同样永远不跳转
+      if (latestTask.status === 'completed') {
+        markCompleted(latestTask.resultVersionId || '')
+        return
+      }
+      if (latestTask.status === 'failed') {
+        taskStatus.value = 'failed'
+        errorMessage.value = latestTask.errorMessage || t('planningPage.errorGeneric')
+        stopMonitoring()
         return
       }
 
@@ -307,15 +354,8 @@ function handleProgressMessage(msg: {
   })
 
   if (msg.type === 'COMPLETED') {
-    taskStatus.value = 'completed'
-    progress.value = 100
-    resultVersionId.value = msg.resultVersionId || ''
-    stopMonitoring()
+    markCompleted(msg.resultVersionId || '')
     tripStore.fetchTrip(tripId.value)
-
-    autoNavigateTimer.value = setTimeout(() => {
-      router.push(`/trips/${tripId.value}`)
-    }, 3000)
   } else if (msg.type === 'FAILED') {
     taskStatus.value = 'failed'
     errorMessage.value = msg.error || t('planningPage.errorGeneric')
@@ -433,18 +473,13 @@ function isStageComplete(sKey: string, currentStatus: string): boolean {
 }
 
 function handleViewTrip() {
-  if (autoNavigateTimer.value) {
-    clearTimeout(autoNavigateTimer.value)
-    autoNavigateTimer.value = null
-  }
+  // 用户自己点了：取消倒计时，别在到达行程页之后又把他推一次
+  autoRedirect.cancel()
   router.push(`/trips/${tripId.value}`)
 }
 
 function handleBackToDashboard() {
-  if (autoNavigateTimer.value) {
-    clearTimeout(autoNavigateTimer.value)
-    autoNavigateTimer.value = null
-  }
+  autoRedirect.cancel()
   router.push('/dashboard')
 }
 
@@ -474,10 +509,9 @@ onUnmounted(() => {
     clearInterval(pollingTimer.value)
     pollingTimer.value = null
   }
-  if (autoNavigateTimer.value) {
-    clearTimeout(autoNavigateTimer.value)
-    autoNavigateTimer.value = null
-  }
+  // 自动跳转：先取消倒计时（收掉文案），再释放作用域
+  autoRedirect.cancel()
+  navigateScope.dispose()
   planningStore.reset()
 })
 </script>
@@ -679,8 +713,12 @@ onUnmounted(() => {
                 </svg>
                 {{ t('planningPage.viewTrip') }}
               </button>
-              <p class="text-xs text-surface-400 dark:text-surface-500">
-                {{ t('planningPage.autoRedirect', { seconds: 3 }) }}
+              <!-- ISSUE-052：只在真的排了倒计时时才承诺跳转，秒数由倒计时对象回传 -->
+              <p
+                v-if="autoRedirectIn !== null"
+                class="text-xs text-surface-400 dark:text-surface-500"
+              >
+                {{ t('planningPage.autoRedirect', { seconds: autoRedirectIn }) }}
               </p>
             </div>
 
