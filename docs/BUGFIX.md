@@ -11,6 +11,77 @@ TripForge 的所有 Bug 修复都会记录在此文件中。
 
 ---
 
+## [1.38.56] - 2026-10-15
+
+### ISSUE-056：Client IP 完全取自客户端可控头，导致审计日志投毒与限流可绕过（P2）
+
+**问题描述**
+
+`RateLimiterConfig`、`JwtAuthenticationFilter`、`RequestLoggingFilter` 三处各手抄一份
+`getClientIp()`，都是"先取 `X-Forwarded-For` 的**第一跳**、再取 `X-Real-IP`、最后才回落
+TCP 对端"。而 `JwtAuthenticationFilter` 还会把取到的值**原样写回** `X-Forwarded-For`
+传给下游：
+
+```
+RateLimiterConfig.java:171-173      xff.split(",")[0].trim()
+JwtAuthenticationFilter.java:100    builder.header("X-Forwarded-For", getClientIp(request))
+RequestLoggingFilter.java:103-105   写进 INFO 日志的 remoteAddr
+```
+
+于是 `curl -H 'X-Forwarded-For: 1.2.3.4'` 就能污染审计日志、并让 IP 维度限流形同虚设
+（换一个头就是一个新令牌桶）。
+
+**原因分析**
+
+1. **取第一跳是最错的选择**：每一跳代理都把上一跳**追加到 XFF 的右端**，最左那一跳
+   恰恰是客户端可以任意填写、且无人复核的位置。正确做法是从右往左找第一个不在可信
+   代理列表里的条目。
+2. **缺少"谁有资格指定来源 IP"的判断**：XFF 只有在 TCP 对端是可信代理时才具备意义。
+   客户端直连网关时它纯属噪声，却享受了最高优先级。
+3. **网关把未净化的值向下游传播**，让污染沿着调用链扩散；若不传播而只是删掉，下游会
+   回落到 `remoteAddr`（= 网关地址），同样不可接受 —— 所以必须是"删掉 + 写入认定值"。
+4. 更隐蔽的是**非法字面量从未被校验**：XFF 会进 INFO 日志（日志注入）与 Redis key
+   （限流 / 登录失败计数的分桶），任何字符串都能长驱直入。
+
+**修复方案**
+
+1. 新增 `gateway/util/ClientIpResolver`：可信代理 CIDR 白名单 + 从右往左取第一个不可信跳
+   + `maxTrustDepth` 限制回溯深度 + 多同名头视为可疑 + 严格 IP 字面量校验（手写解析器，
+   不做 DNS）。默认只信任回环，部署在前置反向代理后需显式配 `TRUSTED_PROXIES`。
+2. `JwtAuthenticationFilter`：把 `X-Forwarded-For` / `X-Real-IP` 加入"客户端可伪造"
+   清单（先删），再写入网关认定结果，并新增 `X-Client-IP`；三个头同值，下游无论习惯
+   取左还是取右都拿到同一个答案。
+3. `RequestLoggingFilter` / `RateLimiterConfig`：改用注入的 resolver（缺省构造退化为
+   "只认 TCP 对端"，脱离 Spring 直接 new 也安全）。
+4. `auth-service`：`X-Client-IP` 优先；XFF 取最后一跳。
+5. `application.yml` 新增 `gateway.client-ip.*` 三个开关（含注释说明不配的后果）。
+
+**验证方式**
+
+- gateway `ClientIpResolverTest` **15 项** + `ClientIpPropagationTest` **13 项**，
+  auth-service `ClientIpResolverTest` **8 项**（含 3 条新用例）全绿。
+  行为侧：伪造 XFF 时下游头 / 日志 / 限流 key 三处都取真实 TCP 对端；前置代理可信时
+  取代理追加的那一跳；注入载荷与主机名一律被拒；两个不同伪造头的请求落到同一个令牌桶。
+- **反向验证 A**：三处使用点 + auth 解析器退回旧实现 → 网关**红 12 项**、auth **红 3 项**
+  （取证：`expected "ip:203.0.113.7:/api/trips/1" but was "ip:1.2.3.4:/api/trips/1"`、
+  `X-Forwarded-For 实际 ["1.2.3.4"]`、`spoofedLeadingHopIsIgnored expected 203.0.113.9
+  but was 1.2.3.4`）。
+- **反向验证 B**（新增文件语义退化）：取最左一跳 → 红 4；信任所有对端（`0.0.0.0/0`）
+  → 红 8（取证 `expected "203.0.113.7" but was "1.2.3.4"`）；去掉字面量校验 → 红 2。
+  恢复后 28/28 全绿。
+- **守卫自身的漏洞**：首版"去掉字面量校验"的退化居然全绿 —— 因为 XFF 只有一跳时
+  fallback 分支仍有校验兜底。补了两条"载荷写在最右一跳"的用例才真正守住（这也说明
+  反向验证不能只做一次，退化全绿时要怀疑是守卫漏了场景，而不是代码没退化）。
+
+**遗留**
+
+- IP 维度限流的 key 仍**只有 IP**：共享出口 NAT 下的正常用户会共用一个桶，而认证用户
+  理论上应叠加 userId 维度。本次只修"IP 怎么来的"，未改限流 key 语义。
+- 部署在前置反向代理后必须配 `TRUSTED_PROXIES`，否则所有来源 IP 会记成代理自己的地址
+  （视野变小但不会记成客户端指定的值）。
+
+---
+
 ## [1.38.55] - 2026-10-14
 
 ### ISSUE-055：maven-wrapper.jar 未入库，无系统 Maven 的全新克隆环境构建失败（P2）

@@ -63,6 +63,17 @@ gateway:
   # 此前网关反射任意 Origin + Allow-Credentials:true，等于对全网关闭同源策略。
   # 前端 dev 走 vite proxy、生产由本网关同源托管，都不依赖 CORS，因此默认为空
   # = 不允许任何跨域来源。确有第三方域名要调用时再显式列出。
+  # ISSUE-056：这里决定"谁能指定来源 IP"。只有 TCP 对端落在这个列表里，
+  # 网关才会去解析 X-Forwarded-For / X-Real-IP；否则一律用 TCP 对端地址。
+  # 默认值只含回环 —— 直连网关的客户端伪造 XFF 完全无效。
+  # 前置反向代理/负载均衡时把那一跳的地址配进来（或设 TRUSTED_PROXIES 环境变量）；
+  # 不配的后果是所有来源 IP 记成代理自己的地址（视野变小），但绝不会记成客户端指定的值。
+  client-ip:
+    trusted-proxies: ${TRUSTED_PROXIES:127.0.0.1/32,::1/128}
+    # 最多往左回溯多少跳：再往左的 XFF 内容已不可考，不予采信
+    max-trust-depth: ${TRUSTED_PROXY_DEPTH:2}
+    # 设为 false 则完全只用 TCP 对端（最保守）
+    trust-forwarded-headers: ${TRUST_FORWARDED_HEADERS:true}
   cors:
     allowed-origins: ${GATEWAY_CORS_ALLOWED_ORIGINS:}
 

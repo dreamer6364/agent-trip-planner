@@ -1,7 +1,10 @@
 package com.tripplanner.gateway.filter;
 
 import com.tripplanner.common.util.RequestIdUtils;
+import com.tripplanner.gateway.filter.JwtAuthenticationFilter;
+import com.tripplanner.gateway.util.ClientIpResolver;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.cloud.gateway.filter.GatewayFilterChain;
 import org.springframework.cloud.gateway.filter.GlobalFilter;
 import org.springframework.core.Ordered;
@@ -16,6 +19,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Objects;
 
 /**
  * 请求/响应日志过滤器
@@ -28,6 +32,18 @@ public class RequestLoggingFilter implements GlobalFilter, Ordered {
     private static final List<String> SENSITIVE_HEADERS = List.of(
             "authorization", "cookie", "set-cookie", "x-api-key"
     );
+
+    private final ClientIpResolver clientIpResolver;
+
+    public RequestLoggingFilter() {
+        // 缺省：只认 TCP 对端（ISSUE-056 —— 宁可记不到代理后的 IP，也不记客户端指定的）
+        this(ClientIpResolver.builder().trustForwardedHeaders(false).build());
+    }
+
+    @Autowired
+    public RequestLoggingFilter(ClientIpResolver clientIpResolver) {
+        this.clientIpResolver = Objects.requireNonNull(clientIpResolver, "clientIpResolver");
+    }
 
     @Override
     public Mono<Void> filter(ServerWebExchange exchange, GatewayFilterChain chain) {
@@ -99,12 +115,19 @@ public class RequestLoggingFilter implements GlobalFilter, Ordered {
         return sb.toString();
     }
 
+    /**
+     * 日志里的来源 IP（ISSUE-056）。
+     *
+     * <p>本过滤器跑在 {@link JwtAuthenticationFilter} 之后，XFF 通常已被净化成单值，
+     * 但仍独立解析一遍：顺序被改动、或有人绕过该过滤器时，日志不至于重新被伪造头污染。
+     */
     private String getClientIp(ServerHttpRequest request) {
-        String xff = request.getHeaders().getFirst("X-Forwarded-For");
-        if (StringUtils.hasText(xff)) {
-            return xff.split(",")[0].trim();
-        }
-        return request.getRemoteAddress() != null ? request.getRemoteAddress().getAddress().getHostAddress() : "unknown";
+        String remoteAddress = request.getRemoteAddress() != null
+                ? request.getRemoteAddress().getAddress().getHostAddress()
+                : null;
+        return clientIpResolver.resolve(remoteAddress,
+                request.getHeaders().get(JwtAuthenticationFilter.X_FORWARDED_FOR_HEADER),
+                request.getHeaders().getFirst(JwtAuthenticationFilter.X_REAL_IP_HEADER));
     }
 
     @Override

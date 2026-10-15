@@ -59,7 +59,7 @@
 | [ISSUE-053](closed/ISSUE-053.md) | P2 | init-sql | 测试数据使用伪 BCrypt 哈希，演示账号实际无法登录（**已关闭**，1.38.53） |
 | [ISSUE-054](closed/ISSUE-054.md) | P2 | init-sql / 配置 | 软删除配置与实现不一致，索引脚本不可重入且存在重复索引（**已关闭**，1.38.54） |
 | [ISSUE-055](closed/ISSUE-055.md) | P2 | 构建 | maven-wrapper.jar 未入库，无系统 Maven 的全新克隆环境构建失败（**已关闭**，1.38.55） |
-| [ISSUE-056](open/ISSUE-056.md) | P2 | gateway | Client IP 完全取自客户端可控头，导致审计日志投毒与限流可绕过 |
+| [ISSUE-056](closed/ISSUE-056.md) | P2 | gateway | Client IP 完全取自客户端可控头，导致审计日志投毒与限流可绕过（**已关闭**，1.38.56） |
 | [ISSUE-057](open/ISSUE-057.md) | P1 | plan-service | PlanEventConsumer 同类缺陷：catch 吞异常 + 无重试上限 + 无死信，null 消息体直接 NPE |
 | [ISSUE-058](open/ISSUE-058.md) | P2 | gateway | ActuatorSecurityTest 的 health 端点用例依赖真实下游，WebTestClient 默认 5s 超时下必然偶发失败，污染全仓回归结果 |
 

@@ -1,6 +1,8 @@
 package com.tripplanner.gateway.config;
 
+import com.tripplanner.gateway.util.ClientIpResolver;
 import io.github.resilience4j.ratelimiter.RateLimiterRegistry;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.cloud.gateway.filter.ratelimit.KeyResolver;
@@ -167,15 +169,29 @@ public class RateLimiterConfig {
         return RateLimiterRegistry.of(defaultConfig);
     }
 
+    /**
+     * ISSUE-056：此前这里手抄了一份"取 XFF 第一跳"的解析 —— 第一跳恰恰是客户端能任意
+     * 填写的值，换一个头就是新的令牌桶，IP 维度限流形同虚设。
+     * 现在统一走 {@link ClientIpResolver}：只有 TCP 对端落在可信代理网段时才看转发头。
+     *
+     * <p>Setter 注入而非构造注入：本类在单测里被直接 {@code new RateLimiterConfig()}，
+     * 字段不能是 null —— 因此给一个最保守的默认值（只认 TCP 对端），由 Spring 覆盖。</p>
+     */
+    private ClientIpResolver clientIpResolver = ClientIpResolver.builder().trustForwardedHeaders(false).build();
+
+    @Autowired(required = false)
+    public void setClientIpResolver(ClientIpResolver clientIpResolver) {
+        if (clientIpResolver != null) {
+            this.clientIpResolver = clientIpResolver;
+        }
+    }
+
     private String getClientIp(org.springframework.http.server.reactive.ServerHttpRequest request) {
-        String xff = request.getHeaders().getFirst("X-Forwarded-For");
-        if (xff != null && !xff.isEmpty()) {
-            return xff.split(",")[0].trim();
-        }
-        String realIp = request.getHeaders().getFirst("X-Real-IP");
-        if (realIp != null && !realIp.isEmpty()) {
-            return realIp;
-        }
-        return request.getRemoteAddress() != null ? request.getRemoteAddress().getAddress().getHostAddress() : "unknown";
+        String remoteAddress = request.getRemoteAddress() != null
+                ? request.getRemoteAddress().getAddress().getHostAddress()
+                : null;
+        return clientIpResolver.resolve(remoteAddress,
+                request.getHeaders().get("X-Forwarded-For"),
+                request.getHeaders().getFirst("X-Real-IP"));
     }
 }

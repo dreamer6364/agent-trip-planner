@@ -11,6 +11,28 @@ TripForge 的所有重要变更都会记录在此文件中。
 
 ---
 
+## [1.38.56] - 2026-10-15
+
+### 修复（ISSUE-056，P2）：来源 IP 不再由客户端说了算
+
+- **新增 `gateway/util/ClientIpResolver`**（不可变、零框架依赖）：只有 TCP 对端落在
+  `gateway.client-ip.trusted-proxies`（默认只含回环）时才解析 `X-Forwarded-For` /
+  `X-Real-IP`；解析时**从右往左找第一个不可信的跳**（追加语义下最右才是代理亲眼所见），
+  最多回溯 `max-trust-depth` 跳；多个同名 XFF 头视为可疑、整条不采信；所有入参按 IP
+  字面量校验，非法值直接丢弃 —— 既防日志注入，也防 Redis key 投毒。
+  **刻意不用 `InetAddress.getByName`**（遇到非字面量会做 DNS 查询，会阻塞 reactor 线程）。
+- **三个使用点统一接入**：`JwtAuthenticationFilter`（先删后写，把认定结果写进
+  `X-Forwarded-For` / `X-Real-IP` / 新增的 `X-Client-IP`，下游不会因头缺失回落到
+  网关地址而把所有人算进同一个桶）、`RequestLoggingFilter`（日志 `remoteAddr`）、
+  `RateLimiterConfig`（限流 key）。
+- **`auth-service` 的 `ClientIpResolver` 同步加固**：优先读网关写入的 `X-Client-IP`；
+  XFF 由"取第一跳"改为"取最后一跳"（第一跳正是客户端任意填写的位置），纵深防御绕过
+  网关直连的情形。
+- 新增守卫 28 项（gateway：`ClientIpResolverTest` 15 + `ClientIpPropagationTest` 13，
+  含"契约：网关源码里不再有手写的取 XFF 第一跳"）；auth-service 既有用例同步更新并补 3 条。
+
+---
+
 ## [1.38.55] - 2026-10-14
 
 ### 修复（ISSUE-055，P2）：构建引导 jar 入库 + 补上 mvnw 入口

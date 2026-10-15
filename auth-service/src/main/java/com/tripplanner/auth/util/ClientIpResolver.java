@@ -4,21 +4,33 @@ import jakarta.servlet.http.HttpServletRequest;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * 解析登录请求来源 IP（ISSUE-024, 1.38.24）。
+ * 解析登录请求来源 IP（ISSUE-024, 1.38.24；ISSUE-056 加固）。
  *
- * <p>网关 {@code JwtAuthenticationFilter} 会把最外层客户端 IP 写进 {@code X-Forwarded-For}
- * （多跳时形如 {@code "clientIp, proxy1, proxy2"}），这里只取第一跳。
- * 取不到时依次回落 {@code X-Real-IP} → {@code remoteAddr} → {@code "unknown"}。</p>
+ * <p>取值顺序：</p>
+ * <ol>
+ *   <li>{@code X-Client-IP}：网关新增的"认定结果"头，由 {@code JwtAuthenticationFilter}
+ *       按可信代理链解析后写入，客户端伪造的同名头已在网关被剥离；</li>
+ *   <li>{@code X-Forwarded-For} 的<b>最后一跳</b>（ISSUE-056：此前取第一跳）——
+ *       每次代理追加到<b>右端</b>，最左那一跳是客户端可以任意填写的值。网关现在会把
+ *       XFF 覆写成单值，但绕过网关直连本服务时仍可能收到多跳链条，因此这里同步改为
+ *       取最右：那是最近的代理亲眼所见，伪造空间最小；</li>
+ *   <li>{@code X-Real-IP} → {@code remoteAddr} → {@code "unknown"}。</li>
+ * </ol>
  *
  * <p>注意：该值只用于<b>失败计数分桶</b>，不做鉴权决策，
- * 因此伪造头只能让攻击者把自己的计数挪到别的桶里（等于自己承担更严的锁定），
- * 不会放过别人的。</p>
+ * 因此伪造头至多让攻击者把计数挪到别的桶里；本类的作用是让这种挪动尽可能困难，
+ * 并且不让非法字符串被拼进 Redis key。</p>
  */
 @Slf4j
 public final class ClientIpResolver {
 
     /** 取不到来源 IP 时的兜底值，保证 Redis key 始终可构造 */
     public static final String UNKNOWN = "unknown";
+
+    /** 网关认定的客户端 IP（ISSUE-056 新增，{@code JwtAuthenticationFilter} 写入） */
+    public static final String CLIENT_IP_HEADER = "X-Client-IP";
+    private static final String XFF_HEADER = "X-Forwarded-For";
+    private static final String REAL_IP_HEADER = "X-Real-IP";
 
     private ClientIpResolver() {
     }
@@ -27,11 +39,17 @@ public final class ClientIpResolver {
         if (request == null) {
             return UNKNOWN;
         }
-        String ip = firstForwardedHop(request.getHeader("X-Forwarded-For"));
+        // 1) 网关认定结果优先（该头由网关写入，客户端传来的已在网关被剥离）
+        String gatewayClientIp = normalizeIpLiteral(request.getHeader(CLIENT_IP_HEADER));
+        if (gatewayClientIp != null) {
+            return gatewayClientIp;
+        }
+        // 2) XFF 取最后一跳：最右才是最近的代理亲眼所见
+        String ip = lastForwardedHop(request.getHeader(XFF_HEADER));
         if (ip != null) {
             return ip;
         }
-        String realIp = trimToNull(request.getHeader("X-Real-IP"));
+        String realIp = trimToNull(request.getHeader(REAL_IP_HEADER));
         if (realIp != null) {
             return normalizeIpLiteral(realIp);
         }
@@ -43,16 +61,19 @@ public final class ClientIpResolver {
     }
 
     /**
-     * {@code "client, proxy1, proxy2"} → {@code "client"}；单值即自身。
-     * 空串、纯空白、以及形如 {@code ","} 的脏值一律视为未取到。
+     * {@code "client, proxy1, proxy2"} → {@code "proxy2"}；单值即自身。
+     *
+     * <p>ISSUE-056 之前取第一跳，而第一跳正是客户端能任意填写的位置。取最右一跳是
+     * 追加语义下唯一可考的部分。空串、纯空白、以及形如 {@code ","} 的脏值一律视为未取到。</p>
      */
-    private static String firstForwardedHop(String header) {
+    private static String lastForwardedHop(String header) {
         String raw = trimToNull(header);
         if (raw == null) {
             return null;
         }
-        for (String hop : raw.split(",")) {
-            String candidate = normalizeIpLiteral(trimToNull(hop));
+        String[] hops = raw.split(",");
+        for (int i = hops.length - 1; i >= 0; i--) {
+            String candidate = normalizeIpLiteral(trimToNull(hops[i]));
             if (candidate != null) {
                 return candidate;
             }

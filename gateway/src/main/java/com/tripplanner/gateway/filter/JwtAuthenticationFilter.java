@@ -1,8 +1,9 @@
 package com.tripplanner.gateway.filter;
 
 import com.tripplanner.common.util.RequestIdUtils;
-import lombok.RequiredArgsConstructor;
+import com.tripplanner.gateway.util.ClientIpResolver;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.cloud.gateway.filter.GatewayFilterChain;
 import org.springframework.cloud.gateway.filter.GlobalFilter;
 import org.springframework.core.Ordered;
@@ -16,6 +17,7 @@ import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
 
 import java.util.List;
+import java.util.Objects;
 import java.util.stream.Collectors;
 
 /**
@@ -37,10 +39,7 @@ import java.util.stream.Collectors;
  */
 @Slf4j
 @Component
-@RequiredArgsConstructor
 public class JwtAuthenticationFilter implements GlobalFilter, Ordered {
-
-    private final ReactiveJwtDecoder jwtDecoder;
 
     private static final String AUTH_HEADER = HttpHeaders.AUTHORIZATION;
     private static final String BEARER_PREFIX = "Bearer ";
@@ -53,9 +52,32 @@ public class JwtAuthenticationFilter implements GlobalFilter, Ordered {
     /** 网关 → 下游的内部令牌头（真实值由 RouteConfig 各路由注入） */
     public static final String INTERNAL_TOKEN_HEADER = "X-Internal-Token";
 
+    /** 来源 IP 相关的转发头（ISSUE-056） */
+    public static final String X_FORWARDED_FOR_HEADER = "X-Forwarded-For";
+    public static final String X_REAL_IP_HEADER = "X-Real-IP";
+    /** 网关认定结果专用的头，下游应优先读它而不是再解析一遍 XFF */
+    public static final String CLIENT_IP_HEADER = "X-Client-IP";
+
     /** 客户端可伪造、必须在注入前剥离的头 */
     private static final List<String> CLIENT_SPOOFABLE_HEADERS = List.of(
-            USER_ID_HEADER, USER_ROLES_HEADER, USER_EMAIL_HEADER, USER_NAME_HEADER, INTERNAL_TOKEN_HEADER);
+            USER_ID_HEADER, USER_ROLES_HEADER, USER_EMAIL_HEADER, USER_NAME_HEADER, INTERNAL_TOKEN_HEADER,
+            // ISSUE-056：这两个头此前被"原样透传+覆写"，等于让客户端给下游指定来源 IP。
+            // 现在一律先删再写，下游拿到的只能是网关自己解析出的那个值。
+            X_FORWARDED_FOR_HEADER, X_REAL_IP_HEADER);
+
+    private final ReactiveJwtDecoder jwtDecoder;
+    private final ClientIpResolver clientIpResolver;
+
+    /** 无 resolver 时退化成"只认 TCP 对端"，保证脱离 Spring 直接 new 也安全 */
+    public JwtAuthenticationFilter(ReactiveJwtDecoder jwtDecoder) {
+        this(jwtDecoder, ClientIpResolver.builder().trustForwardedHeaders(false).build());
+    }
+
+    @Autowired
+    public JwtAuthenticationFilter(ReactiveJwtDecoder jwtDecoder, ClientIpResolver clientIpResolver) {
+        this.jwtDecoder = jwtDecoder;
+        this.clientIpResolver = Objects.requireNonNull(clientIpResolver, "clientIpResolver");
+    }
 
     @Override
     public Mono<Void> filter(ServerWebExchange exchange, GatewayFilterChain chain) {
@@ -94,15 +116,32 @@ public class JwtAuthenticationFilter implements GlobalFilter, Ordered {
     }
 
     /**
-     * 补齐透传头：X-Forwarded-For / X-Gateway-Time / Authorization
+     * 补齐透传头：X-Forwarded-For / X-Client-IP / X-Gateway-Time / Authorization
+     *
+     * <p>ISSUE-056：来源 IP 头是<b>先删后写</b>（{@link #CLIENT_SPOOFABLE_HEADERS} 已 remove），
+     * 写入的是网关按"可信代理链"解析出的结果，且 XFF 与 X-Real-IP 都写成同一个值 ——
+     * 这样无论下游用"第一跳""最后一跳"还是 X-Real-IP，得到的都是同一个可信答案，
+     * 不会出现"某服务按缺失的头回落到 remoteAddr（= 网关地址），把所有人算进同一个桶"。
      */
     private void applyCommonHeaders(ServerHttpRequest.Builder builder, ServerHttpRequest request) {
-        builder.header("X-Forwarded-For", getClientIp(request));
+        String clientIp = resolveClientIp(request);
+        builder.header(X_FORWARDED_FOR_HEADER, clientIp);
+        builder.header(X_REAL_IP_HEADER, clientIp);
+        builder.header(CLIENT_IP_HEADER, clientIp);
         builder.header("X-Gateway-Time", String.valueOf(System.currentTimeMillis()));
         String authHeader = request.getHeaders().getFirst(AUTH_HEADER);
         if (StringUtils.hasText(authHeader)) {
             builder.header(AUTH_HEADER, authHeader);
         }
+    }
+
+    private String resolveClientIp(ServerHttpRequest request) {
+        String remoteAddress = request.getRemoteAddress() != null
+                ? request.getRemoteAddress().getAddress().getHostAddress()
+                : null;
+        return clientIpResolver.resolve(remoteAddress,
+                request.getHeaders().get(X_FORWARDED_FOR_HEADER),
+                request.getHeaders().getFirst(X_REAL_IP_HEADER));
     }
 
     /**
@@ -144,18 +183,6 @@ public class JwtAuthenticationFilter implements GlobalFilter, Ordered {
     private String stringClaim(Jwt jwt, String claim) {
         Object value = jwt.getClaim(claim);
         return (value instanceof String s && StringUtils.hasText(s)) ? s : null;
-    }
-
-    private String getClientIp(ServerHttpRequest request) {
-        String xff = request.getHeaders().getFirst("X-Forwarded-For");
-        if (StringUtils.hasText(xff)) {
-            return xff.split(",")[0].trim();
-        }
-        String realIp = request.getHeaders().getFirst("X-Real-IP");
-        if (StringUtils.hasText(realIp)) {
-            return realIp;
-        }
-        return request.getRemoteAddress() != null ? request.getRemoteAddress().getAddress().getHostAddress() : "unknown";
     }
 
     @Override
