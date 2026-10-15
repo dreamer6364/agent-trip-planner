@@ -11,6 +11,80 @@ TripForge 的所有 Bug 修复都会记录在此文件中。
 
 ---
 
+## [1.38.57] - 2026-10-15
+
+### ISSUE-057：plan-service 事件/任务消费「catch 吞异常 + 无重试上限 + 无死信」（P1）
+
+**问题描述**
+
+与 ISSUE-029 完全同类的缺陷，只是换了个服务。ISSUE-029 按 issue 原文范围只修了
+planning-worker 与 notification-service，掌管 `planning_tasks` 状态机的 plan-service
+仍是原样：
+
+```
+PlanEventConsumer.java:62-66
+  } catch (Exception e) {
+      log.error("处理规划事件失败: {}", e.getMessage(), e);
+      // 不 ack，让 Kafka 重试        ← 没有上限，也没有死信
+  }
+PlanEventConsumer.java:44   switch (eventType)  // null → NPE，被上面的 catch 吞掉
+PlanEventConsumer.java:73   job.get("taskId")   // job 为 null → NPE
+```
+
+而 `KafkaConsumerConfig` 里两个容器工厂都是自己 `new` 出来的，**没有配任何错误处理器**。
+
+**原因分析**
+
+1. **"让 Kafka 重试"是一句空话**：容器默认的重投没有次数上限，一条毒丸消息会把整个
+   分区堵死（该分区后续所有任务一起卡住）；而异常被吞掉后 offset 悬空，重平衡后又被
+   捞一次，然后不了了之。两种下场都没有死信，消息等于消失。
+2. **定义了 bean 不等于装上容器**：本服务的 `kafkaListenerContainerFactory` 与 Boot
+   自动配置的工厂同名，自动配置会退让；而 Boot 只会把 `CommonErrorHandler` bean 装配到
+   **它自己造的**工厂上。自定义工厂必须手动 `setCommonErrorHandler` —— 这正是"配了一整套
+   死信却仍然无声无息"的典型成因。
+3. **结构性坏消息被当成抖动**：反序列化失败（value 为 null）、`eventType` 缺失这类错误
+   重投一万次还是同一句报错，却要走完三次退避才进死信，白白占用分区。
+4. **只消费不生产，就没有死信可投**：本服务此前没有任何生产者配置。
+
+**修复方案**
+
+1. `KafkaConsumerConfig` 新增 `producerFactory` / `kafkaTemplate` /
+   `deadLetterPublishingRecoverer` / `kafkaCommonErrorHandler`，退避与死信命名复用
+   common-module 的 `KafkaRetryBackOff` / `KafkaDlqTopics`（不再各写一份）；
+   逐条消息的退避判定抽成公开的 `retryBackOffFunction()` 以便单测。
+2. 两个容器工厂（主 + geo）都显式 `setCommonErrorHandler(kafkaCommonErrorHandler)`。
+3. 消费端 `catch` 改为「记录后原样抛出」；事件体为 null/空、`eventType` 缺失、`taskId`
+   缺失 → 抛 `NonRetryableMessageException`，一步进死信。
+4. `handlePlanningJob` 先判空再取字段。
+5. `bootstrapServers` 改为优先读 `spring.kafka.bootstrap-servers`（yml 里实际配的那份）。
+
+**验证方式**
+
+- 正向守卫 20 项全绿：配置侧 11 项 + 消费端 9 项（含 5 项回归）。
+- 反向验证 A（消费端退回 HEAD 旧实现）→ **红 6 项**：
+  `nullEvent` / `emptyEvent` / `nullEventType` / `missingTaskId` /
+  `retryableFailure_isRethrown` / `nullJob`。
+- 反向验证 B（配置类语义退化）：
+
+  | 退化 | 红 | 取证 |
+  |---|---|---|
+  | 两个工厂不装配错误处理器 | 2 | `mainFactoryCarriesErrorHandler` / `geoFactoryCarriesErrorHandler` |
+  | 忽略不可重试标记，一律退避 | 2 | `nonRetryableGoesStraightToDlq` / `handlerUsesOurBackOffFunction` |
+  | 死信主题名不套 `.DLT` | 3 | `dlqDestinationKeepsTopicAndPartition` / `jobTopicAlsoHasDlq` / `publishesToDeadLetterTopic` |
+  | 重试次数不设上限（改 99） | 4 | `retryBackOffIsBounded` / `retryBackOffIsExponential` / `retryableUsesBoundedBackOff` / `handlerUsesOurBackOffFunction` |
+
+- 恢复后 25/25 全绿；全仓 `mvn -B clean test` **BUILD SUCCESS**。
+
+**一个值得记的坑**：spring-kafka 3.x 移除了 `SimpleKafkaListenerEndpoint`，
+`DefaultErrorHandler` 也没有 `getBackOffFunction()` 这类 getter。想断言"错误处理器真的
+装到了容器上"，可行的办法是用 `mock(KafkaListenerEndpoint.class)`（给 `getTopics()` 与
+`getConcurrency()` 打桩）交给工厂 `createListenerContainer(...)` 造一个真实容器，再断言
+`container.getCommonErrorHandler()` —— 而"退避函数是不是真挂上了"只能取
+`FailedRecordProcessor#userBackOffFunction` 字段后**重新判一遍同样的消息**，
+比对象身份比较更有说服力。
+
+---
+
 ## [1.38.56] - 2026-10-15
 
 ### ISSUE-056：Client IP 完全取自客户端可控头，导致审计日志投毒与限流可绕过（P2）

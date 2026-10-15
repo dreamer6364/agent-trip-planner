@@ -11,6 +11,33 @@ TripForge 的所有重要变更都会记录在此文件中。
 
 ---
 
+## [1.38.57] - 2026-10-15
+
+### 修复（ISSUE-057，P1）：plan-service 的消费失败不再无声无息（补上 ISSUE-029 漏掉的一环）
+
+- **新增容器级错误处理**：`plan-service/.../config/KafkaConsumerConfig` 现在定义
+  `CommonErrorHandler` bean（`DefaultErrorHandler` + `DeadLetterPublishingRecoverer`），
+  退避与死信命名复用 common-module 的 `KafkaRetryBackOff` / `KafkaDlqTopics`，
+  与 planning-worker、notification-service 完全同口径；同时补上本服务原先完全没有的
+  生产者配置（`acks=all` + 重试），否则连投递死信的能力都不存在。
+- **两个容器工厂都显式装配错误处理器**：本服务的工厂是自己 `new` 的（名字与 Boot 自动
+  配置同名，自动配置会退让），而 Boot **只会把 `CommonErrorHandler` 装到它自己造的工厂上**
+  —— 不手动 `setCommonErrorHandler`，上面那一整套死信配置只是看起来齐了。
+- **消费端不再吞异常**：`PlanEventConsumer` 的 `catch` 由「只打一行日志 + 注释写着让 Kafka
+  重试」改为记录后原样抛出，由容器决定退避重投（最多 `kafka.retry.max-retries` 次）
+  还是投递 `planning.events.DLT` / `planning.jobs.DLT`。
+- **结构性坏消息一步进死信**：事件体为 null/空（反序列化失败）、`eventType` 缺失、
+  `taskId` 缺失 → 抛 `NonRetryableMessageException`，不再白白重投三次；
+  `handlePlanningJob` 先判空再取字段（原先 `job` 为 null 时 `job.get("taskId")` 直接 NPE）。
+- **顺带修掉一处配置错位**：消费端此前读 `kafka.bootstrap-servers`，而 yml 里配的是
+  `spring.kafka.bootstrap-servers` —— 该 key 从未存在，地址一直落在兜底值上。
+  现在优先取 yml 里那份，死信才投得到真实集群。
+- 新增守卫 20 项：`plan-service/.../config/KafkaConsumerConfigTest` 11 项（重试上限、
+  退避曲线、不可重试零等待、死信主题命名与真实投递、**容器工厂确实装配了错误处理器**）、
+  `PlanEventConsumerErrorHandlingTest` 9 项（含 5 项回归）。
+
+---
+
 ## [1.38.56] - 2026-10-15
 
 ### 修复（ISSUE-056，P2）：来源 IP 不再由客户端说了算

@@ -49,6 +49,16 @@ spring:
       ack-mode: manual_immediate
       concurrency: 3
 
+# ISSUE-057：消费失败的重试上限与退避（与 planning-worker、notification-service 同口径）。
+# 不写就用 KafkaConsumerConfig 里的默认值（3 次指数退避），写出来是为了让运维
+# 一眼看见这个开关存在 —— 修复前本服务没有上限也没有死信，失败消息直接消失。
+kafka:
+  retry:
+    max-retries: ${KAFKA_RETRY_MAX_RETRIES:3}
+    initial-interval-ms: ${KAFKA_RETRY_INITIAL_INTERVAL_MS:1000}
+    multiplier: ${KAFKA_RETRY_MULTIPLIER:2.0}
+    max-interval-ms: ${KAFKA_RETRY_MAX_INTERVAL_MS:30000}
+
   jackson:
     default-property-inclusion: non_null
     serialization:
