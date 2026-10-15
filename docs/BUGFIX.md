@@ -11,7 +11,96 @@ TripForge 的所有 Bug 修复都会记录在此文件中。
 
 ---
 
-## [1.38.57] - 2026-10-15
+## [1.38.58] - 2026-10-15
+
+### ISSUE-058：ActuatorSecurityTest 的 health 用例依赖真实下游，撞穿 WebTestClient 默认 5s 超时（P2）
+
+**问题描述**
+
+`gateway/src/test/java/com/tripplanner/gateway/config/ActuatorSecurityTest.java:139`
+（`healthEndpoint_adminShouldSeeDetails`）用 `WebTestClient` 阻塞调用 `/actuator/health`，
+没有设置显式超时，吃的是默认的 5 秒。而该端点在测试上下文里会去探测真实依赖：
+
+```
+全仓 mvn -B clean test 连续两次：822 项中 821 通过、1 error
+ActuatorSecurityTest.healthEndpoint_adminShouldSeeDetails:139 ? IllegalState
+  Timeout on blocking read for 5000000000 NANOSECONDS
+    at reactor.core.publisher.BlockingSingleSubscriber.blockingGet(...)
+    at ...DefaultWebTestClient$DefaultRequestBodyUriSpec.exchange(...)
+```
+
+**原因分析**
+
+1. **health 端点是"会出 JVM"的**：本上下文里它会把 Redis、磁盘、SSL、服务发现全探一遍
+   （实测注册表：`redis` / `diskSpace` / `ssl` / `ping` / `refreshScope` /
+   `discoveryComposite` / `reactiveDiscoveryClients`）。本机装有 Redis 时一切正常，
+   一旦 Docker 没起或换到 CI，探测就要等连接失败才返回，5 秒很容易被撞穿。
+2. **同一个类里还有第二条外溢路径**：`/api/trips` 会真的转发到未启动的下游，而主配置
+   写的是 `connect-timeout: 10000` + `response-timeout: 300s`。本机实测一次 TCP 连接尝试
+   约 0.5 秒到 2.2 秒（`localhost` 还要先试 `::1`），全仓负载高时这一项本身就实测到过 4008ms。
+3. **5 秒是隐式默认值**：`@AutoConfigureWebTestClient` 只负责注入客户端，并不放宽超时；
+   用例里没有任何一行提示"这个请求可能在等外部依赖"。于是失败现象是
+   `Timeout on blocking read`，指向 reactor，与真正的原因（探 Redis / 连下游）隔了三层。
+4. **代价不只是"红一次"**：它让全仓回归结果失去可信度 —— 每次都要人工分辨这个红是不是
+   自己改出来的，长期下来会让人对回归结果麻木。这正是必须修而不是"多跑几次"的理由。
+
+**修复方案**
+
+1. 测试上下文切断两条外溢路径（写在 `@SpringBootTest(properties = ...)` 里，就地可见）：
+   - `management.health.defaults.enabled=false` 关掉全部默认健康指示器；
+   - 服务发现的两个合成指示器不吃 `management.health.*` 开关（实测关不掉），改从发现能力
+     本身关：`spring.cloud.discovery.enabled=false`；
+   - `spring.cloud.gateway.httpclient.connect-timeout=500` +
+     `response-timeout=1s`，让业务转发快速失败。
+2. **补一个确定性替身组件**，而不是"把组件全删了"：关掉真实指示器后，用一个瞬间返回的
+   `HealthIndicator`（`healthIsolationProbe`）顶上。`show-details=when_authorized` 的区分度
+   因此仍然真实存在 —— 匿名响应里没有 `components`、没有组件名，ADMIN 响应里两者都有。
+   TC-08/TC-09 的断言也据此从"不含 `redis`"改成"不含/含有替身组件名"，比原来更贴近要点。
+3. **显式放宽响应超时**：`@AutoConfigureWebTestClient(timeout = ...)` 这个名字看着就该干
+   这件事，但在 Boot 3.5.16 里**没有人消费它** —— `SpringBootWebTestClientBuilderCustomizer`
+   有 `setTimeout(Duration)`，而 `WebTestClientAutoConfiguration` 造它时并不调用
+   （反编译求证：`webTestClient(...)` 只把 customizer 列表依次 `customize`）。可用的是
+   自己提供 `WebTestClientBuilderCustomizer` bean，把 `responseTimeout` 设为 30 秒。
+4. 新增守卫 `ActuatorHealthIsolationTest`（4 项），反射读取上面那些声明并套到真实上下文：
+   - TC-01 health 注册表里不得出现任何外部指示器（`redis`/`diskSpace`/`ssl`/`ping`/
+     `refreshScope`/`discoveryComposite`/`reactiveDiscoveryClients`）；
+   - TC-02 两条逃逸路径都必须有开关（缺一条就是漏一条）；
+   - TC-03 替身组件与显式超时都还在，且超时必须宽于 5 秒默认值；
+   - TC-04 health 请求 < 2s 且匿名响应不含组件明细。
+
+**验证方式**
+
+- 正向守卫 14 项全绿：`ActuatorHealthIsolationTest` 4 项 + `ActuatorSecurityTest` 10 项；
+  gateway 全模块 107 项全绿。`ActuatorSecurityTest` 单类耗时 **11.96s → 6.08s**。
+- 反向验证 A（`git checkout HEAD -- ActuatorSecurityTest.java`）→ **红 3 项**：
+  `healthRegistryHasNoExternalIndicator`（外部指示器回来了）/`bothEscapePathsAreDeclared`
+  （没有任何开关）/`permissionSemanticsSurviveIsolation`（没有内嵌配置类）。
+  守卫全程用反射读取，因此还原后**仍能编译**、能列出红的清单（对比 ISSUE-057：直接引用
+  新增成员会变成"编译失败"，什么也列不出来）。
+- 反向验证 B（语义退化）：
+
+  | 退化 | 红 | 取证 |
+  |---|---|---|
+  | 留着服务发现的两个合成指示器 | 1 | `healthRegistryHasNoExternalIndicator` |
+  | 恢复默认 health 指示器（Redis/磁盘/SSL 全探） | 2 | `bothEscapePathsAreDeclared` / `healthRegistryHasNoExternalIndicator` |
+  | 显式超时从 30s 缩到 3s | 1 | `permissionSemanticsSurviveIsolation` |
+  | 删掉替身 health 组件 | 1 | `permissionSemanticsSurviveIsolation` |
+
+- 恢复后 14/14 全绿；全仓 `mvn -B clean test` **BUILD SUCCESS**。
+
+**两个值得记的点**
+
+1. `management.health.discovery-composite.enabled=false` /
+   `management.health.reactive-discovery-clients.enabled=false` **不起作用**（实测两个指示器
+   仍在注册表里）—— 这类合成指示器由 Spring Cloud 的发现能力条件控制，得关
+   `spring.cloud.discovery.enabled`。判断"某个关掉指示器的属性到底管不管用"，只能把注册表
+   打出来看，不能照着属性名想当然。
+2. 反向验证 A 之所以能保留，是因为守卫**全部走反射**：一旦守卫直接引用
+   `ActuatorSecurityTest.RESPONSE_TIMEOUT` 之类的成员，"还原 HEAD"就会退化成编译失败。
+   这是"新增 API 为主"的文件做 A 级验证的正确姿势。
+
+---
+
 
 ### ISSUE-057：plan-service 事件/任务消费「catch 吞异常 + 无重试上限 + 无死信」（P1）
 

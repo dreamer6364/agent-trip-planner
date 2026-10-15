@@ -11,6 +11,30 @@ TripForge 的所有重要变更都会记录在此文件中。
 
 ---
 
+## [1.38.58] - 2026-10-15
+
+### 修复（ISSUE-058，P2）：让 gateway 的 actuator 权限用例与外部依赖解耦，终结"全仓红一次、人工分辨一次"
+
+- **切断 health 端点的外溢探测**：`ActuatorSecurityTest` 所在的测试上下文关掉
+  `management.health.defaults.enabled` 与 `spring.cloud.discovery.enabled` —— 该端点默认会把
+  Redis、磁盘、SSL、服务发现全探一遍，依赖不可达时要等连接失败才返回（本机实测单次连接
+  尝试 ~0.5s，`localhost` 还要先试 `::1`），而 `WebTestClient` 默认只给 5 秒。
+- **补一个确定性替身组件**：关掉真实指示器后，用一个瞬间返回的 `HealthIndicator`
+  （`healthIsolationProbe`）替代，`show-details=when_authorized` 的区分度仍在 —— 匿名响应
+  里没有 `components`，ADMIN 响应里有 —— 被测语义没有被"删干净"。
+- **业务转发改为快速失败**：`/api/trips` 会真的转发到未启动的下游，主配置连接超时 10s、
+  响应超时 300s，光这一条就能撞穿 5 秒。测试上下文把二者收紧到 500ms / 1s。
+- **显式放宽响应超时**：`@AutoConfigureWebTestClient(timeout = ...)` 在 Boot 3.5 里**没有人消费**
+  （`SpringBootWebTestClientBuilderCustomizer#setTimeout` 找不到调用方），故改用
+  `WebTestClientBuilderCustomizer` bean 把 `responseTimeout` 设为 30 秒作为兜底。
+- **新增守卫 `ActuatorHealthIsolationTest`（4 项）**：反射读取上述声明并套到真实上下文，断言
+  health 注册表里不存在任何外部指示器、两条逃逸路径都有开关、替身组件与显式超时都还在、
+  health 请求 < 2s 且匿名响应不含组件明细。
+- 效果：`ActuatorSecurityTest` 单类耗时从 11.96s 降到 6.08s，且不再受本机 Redis 起没起、
+  下游起没起影响。
+
+---
+
 ## [1.38.57] - 2026-10-15
 
 ### 修复（ISSUE-057，P1）：plan-service 的消费失败不再无声无息（补上 ISSUE-029 漏掉的一环）
