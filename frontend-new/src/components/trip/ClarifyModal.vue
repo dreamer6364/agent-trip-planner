@@ -1,44 +1,36 @@
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { planApi } from '@/api/plan'
-import type { ClarifyAnswer, ClarifyCandidate, ClarifyQuestion } from '@/api/types'
+import UIModal from '@/components/ui/UIModal.vue'
+import type { ClarifyAnswer, ClarifyCandidate, ClarifyQuestion, ClarifyResponse } from '@/api/types'
 import {
-  buildClarifyRequest,
-  composeRawInput,
   freeTextsOf,
   hasAnythingToApply,
   isSelected,
   mergeAnswers,
-  nextExclude,
   poiMatchedCount,
   selectedNames,
   toggleSelection,
 } from '@/utils/clarifySelection'
 
 const props = defineProps<{
-  /** 当前需求描述（点推荐时作为 rawInput 送出；应用结果时由本组件回写） */
-  description: string
-  city?: string
-  timeStart?: string
-  timeEnd?: string
-  transportMode?: string
-  pace?: string
-  disabled?: boolean
+  /** 是否打开弹窗 */
+  open: boolean
+  /** 后端澄清结果（点“开始规划”时由父组件拉取后传入） */
+  response: ClarifyResponse | null
 }>()
 
 const emit = defineEmits<{
-  /** 把勾选与补充写回需求描述 */
-  apply: [text: string]
+  /** 确认并规划：把勾选与补充回传给父级，由父级合成进规划请求 */
+  confirm: [payload: { pickedNames: string[]; extras: string[] }]
+  /** 跳过澄清，直接规划（不强制选择） */
+  skip: []
+  /** 关闭（X / 遮罩）：取消本次规划，不提交 */
+  close: []
 }>()
 
 const { t } = useI18n()
 
-const loading = ref(false)
-const failed = ref('')
-
-const round = ref(1)
-const exclude = ref<string[]>([])
 const candidates = ref<ClarifyCandidate[]>([])
 const questions = ref<ClarifyQuestion[]>([])
 const summary = ref('')
@@ -49,62 +41,28 @@ const missingSlots = ref<string[]>([])
 const selected = ref<ClarifyCandidate[]>([])
 const answers = ref<ClarifyAnswer[]>([])
 
-const hasRun = computed(() => candidates.value.length > 0 || questions.value.length > 0)
+const hasData = computed(() => candidates.value.length > 0 || questions.value.length > 0)
 const pickedNames = computed(() => selectedNames(selected.value))
 const extras = computed(() => freeTextsOf(answers.value))
 const canApply = computed(() => hasAnythingToApply(pickedNames.value, extras.value))
 const matchedCount = computed(() => poiMatchedCount(candidates.value))
 
-const labels = computed(() => ({
-  selected: t('clarify.composeSelected'),
-  extra: t('clarify.composeExtra'),
-}))
-
-/** 换一批：把本轮展示过的全部名字纳入排除，并清空展示区（已勾选的保留在 selected 里） */
-async function reshuffle() {
-  if (loading.value || !hasRun.value) return
-  exclude.value = nextExclude(candidates.value, exclude.value)
-  await run()
-}
-
-async function run() {
-  if (loading.value || !props.description.trim()) return
-  loading.value = true
-  failed.value = ''
-  try {
-    const payload = buildClarifyRequest({
-      rawInput: props.description,
-      city: props.city,
-      timeStart: props.timeStart,
-      timeEnd: props.timeEnd,
-      transportMode: props.transportMode,
-      pace: props.pace,
-      round: round.value,
-      selected: selected.value,
-      answers: answers.value,
-      exclude: exclude.value,
-      limit: 6,
-    })
-    const res = await planApi.clarify(payload)
-    // 后端 success=false 表示连降级都没有候选：如实提示，不展示空面板
-    if (res && res.success === false) {
-      failed.value = res.notice || t('clarify.errors.empty')
-      candidates.value = []
-      questions.value = []
-      return
-    }
+/** 弹窗打开时，用传入的 response 初始化选择态 */
+watch(
+  () => [props.open, props.response] as const,
+  ([open]) => {
+    if (!open) return
+    const res = props.response
     candidates.value = Array.isArray(res?.candidates) ? res.candidates : []
     questions.value = Array.isArray(res?.questions) ? res.questions : []
     summary.value = res?.summary || ''
     fallback.value = !!res?.fallback
     missingSlots.value = Array.isArray(res?.missingSlots) ? res.missingSlots : []
-    round.value = (res?.round || round.value) + 1
-  } catch (e: unknown) {
-    failed.value = e instanceof Error ? e.message : t('clarify.errors.general')
-  } finally {
-    loading.value = false
-  }
-}
+    selected.value = []
+    answers.value = []
+  },
+  { immediate: true }
+)
 
 function toggle(candidate: ClarifyCandidate) {
   selected.value = toggleSelection(selected.value, candidate)
@@ -133,56 +91,38 @@ function answerOf(q: ClarifyQuestion): ClarifyAnswer | undefined {
   return answers.value.find((a) => ((a.questionId || '').trim() || (a.prompt || '').trim()) === key)
 }
 
-/** 把勾选与补充写回父级的描述框 */
-function applyToDescription() {
-  if (!canApply.value) return
-  const text = composeRawInput(props.description, pickedNames.value, extras.value, labels.value)
-  emit('apply', text)
+function handleConfirm() {
+  emit('confirm', { pickedNames: pickedNames.value, extras: extras.value })
 }
 
-/** 换城市/换日期后上一轮的候选就没意义了，重置以免用户拿旧结果去规划 */
-watch(
-  () => [props.city, props.timeStart, props.timeEnd],
-  () => {
-    if (!hasRun.value) return
-    candidates.value = []
-    questions.value = []
-    summary.value = ''
-    missingSlots.value = []
-    exclude.value = []
-    round.value = 1
-  }
-)
+function handleSkip() {
+  emit('skip')
+}
 
-defineExpose({ run, reshuffle })
+function handleClose() {
+  emit('close')
+}
 </script>
 
 <template>
-  <div class="space-y-3">
-    <!-- 触发区 -->
-    <div class="flex items-center justify-between gap-3">
-      <p class="text-xs text-surface-500 dark:text-surface-400">
-        {{ t('clarify.hint') }}
-      </p>
-      <button
-        type="button"
-        :disabled="disabled || loading || !description.trim()"
-        class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium
-               bg-gradient-to-r from-brand-500 to-accent-500 text-white
-               hover:opacity-90 disabled:opacity-40 disabled:cursor-not-allowed transition-opacity"
-        @click="run"
-      >
-        <i :class="loading ? 'ri-loader-4-line animate-spin' : 'ri-magic-line'"></i>
-        {{ loading ? t('clarify.running') : hasRun ? t('clarify.rerun') : t('clarify.start') }}
-      </button>
-    </div>
+  <UIModal :open="open" size="lg" @close="handleClose">
+    <template #header>
+      <div class="flex items-center gap-3">
+        <div
+          class="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-brand-500 to-accent-500 shadow-lg shadow-brand-500/25"
+        >
+          <i class="ri-question-answer-line text-lg text-white"></i>
+        </div>
+        <div>
+          <h3 class="text-lg font-semibold text-surface-900 dark:text-white">
+            {{ t('clarify.modalTitle') }}
+          </h3>
+          <p class="text-xs text-surface-400">{{ t('clarify.modalSubtitle') }}</p>
+        </div>
+      </div>
+    </template>
 
-    <!-- 失败 -->
-    <p v-if="failed" class="text-xs text-red-600 dark:text-red-400">
-      <i class="ri-error-warning-line mr-1"></i>{{ failed }}
-    </p>
-
-    <div v-if="hasRun && !failed" class="rounded-xl border border-surface-200 dark:border-surface-700 p-4 space-y-4">
+    <div v-if="hasData" class="space-y-4">
       <!-- 降级提示：功能还在，但候选质量下降，必须让用户知道 -->
       <p v-if="fallback" class="text-xs text-amber-600 dark:text-amber-400">
         <i class="ri-information-line mr-1"></i>{{ t('clarify.fallbackNotice') }}
@@ -195,7 +135,7 @@ defineExpose({ run, reshuffle })
       </p>
 
       <!-- 候选卡片：多选 -->
-      <div class="space-y-2">
+      <div v-if="candidates.length" class="space-y-2">
         <div class="flex items-center justify-between">
           <h4 class="text-sm font-semibold text-surface-800 dark:text-surface-200">
             {{ t('clarify.candidatesTitle') }}
@@ -203,14 +143,6 @@ defineExpose({ run, reshuffle })
               {{ t('clarify.multiSelectHint') }}
             </span>
           </h4>
-          <button
-            type="button"
-            :disabled="loading"
-            class="text-xs text-brand-600 dark:text-brand-400 hover:underline disabled:opacity-40"
-            @click="reshuffle"
-          >
-            <i class="ri-refresh-line mr-1"></i>{{ t('clarify.reshuffle') }}
-          </button>
         </div>
 
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -239,7 +171,6 @@ defineExpose({ run, reshuffle })
               <span v-if="c.durationMin">{{ c.durationMin }}{{ t('clarify.minutesUnit') }}</span>
               <span v-if="c.rating"><i class="ri-star-fill text-amber-400"></i>{{ c.rating }}</span>
               <span v-if="c.address" class="truncate max-w-[10rem]">{{ c.address }}</span>
-              <!-- 没匹配到坐标的候选不做地图展示：避免把用户导航到不存在的点 -->
               <span v-if="!c.poiMatched" class="text-amber-600 dark:text-amber-400">
                 {{ t('clarify.unverified') }}
               </span>
@@ -282,21 +213,23 @@ defineExpose({ run, reshuffle })
           />
         </div>
       </div>
-
-      <!-- 应用 -->
-      <div class="flex items-center justify-between gap-3 pt-1">
-        <span class="text-xs text-surface-500 dark:text-surface-400">
-          {{ t('clarify.appliedCount', { count: pickedNames.length }) }}
-        </span>
-        <button
-          type="button"
-          :disabled="!canApply"
-          class="px-3 py-1.5 rounded-lg text-xs font-medium bg-brand-600 text-white hover:bg-brand-700 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
-          @click="applyToDescription"
-        >
-          {{ t('clarify.apply') }}
-        </button>
-      </div>
     </div>
-  </div>
+
+    <template #footer>
+      <span class="mr-auto text-xs text-surface-400">
+        {{ t('clarify.appliedCount', { count: pickedNames.length }) }}
+      </span>
+      <button class="btn-ghost px-4 py-2.5 text-sm" @click="handleSkip">
+        {{ t('clarify.skipAndPlan') }}
+      </button>
+      <button
+        class="btn-primary px-4 py-2.5 text-sm"
+        :disabled="!canApply"
+        @click="handleConfirm"
+      >
+        <i class="ri-sparkling-line"></i>
+        {{ t('clarify.confirmAndPlan') }}
+      </button>
+    </template>
+  </UIModal>
 </template>

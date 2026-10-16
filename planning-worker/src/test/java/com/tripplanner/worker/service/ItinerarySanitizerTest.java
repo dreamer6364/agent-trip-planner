@@ -58,6 +58,21 @@ class ItinerarySanitizerTest {
     }
 
     @Test
+    @DisplayName("同一天内近义同名也要去重：「西湖」与「西湖风景区」是同一个人去的同一个湖")
+    void shouldDedupeNearDuplicateNamesWithinSameDay() {
+        List<ActivityVar> acts = List.of(visit("西湖", 9 * 60, 120), visit("西湖风景区", 14 * 60, 120));
+
+        List<ActivityVar> result = sanitizer.sanitize(List.of(raw(1), raw(1)), acts);
+
+        long lakeMentions = result.stream()
+                .filter(a -> "西湖".equals(a.getName()) || "西湖风景区".equals(a.getName()))
+                .count();
+        assertThat(lakeMentions).isEqualTo(1); // 修复前是 2（只做了原始 trim 比较）
+        assertThat(names(result)).contains("西湖");
+        assertThat(names(result)).doesNotContain("西湖风景区");
+    }
+
+    @Test
     @DisplayName("不同天的同名景点不算重复（第 1 天与第 2 天各去一次是合理行程）")
     void shouldKeepSameNameAcrossDays() {
         List<ActivityVar> acts = List.of(visit("故宫", 9 * 60, 120), visit("故宫", 20 * 60, 60));

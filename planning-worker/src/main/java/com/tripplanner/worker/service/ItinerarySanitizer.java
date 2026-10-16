@@ -1,5 +1,6 @@
 package com.tripplanner.worker.service;
 
+import com.tripplanner.common.util.NameNormalizer;
 import com.tripplanner.worker.solver.model.ActivityVar;
 import com.tripplanner.worker.util.ActivityIds;
 import lombok.extern.slf4j.Slf4j;
@@ -130,7 +131,8 @@ public class ItinerarySanitizer {
         Set<String> seen = new HashSet<>();
         List<DayAct> kept = new ArrayList<>();
         for (DayAct da : acts) {
-            String key = da.day() + "#" + normalize(da.act().getName());
+            // 归一化比较（剥行政后缀）：同天里"西湖"与"西湖风景区"视为同一处，合并掉
+            String key = da.day() + "#" + NameNormalizer.normalizeName(da.act().getName());
             if (seen.add(key)) {
                 kept.add(da);
             } else {
@@ -309,10 +311,6 @@ public class ItinerarySanitizer {
     private static int minuteOfDay(int minutes) {
         int m = minutes % MINUTES_PER_DAY;
         return m < 0 ? m + MINUTES_PER_DAY : m;
-    }
-
-    private static String normalize(String name) {
-        return name == null ? "" : name.trim();
     }
 
     private static int toInt(Object v, int fallback) {

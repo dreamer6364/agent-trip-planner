@@ -2,6 +2,7 @@ package com.tripplanner.plan.agent.clarify;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.tripplanner.common.util.NameNormalizer;
 import com.tripplanner.plan.dto.request.ClarifyAnswer;
 import com.tripplanner.plan.dto.request.ClarifyRequest;
 import com.tripplanner.plan.dto.response.ClarifyCandidate;
@@ -361,28 +362,47 @@ public final class ClarifySupport {
     /**
      * 名称归一化，用于"是不是同一个地方"的比较。
      *
-     * <p>只剥**不改变地点身份**的行政后缀（"西湖风景区"和"西湖"是同一个湖），
-     * 不剥"公园/湿地/博物馆"这类有实义的词 —— 否则"中山公园"会被并进"中山"，
-     * 一条真候选就这么被误杀了。同理也不做包含关系匹配：
-     * "博物馆"是"中国丝绸博物馆"的子串，但两者不是同一个地方。
+     * <p>口径统一下沉到 {@link com.tripplanner.common.util.NameNormalizer}，
+     * 与行程落库前的清洗（{@code ItinerarySanitizer}）共用同一套规则，
+     * 避免"弹窗里没去重、进了行程却因为字面不同又排一次"的漂移。
      */
     public static String normalizeName(String name) {
-        if (name == null) {
-            return "";
-        }
-        String s = name.trim().replaceAll("[\\s\\u3000]+", "");
-        for (String suffix : IDENTITY_NEUTRAL_SUFFIXES) {
-            if (s.length() > suffix.length() + 1 && s.endsWith(suffix)) {
-                s = s.substring(0, s.length() - suffix.length());
-                break;
-            }
-        }
-        return s.toLowerCase(java.util.Locale.ROOT);
+        return NameNormalizer.normalizeName(name);
     }
 
-    /** 剥掉后不改变地点身份的后缀；顺序由长到短，先匹配先剥 */
-    private static final List<String> IDENTITY_NEUTRAL_SUFFIXES = List.of(
-            "风景名胜区", "旅游度假区", "旅游风景区", "风景区", "旅游区", "名胜区", "景区");
+    /**
+     * 把"用户描述里已经点名过的景点"从候选里剔除。
+     *
+     * <p>用户写"我想去西湖和故宫"，澄清若再把西湖/故宫当候选列一遍就是废话，
+     * 而且会让用户误以为还能再选一次、最终行程里排重。比较走归一化：
+     * 描述里写"西湖"，候选"西湖风景区"也一并剔掉（两者是同一个人去的同一个湖）。
+     *
+     * @param input    候选（可为 null）
+     * @param rawInput 用户原始描述（空则原样返回，不剔除）
+     * @return 剔除已点名景点后的列表
+     */
+    public static List<ClarifyCandidate> excludeMentionedByText(List<ClarifyCandidate> input, String rawInput) {
+        List<ClarifyCandidate> out = new ArrayList<>();
+        if (input == null) {
+            return out;
+        }
+        if (blank(rawInput)) {
+            return new ArrayList<>(input);
+        }
+        String haystack = normalizeName(rawInput);
+        for (ClarifyCandidate c : input) {
+            if (c == null || blank(c.getName())) {
+                continue;
+            }
+            String key = normalizeName(c.getName());
+            // 过短的 key（如单字）容易在长描述里误命中，放过
+            if (key.length() >= 2 && haystack.contains(key)) {
+                continue;
+            }
+            out.add(c);
+        }
+        return out;
+    }
 
     /**
      * 用高德 POI 结果回填候选的坐标/地址/评分/时长。

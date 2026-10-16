@@ -11,6 +11,17 @@ TripForge 的所有重要变更都会记录在此文件中。
 
 ---
 
+## [1.40.0] - 2026-10-16
+
+### 完善：功能 1「规划时模糊语言筛选」改为自动弹窗 + 景点去重
+
+把 v1.39.0 的内联澄清面板换成"规划时自动弹窗"的交互（用户原话：换一种表达）：点「开始规划」时先调后端 `/api/agent/clarify` 检测模糊语言，有歧义才弹出选择框（多选候选景点 + 答偏好问题 + 自由补充），确认后把勾选与补充**合成进需求描述并继续规划**；描述清晰或无候选时直接规划、不弹窗。旧的手动「开始澄清 / 应用」内联面板（`ClarifyPanel.vue`）已删除。
+
+- **候选剔除已点名景点**：后端 `ClarifySupport.excludeMentionedByText` 用归一化比较，描述里写了"西湖"则候选"西湖风景区"一并剔掉，避免废话候选与最终行程里重复排期。
+- **去重口径统一下沉**：新增 `common-module` 的 `NameNormalizer.normalizeName`（只剥不改地点身份的行政后缀），`ClarifySupport` 与 `planning-worker` 的 `ItinerarySanitizer` 共用同一规则 —— 最终行程里「西湖」与「西湖风景区」同天视为同一处合并（修复原先 `raw name.trim()` 字面比较漏掉近义同名的问题）。
+- **守卫**：`ClarifySupportTest` 新增 TC-24（描述已点名剔除）、`ItinerarySanitizerTest` 新增近义同名同天去重用例；前端 `scripts/verify-clarify-selection.mjs` 契约测试从 `ClarifyPanel` 切到 `ClarifyModal` 与新集成点（25 项全过）。
+- **两级反向验证**：A 级还原 `ItinerarySanitizer` 到 HEAD → 近义去重用例如实变红；B 级 `excludeMentionedByText` 退化成空操作 → TC-24 如实变红。
+
 ## [1.39.1] - 2026-10-16
 
 ### 修复：依赖版本线混装导致 6 个服务 jar 启动即崩（ISSUE-059）

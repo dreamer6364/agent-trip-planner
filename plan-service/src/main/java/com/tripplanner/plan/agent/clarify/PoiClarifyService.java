@@ -144,6 +144,11 @@ public class PoiClarifyService {
             }
         }
 
+        // ---- 6) 剔除用户描述里已经点名过的景点（"我想去西湖"不必再把西湖列一遍） ----
+        if (!candidates.isEmpty()) {
+            candidates = ClarifySupport.excludeMentionedByText(candidates, request.getRawInput());
+        }
+
         if (candidates.isEmpty()) {
             response.setSuccess(false);
             response.setFallback(true);

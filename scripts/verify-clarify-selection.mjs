@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * v1.39.0 校验脚本：模糊需求澄清（功能 1）的选择与合成行为。
+ * v1.40.0 校验脚本：模糊需求澄清（功能 1）「规划时自动弹窗」的选择与合成行为。
  *
  * 沿用 ISSUE-047 ~ 058 的两段式写法：
  *
@@ -228,50 +228,53 @@ await check('不可用的候选（无名字）会被剔除', () => {
 
 // ------------------------------------------------------------------ 契约测试
 
-const panelPath = 'components/trip/ClarifyPanel.vue'
+const modalPath = 'components/trip/ClarifyModal.vue'
 const formPath = 'components/trip/TripForm.vue'
 const apiPath = 'api/plan.ts'
 
-await check('面板通过 /api/agent/clarify 调后端澄清接口', async () => {
+await check('点「开始规划」时表单直接调 /api/agent/clarify 检测模糊语言', async () => {
   const api = read(apiPath)
   assert(/\/api\/agent\/clarify/.test(api), 'api/plan.ts 未定义 clarify 端点')
-  const panel = read(panelPath)
-  assert(/planApi\.clarify\(/.test(panel), '面板没有真的调用 planApi.clarify')
+  const form = read(formPath)
+  assert(/planApi\.clarify\(/.test(form), 'TripForm 未在 handleSubmit 调用 planApi.clarify')
   return '端点与调用对得上'
 })
 
-await check('「应用到描述」真的把结果写回表单的 rawInput（不是只发了个事件没人接）', () => {
-  const panel = read(panelPath)
-  assert(/emit\(\s*'apply'/.test(panel), '面板未 emit apply')
+await check('后端返回为空（success=false 或无候选）时不弹窗，直接规划（不卡住用户）', () => {
   const form = read(formPath)
-  assert(/@apply=/.test(form), 'TripForm 未监听 apply 事件')
-  assert(/form\.rawInput\s*=\s*text/.test(form), 'TripForm 收到 apply 后没有写回 form.rawInput')
-  return '闭环完整：勾选 → 合成 → 写回描述'
+  // 关键结构：打开弹窗前必须确认 candidates 真的非空；否则（success=false / 无候选）
+  // 要能一路走到 emit('submit') 直接规划，不能卡住用户。
+  assert(/res\.success\s*!==\s*false/.test(form), 'TripForm 没有对 success 做判断')
+  assert(/Array\.isArray\(res\.candidates\)\s*&&\s*res\.candidates\.length\s*>\s*0/.test(form),
+    '打开弹窗前必须确认 candidates 非空（空结果不应弹窗）')
+  assert(/clarifyOpen\.value\s*=\s*true/.test(form), '有候选时才能打开弹窗')
+  assert(/emit\(\s*'submit'/.test(form), '无论是否弹窗，都应能走到提交规划')
+  return '空结果直接放行'
 })
 
-await check('换一批走 reshuffle，且真的把展示过的名字并入 exclude', () => {
-  const panel = read(panelPath)
-  assert(/nextExclude\(/.test(panel), '面板未使用 nextExclude')
-  assert(/exclude\.value\s*=\s*nextExclude\(candidates\.value, exclude\.value\)/.test(panel),
-    '换一批没有累积排除名单（只传了当前批次会漏掉历史批次）')
-  return '换一批语义正确'
+await check('确认选择后真的把勾选+补充合成进需求描述并继续规划（不是只发了个事件没人接）', () => {
+  const modal = read(modalPath)
+  assert(/emit\(\s*'confirm'/.test(modal), '弹窗未 emit confirm')
+  const form = read(formPath)
+  assert(/@confirm="handleClarifyConfirm"/.test(form), 'TripForm 未监听 confirm 事件')
+  assert(/composeRawInput\(/.test(form), 'handleClarifyConfirm 未调用 composeRawInput 合成描述')
+  assert(/emit\(\s*'submit'/.test(form), '合成后未真的提交规划')
+  return '闭环完整：勾选 → 合成 → 写回描述 → 提交规划'
 })
 
-await check('后端返回 success=false 时不展示空面板，而是如实提示', () => {
-  const panel = read(panelPath)
-  // 只匹配"存在 success === false 这段文本"是不够的：写成 `if (false && res.success === false)`
-  // 同样含这段文本，但分支已经被短路掉了。必须确认这一行没有被短路。
-  const lines = panel.split('\n').filter((l) => /res\.success\s*===\s*false/.test(l))
-  assert(lines.length > 0, '面板没有处理 success=false')
-  const alive = lines.filter((l) => !/^\s*\/\//.test(l) && !/false\s*&&/.test(l))
-  assert(alive.length > 0, `success=false 分支被短路了：${lines.join(' | ')}`)
-  assert(/candidates\.value\s*=\s*\[\]/.test(panel), '失败时应清空候选而不是留着上一批')
-  return '失败可见且分支未被短路'
+await check('跳过/关闭弹窗也要继续规划，不能把用户卡在弹窗里', () => {
+  const modal = read(modalPath)
+  assert(/emit\(\s*'skip'/.test(modal), '弹窗未 emit skip')
+  assert(/emit\(\s*'close'/.test(modal), '弹窗未 emit close')
+  const form = read(formPath)
+  assert(/handleClarifySkip/.test(form), 'TripForm 未处理 skip')
+  assert(/handleClarifyClose/.test(form), 'TripForm 未处理 close')
+  return '跳过/关闭均有去处'
 })
 
 await check('降级（fallback）必须让用户看见，不能静默给出质量更低的候选', () => {
-  const panel = read(panelPath)
-  assert(/fallback/.test(panel), '面板未处理 fallback 标记')
+  const modal = read(modalPath)
+  assert(/fallback/.test(modal), '弹窗未处理 fallback 标记')
   const zh = JSON.parse(readFileSync(resolve(src, 'i18n/zh-CN.json'), 'utf8'))
   const en = JSON.parse(readFileSync(resolve(src, 'i18n/en-US.json'), 'utf8'))
   assert(zh?.clarify?.fallbackNotice, 'zh-CN 缺少 clarify.fallbackNotice')
@@ -279,26 +282,25 @@ await check('降级（fallback）必须让用户看见，不能静默给出质�
   return '降级有提示且双语齐备'
 })
 
-await check('未核实位置的候选不展示地图入口（避免把用户导航到不存在的点）', () => {
-  const panel = read(panelPath)
-  assert(/c\.poiMatched/.test(panel), '面板未区分 poiMatched')
-  assert(!/v-if="c\.lat"/.test(panel) || /!c\.poiMatched/.test(panel),
-    '有坐标但未核实的候选不应无条件展示地图入口')
+await check('未核实位置的候选不展示为已核实（避免把用户导航到不存在的点）', () => {
+  const modal = read(modalPath)
+  assert(/c\.poiMatched/.test(modal), '弹窗未区分 poiMatched')
+  assert(/unverified/.test(modal), '未核实候选没有"位置待核实"标记')
   return '按 poiMatched 分流'
 })
 
 await check('澄清问题的自由补充输入框存在（「进一步补充」的核心入口）', () => {
-  const panel = read(panelPath)
-  assert(/freeTextPlaceholder/.test(panel), '面板没有自由补充输入框')
-  assert(/@input="setFreeText/.test(panel), '自由补充没有真的写回答案')
+  const modal = read(modalPath)
+  assert(/freeTextPlaceholder/.test(modal), '弹窗没有自由补充输入框')
+  assert(/@input="setFreeText/.test(modal), '自由补充没有真的写回答案')
   return '可自由补充'
 })
 
-await check('i18n 双语键齐全（面板用到的每个键都要有中英两版）', () => {
+await check('i18n 双语键齐全（弹窗与表单用到的每个键都要有中英两版）', () => {
   const zh = JSON.parse(readFileSync(resolve(src, 'i18n/zh-CN.json'), 'utf8'))
   const en = JSON.parse(readFileSync(resolve(src, 'i18n/en-US.json'), 'utf8'))
-  const need = ['hint', 'start', 'running', 'rerun', 'reshuffle', 'candidatesTitle',
-    'multiSelectHint', 'questionsTitle', 'freeTextPlaceholder', 'apply',
+  const need = ['modalTitle', 'modalSubtitle', 'clarifying', 'confirmAndPlan', 'skipAndPlan',
+    'candidatesTitle', 'multiSelectHint', 'questionsTitle', 'freeTextPlaceholder',
     'appliedCount', 'matchedCount', 'unverified', 'fallbackNotice', 'missing',
     'composeSelected', 'composeExtra', 'minutesUnit']
   for (const k of need) {
@@ -312,10 +314,11 @@ await check('i18n 双语键齐全（面板用到的每个键都要有中英两�
   return `${need.length} 个键双语齐备`
 })
 
-await check('澄清面板已挂到创建行程表单里（功能可达）', () => {
+await check('澄清弹窗已挂到创建行程表单里（功能可达）', () => {
   const form = read(formPath)
-  assert(/ClarifyPanel/.test(form), 'TripForm 未引入 ClarifyPanel')
-  assert(/import ClarifyPanel from/.test(form), 'TripForm 未 import ClarifyPanel')
+  assert(/ClarifyModal/.test(form), 'TripForm 未引入 ClarifyModal')
+  assert(/import ClarifyModal from/.test(form), 'TripForm 未 import ClarifyModal')
+  assert(/<ClarifyModal/.test(form), 'TripForm 模板未挂载 ClarifyModal')
   return '已集成'
 })
 
@@ -332,9 +335,20 @@ await check('澄清不生成行程（与 /plan-itinerary 职责分离）', () =>
   return '职责清晰：只做收敛'
 })
 
+await check('景点去重：ItinerarySanitizer 与 ClarifySupport 共用 common-module 的归一化口径', () => {
+  const san = readFileSync(resolve(root, 'planning-worker/src/main/java/com/tripplanner/worker/service/ItinerarySanitizer.java'), 'utf8')
+  assert(/NameNormalizer/.test(san), 'ItinerarySanitizer 未使用共享 NameNormalizer')
+  const support = readFileSync(resolve(root, 'plan-service/src/main/java/com/tripplanner/plan/agent/clarify/ClarifySupport.java'), 'utf8')
+  assert(/NameNormalizer/.test(support), 'ClarifySupport 未使用共享 NameNormalizer')
+  assert(/excludeMentionedByText/.test(support), 'ClarifySupport 未剔除描述中已点名的候选')
+  const norm = readFileSync(resolve(root, 'common-module/src/main/java/com/tripplanner/common/util/NameNormalizer.java'), 'utf8')
+  assert(/normalizeName/.test(norm), 'common-module 缺少 NameNormalizer.normalizeName')
+  return '去重口径统一在 common-module'
+})
+
 // ---------- 汇总 ----------
 const failed = results.filter((r) => !r.ok)
-console.log('\nv1.39.0 · 模糊需求澄清（功能1）校验\n' + '='.repeat(64))
+console.log('\nv1.40.0 · 模糊需求澄清（功能1）校验\n' + '='.repeat(64))
 for (const r of results) {
   console.log(`${r.ok ? '  PASS' : '✗ FAIL'}  ${r.name}`)
   if (!r.ok) console.log(`        ↳ ${r.detail}`)

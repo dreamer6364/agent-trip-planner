@@ -289,6 +289,32 @@ class ClarifySupportTest {
         assertThat(ClarifySupport.dedupeExclude(input, List.of(), 2)).hasSize(2);
     }
 
+    // ------------------------------------------------------------------ 已点名剔除
+
+    @Test
+    @DisplayName("TC-24 描述里已点名的景点从候选剔除（「西湖」能剔掉候选「西湖风景区」）")
+    void excludesCandidatesMentionedInRawInput() {
+        List<ClarifyCandidate> input = List.of(
+                candidate("西湖风景区"), candidate("灵隐寺"), candidate("西溪湿地"));
+
+        List<ClarifyCandidate> out = ClarifySupport.excludeMentionedByText(input, "我想去西湖，再逛逛");
+
+        assertThat(out).extracting(ClarifyCandidate::getName)
+                .containsExactly("灵隐寺", "西溪湿地");
+        assertThat(out).extracting(ClarifyCandidate::getName).doesNotContain("西湖风景区");
+    }
+
+    @Test
+    @DisplayName("TC-24b 描述里没提的候选不被误杀；空描述原样返回（不剔）")
+    void keepsUnmentionedAndBlankInput() {
+        List<ClarifyCandidate> input = List.of(candidate("故宫"), candidate("长城"));
+
+        assertThat(ClarifySupport.excludeMentionedByText(input, "杭州三日游"))
+                .extracting(ClarifyCandidate::getName).containsExactly("故宫", "长城");
+        assertThat(ClarifySupport.excludeMentionedByText(input, "   "))
+                .extracting(ClarifyCandidate::getName).containsExactly("故宫", "长城");
+    }
+
     // ------------------------------------------------------------------ POI 回填
 
     @Test

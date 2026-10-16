@@ -2,8 +2,9 @@
 import { ref, reactive, computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useToast } from '@/composables/useToast'
-import type { CreateTripRequest } from '@/api/types'
-import ClarifyPanel from '@/components/trip/ClarifyPanel.vue'
+import type { CreateTripRequest, ClarifyResponse } from '@/api/types'
+import ClarifyModal from '@/components/trip/ClarifyModal.vue'
+import { planApi } from '@/api/plan'
 import {
   MAX_PLANNING_DAYS,
   MAX_TITLE_LENGTH,
@@ -12,6 +13,10 @@ import {
   isTripPlanningBlocked,
   validateTripDateRange,
 } from '@/utils/tripValidation'
+import {
+  buildClarifyRequest,
+  composeRawInput,
+} from '@/utils/clarifySelection'
 
 const { t } = useI18n()
 
@@ -36,6 +41,11 @@ const emit = defineEmits<{
 }>()
 
 const toast = useToast()
+
+/** 规划时先拉澄清结果，有歧义才弹窗；避免重复弹窗/重复拉取 */
+const clarifying = ref(false)
+const clarifyResponse = ref<ClarifyResponse | null>(null)
+const clarifyOpen = ref(false)
 
 const form = reactive<TripFormData>({
   title: '',
@@ -154,8 +164,8 @@ function buildPayload(): CreateTripRequest | null {
   return payload
 }
 
-function handleSubmit() {
-  if (props.loading) return
+async function handleSubmit() {
+  if (props.loading || clarifying.value) return
   const payload = buildPayload()
   if (!payload) {
     toast.error(describeInvalid())
@@ -165,7 +175,63 @@ function handleSubmit() {
     toast.error(describeInvalid())
     return
   }
+  // 规划时先检测模糊语言：后端返回候选则说明有歧义，弹窗让用户挑；没有则直接规划
+  clarifying.value = true
+  try {
+    const res = await planApi.clarify(
+      buildClarifyRequest({
+        rawInput: form.rawInput,
+        city: form.city,
+        timeStart: form.timeStart,
+        timeEnd: form.timeEnd,
+        transportMode: form.transportMode,
+        pace: form.pace,
+        round: 1,
+        selected: [],
+        answers: [],
+        exclude: [],
+        limit: 6,
+      })
+    )
+    if (res && res.success !== false && Array.isArray(res.candidates) && res.candidates.length > 0) {
+      clarifyResponse.value = res
+      clarifyOpen.value = true
+      return
+    }
+  } catch (e) {
+    // 澄清接口不可用不应阻断规划：直接走原有流程
+    console.warn('clarify 调用失败，直接规划', e)
+  } finally {
+    clarifying.value = false
+  }
   emit('submit', payload)
+}
+
+/** 弹窗确认：把勾选与补充合成进需求描述，再继续规划 */
+function handleClarifyConfirm({ pickedNames, extras }: { pickedNames: string[]; extras: string[] }) {
+  const base = buildPayload()
+  clarifyOpen.value = false
+  clarifyResponse.value = null
+  if (!base) return
+  const augmentedRawInput = composeRawInput(form.rawInput, pickedNames, extras, {
+    selected: t('clarify.composeSelected'),
+    extra: t('clarify.composeExtra'),
+  })
+  emit('submit', { ...base, rawInput: augmentedRawInput })
+}
+
+/** 弹窗跳过：不挑候选，直接规划 */
+function handleClarifySkip() {
+  clarifyOpen.value = false
+  clarifyResponse.value = null
+  const payload = buildPayload()
+  if (payload) emit('submit', payload)
+}
+
+/** 弹窗关闭（X / 遮罩）：取消本次规划，不提交 */
+function handleClarifyClose() {
+  clarifyOpen.value = false
+  clarifyResponse.value = null
 }
 
 function handleSaveDraft() {
@@ -203,17 +269,7 @@ function handleSaveDraft() {
       </div>
     </div>
 
-    <!-- 模糊需求澄清（v1.39.0）：把一句模糊描述摊开成可选候选，勾选后写回上面的描述框 -->
-    <ClarifyPanel
-      :description="form.rawInput"
-      :city="form.city"
-      :time-start="form.timeStart"
-      :time-end="form.timeEnd"
-      :transport-mode="form.transportMode"
-      :pace="form.pace"
-      :disabled="!!props.loading"
-      @apply="(text) => { form.rawInput = text }"
-    />
+    <!-- 模糊需求澄清：规划时若后端检测到歧义，会由本弹窗承接（见 handleSubmit） -->
 
     <div class="space-y-2">
       <label class="block text-sm font-semibold text-surface-700 dark:text-surface-300">
@@ -337,15 +393,22 @@ function handleSaveDraft() {
     <div class="flex flex-col sm:flex-row gap-3">
       <button
         type="submit"
-        :disabled="!canSubmit"
+        :disabled="!canSubmit || clarifying"
         :class="[
           'relative flex-1 py-3 px-6 rounded-xl font-semibold text-white transition-all duration-300 overflow-hidden',
-          canSubmit
+          (canSubmit && !clarifying)
             ? 'bg-gradient-to-r from-brand-600 to-accent-600 hover:from-brand-700 hover:to-accent-700 shadow-lg shadow-brand-500/25 hover:shadow-xl hover:shadow-brand-500/30 active:scale-[0.98]'
             : 'bg-surface-300 dark:bg-surface-600 cursor-not-allowed'
         ]"
       >
-        <span v-if="loading" class="absolute inset-0 flex items-center justify-center bg-brand-600/80">
+        <span v-if="clarifying" class="absolute inset-0 flex items-center justify-center bg-brand-600/80">
+          <svg class="animate-spin h-5 w-5 text-white" fill="none" viewBox="0 0 24 24">
+            <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" />
+            <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
+          </svg>
+          <span class="ml-2">{{ t('clarify.clarifying') }}</span>
+        </span>
+        <span v-else-if="loading" class="absolute inset-0 flex items-center justify-center bg-brand-600/80">
           <svg class="animate-spin h-5 w-5 text-white" fill="none" viewBox="0 0 24 24">
             <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" />
             <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
@@ -379,5 +442,14 @@ function handleSaveDraft() {
         </span>
       </button>
     </div>
+
+    <!-- 规划时澄清弹窗：检测到模糊需求才出现，确认/跳过后继续规划 -->
+    <ClarifyModal
+      :open="clarifyOpen"
+      :response="clarifyResponse"
+      @confirm="handleClarifyConfirm"
+      @skip="handleClarifySkip"
+      @close="handleClarifyClose"
+    />
   </form>
 </template>
