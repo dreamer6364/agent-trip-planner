@@ -53,7 +53,7 @@
         <!-- MyBatis-Plus -->
         <dependency>
             <groupId>com.baomidou</groupId>
-            <artifactId>mybatis-plus-boot-starter</artifactId>
+            <artifactId>mybatis-plus-spring-boot3-starter</artifactId>
         </dependency>
 
         <!-- MySQL -->
@@ -84,11 +84,14 @@
             <artifactId>caffeine</artifactId>
         </dependency>
 
-        <!-- HTTP Client for Plan Service 调用 -->
+        <!-- HTTP Client for Plan Service 调用。
+             版本必须交给 spring-boot-dependencies BOM：这里原来写死 5.3.1，
+             而 Boot 3.5 的 HttpClientAutoConfiguration 会在启动时按 classpath 探测
+             HttpClient5，构造器直接引用 org.apache.hc.client5.http.ssl.TlsSocketStrategy
+             （5.4+ 才有的类）→ NoClassDefFoundError，planning-worker 启动即崩（ISSUE-059） -->
         <dependency>
             <groupId>org.apache.httpcomponents.client5</groupId>
             <artifactId>httpclient5</artifactId>
-            <version>5.3.1</version>
         </dependency>
 
         <!-- 工具库 -->

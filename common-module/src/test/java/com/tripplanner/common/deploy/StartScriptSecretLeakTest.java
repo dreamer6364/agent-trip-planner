@@ -174,38 +174,58 @@ class StartScriptSecretLeakTest {
     }
 
     @Test
-    @DisplayName("每一个提前 exit 之前都必须先还原密钥；脚本末尾必须有统一的单一出口")
+    @DisplayName("密钥还原必须覆盖所有退出路径：要么每个提前 exit 前都还原，要么由 finally 统一兜住")
     void everyEarlyExitMustRestoreSecretsFirst() {
         List<String> lines = script().lines().toList();
         Pattern earlyExit = Pattern.compile("(?i)\\bexit\\s+\\d+");
 
         List<String> offenders = new ArrayList<>();
         int guarded = 0;
+        boolean inBlockComment = false;
         for (int i = 0; i < lines.size(); i++) {
-            // 注释里提到 "exit 0"（例如描述"故障被脚本 exit 0 掩盖"）不是真的退出语句；
-            // 连注释一起扫的话，往后每写一条解释性注释都可能误报
-            if (lines.get(i).trim().startsWith("#")) {
+            String raw = lines.get(i);
+            // 块注释 <# ... #> 里的文字（例如解释"故障被 exit 0 掩盖"）不是退出语句；
+            // 只按行首 # 跳过会漏掉块注释，往后每写一条解释性注释都可能误报
+            if (inBlockComment) {
+                if (raw.contains("#>")) {
+                    inBlockComment = false;
+                }
                 continue;
             }
-            if (!earlyExit.matcher(lines.get(i)).find()) {
+            if (raw.contains("<#")) {
+                if (!raw.contains("#>")) {
+                    inBlockComment = true;
+                }
                 continue;
             }
-            boolean restored = lines.get(i).contains("Restore-InjectedEnv")
+            if (raw.trim().startsWith("#")) {
+                continue;
+            }
+            if (!earlyExit.matcher(raw).find()) {
+                continue;
+            }
+            boolean restored = raw.contains("Restore-InjectedEnv")
                     || (i > 0 && lines.get(i - 1).contains("Restore-InjectedEnv"));
             if (restored) {
                 guarded++;
             } else {
-                offenders.add((i + 1) + ": " + lines.get(i).trim());
+                offenders.add((i + 1) + ": " + raw.trim());
             }
         }
         assertThat(offenders)
                 .as("以下提前 exit 会跳过密钥还原，把明文留在调用者的会话里：%s", offenders)
                 .isEmpty();
-        assertThat(guarded)
-                .as("构建失败等提前退出路径本应先还原密钥，却一个都没找到 —— 还原调用是否被误删？")
-                .isPositive();
 
         String text = script();
+        // 还原路径必须真的存在，且允许两种形态：逐个守在提前 exit 旁，或由 finally 统一兜住。
+        // 后者更强 —— 以后新增退出路径时不需要每处都记得补一行还原。
+        boolean finallyGuarded = Pattern.compile("finally\\s*\\{[^}]*Restore-InjectedEnv", Pattern.DOTALL)
+                .matcher(text).find();
+        assertThat(guarded > 0 || finallyGuarded)
+                .as("没有任何密钥还原路径：既没有守着提前 exit 的 Restore-InjectedEnv，"
+                        + "也没有 finally 块里的统一还原 —— 还原调用是否被误删？")
+                .isTrue();
+
         assertThat(text)
                 .as("主流程应收敛为单一出口 exit $exitCode，还原放在出口前统一执行")
                 .contains("exit $exitCode");

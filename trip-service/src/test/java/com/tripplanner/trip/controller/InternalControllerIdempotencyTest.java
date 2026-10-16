@@ -1,6 +1,7 @@
 package com.tripplanner.trip.controller;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.tripplanner.trip.entity.Activity;
 import com.tripplanner.trip.entity.Trip;
 import com.tripplanner.trip.entity.TripVersion;
 import com.tripplanner.trip.repository.ActivityRepository;
@@ -84,7 +85,7 @@ class InternalControllerIdempotencyTest {
         assertThat(resp.getBody()).containsKey("versionId");
         assertThat(resp.getBody()).doesNotContainKey("idempotent");
         verify(versionRepository).insert(any(TripVersion.class));
-        verify(activityRepository).insert(any());
+        verify(activityRepository).insert(any(Activity.class));
     }
 
     @Test
@@ -102,7 +103,7 @@ class InternalControllerIdempotencyTest {
                 .containsEntry("versionNum", 1)
                 .containsEntry("idempotent", true);
         verify(versionRepository, never()).insert(any(TripVersion.class));
-        verify(activityRepository, never()).insert(any());
+        verify(activityRepository, never()).insert(any(Activity.class));
         verify(versionRepository, never()).findLatestByTripId(anyString());
     }
 

@@ -28,7 +28,7 @@
 
         <!-- 依赖版本（仅保留 Boot / Cloud BOM 不管辖的第三方库） -->
         <mysql.version>8.0.33</mysql.version>
-        <mybatis-plus.version>3.5.5</mybatis-plus.version>
+        <mybatis-plus.version>3.5.10.1</mybatis-plus.version>
         <jjwt.version>0.12.5</jjwt.version>
         <ortools.version>9.8</ortools.version>
         <lombok.version>1.18.30</lombok.version>
@@ -70,10 +70,16 @@
                 <scope>import</scope>
             </dependency>
 
-            <!-- MyBatis-Plus -->
+            <!-- MyBatis-Plus
+                 构件名带 spring-boot3 前缀不是可选项：不带前缀的 mybatis-plus-boot-starter
+                 是 Spring Boot 2 线的产物，它传递依赖 mybatis-spring 2.1.x，在 Boot 3.5
+                 （Spring Framework 6.2）下会在上下文刷新时抛
+                 BeanDefinitionStoreException: Invalid value type for attribute
+                 'factoryBeanObjectType': java.lang.String —— 且只在打包后的 jar 里炸，
+                 单测不加载完整上下文时看不出来（见 ISSUE-059） -->
             <dependency>
                 <groupId>com.baomidou</groupId>
-                <artifactId>mybatis-plus-boot-starter</artifactId>
+                <artifactId>mybatis-plus-spring-boot3-starter</artifactId>
                 <version>${mybatis-plus.version}</version>
             </dependency>
 

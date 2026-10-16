@@ -85,7 +85,7 @@
         <!-- MyBatis-Plus (for MetaObjectHandler auto-fill) -->
         <dependency>
             <groupId>com.baomidou</groupId>
-            <artifactId>mybatis-plus-boot-starter</artifactId>
+            <artifactId>mybatis-plus-spring-boot3-starter</artifactId>
             <version>${mybatis-plus.version}</version>
             <optional>true</optional>
         </dependency>

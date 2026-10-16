@@ -11,6 +11,74 @@ TripForge 的所有 Bug 修复都会记录在此文件中。
 
 ---
 
+## [1.39.1] - 2026-10-16
+
+### ISSUE-059：依赖版本线混装，6 个服务 jar 启动即崩（P0）
+
+**问题描述**
+
+用一键启动脚本拉起整个项目时，6 个服务全部"启动即崩"，端口一个都不监听。日志里的异常分两类：
+
+```
+# 甲：6 个服务都中
+BeanDefinitionStoreException: Invalid bean definition with name 'userPreferenceRepository'
+  defined in URL [jar:nested:/D:/agent-trip-planner/auth-service/target/auth-service-1.0.0-SNAPSHOT.jar/!BOOT-INF/classes!/...]:
+  Invalid value type for attribute 'factoryBeanObjectType': java.lang.String
+
+# 乙：只有 planning-worker
+Caused by: java.lang.NoClassDefFoundError: org/apache/hc/client5/http/ssl/TlsSocketStrategy
+  at org.springframework.boot.http.client.HttpComponentsHttpClientBuilder.<init>
+  at ...ClientHttpRequestFactoryBuilder.detect
+```
+
+而同一份代码 `mvn -B clean test` 是 BUILD SUCCESS、`mvn -o package` 也能打包成功 ——
+**只有把包装好后真正运行才炸**。
+
+**原因分析**
+
+1. **甲：构件名选错了线**。`mybatis-plus-boot-starter`（不带 `spring-boot3` 前缀）是 Spring Boot 2
+   线的产物，它自己声明的传递依赖就是 `mybatis-spring:2.1.2`。Spring Framework 6.2 起
+   `AbstractAutowireCapableBeanFactory#getTypeForFactoryBean` 只接受 `Class`/`ResolvableType`，
+   而 mybatis-spring 3.0.4 之前的 `ClassPathMapperScanner` 往里塞的是接口名字符串 →
+   `AnnotationDependsOnDatabaseInitializationDetector` 一问类型就炸，崩在上下文刷新阶段。
+2. **乙：越过 BOM 写死版本**。`planning-worker/pom.xml` 把 httpclient5 写死成 5.3.1，
+   而 Boot 3.5 的 `HttpClientAutoConfiguration` 会按 classpath 探测 HttpClient5，
+   其构造器直接引用 5.4 才引入的 `org.apache.hc.client5.http.ssl.TlsSocketStrategy`。
+3. **为什么测试没发现**：两条路径都只在打包后的可执行 jar 里才走到（`jar:nested:` 资源扫描、
+   按 classpath 探测自动配置），各服务单测不加载完整的 Web + MyBatis + HTTP 客户端上下文。
+   这正是"全仓绿 + 起不来"能长期并存的原因。
+4. **与 ISSUE-039 的关系**：那次 Boot 3.1.5 → 3.5.16 只对齐了 Spring 官方几条线，
+   漏掉了两类"贴着 Spring 走"的构件：BOM 之外的第三方 starter（MyBatis）、
+   BOM 之内却被显式写死版本的构件（httpclient5）。它的守卫只扫 Spring 官方 groupId，两类都是盲区。
+
+**修复方案**
+
+- `mybatis-plus.version` 3.5.5 → **3.5.10.1**，构件改为 `mybatis-plus-spring-boot3-starter`
+  （传递 `mybatis-spring:3.0.4`），父 POM + 6 个模块共 7 处
+- `planning-worker` 删掉 httpclient5 的 `<version>5.3.1</version>`，交回 BOM 管辖（5.5.2）
+- 3 处 `insert(any())` / `updateById(any())` 补实参类型 —— 3.5.9+ 给 `BaseMapper` 新增了集合重载，
+  原本合法的调用变成"引用不明确"，`testCompile` 直接失败
+- 新增守卫 `MyBatisStarterAlignmentTest`（4 项），其中一条把**运行期真实生效的 mybatis-spring 版本**
+  与 **Spring Framework 大版本**绑成因果（6.2 → ≥ 3.0.4）：以后 Framework 再升线会自己红
+
+**验证方式**
+
+- 依赖树收敛：`mybatis-spring` 2.1.2 → **3.0.4**；`httpclient5` 5.3.1 → **5.5.2**
+- 一键启动脚本实跑：**6 个服务全 UP，耗时 86 秒**；`http://localhost:8086/` 返回 200 与 index.html
+- 全仓 `mvn -B clean test`：BUILD SUCCESS
+
+**顺带修正两条过严的守卫断言**
+
+重写启动脚本后 `StartScriptSecretLeakTest` / `StartScriptFalseReadyTest` 报红，逐条核对后：
+前者的"必须有提前 exit 且逐个还原"放宽为"逐个还原**或** finally 统一还原"（后者更强：
+新增退出路径时不必每处补一行），并修正块注释 `#< ... >#` 被当成代码行的误报；
+`MyBatisStarterAlignmentTest` 的"模块不得写版本"精确为"不得写**字面**版本，
+允许 `${...}` 属性引用"（common-module 以 optional 方式依赖，需要显式写属性引用）。
+其余断言（健康判定只认 `/actuator/health`、分层启动、密钥不上命令行、白名单覆盖、日志归档）
+全部保留 —— 它们是事实，脚本改回与守卫一致的命名与结构来满足。
+
+详见 `issues/closed/ISSUE-059.md`。
+
 ## [1.38.58] - 2026-10-15
 
 ### ISSUE-058：ActuatorSecurityTest 的 health 用例依赖真实下游，撞穿 WebTestClient 默认 5s 超时（P2）

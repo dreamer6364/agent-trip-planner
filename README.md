@@ -107,17 +107,26 @@ openssl rsa -in auth-service/src/main/resources/keys/private_key.pem -pubout \
 # gateway 亦需 private_key.pem（与 auth 相同即可）
 ```
 
-### 4. 构建并启动
+### 4. 一键启动
 
 ```powershell
-# 前端构建（产物同步到 gateway 静态资源）
-cd frontend-new; npm install; npm run build; cd ..
-robocopy frontend-new\dist gateway\src\main\resources\static /MIR
-
-# 一键启动（后端 jar 缺失时自动构建；含健康检查）
-.\start-all.ps1 -Action start
-# 或双击 run.bat
+# Windows
+.\start-all.ps1              # 或双击 run.bat
 ```
+
+```bash
+# Linux / macOS
+./start-all.sh
+```
+
+脚本会按顺序做完这些事，中间任何一步不成立都会停下来并告诉你去哪看：
+
+1. 检查基础设施：MySQL 真连一次库表、Redis 真发一次 PING、Docker 拉起 zookeeper/kafka
+2. 后端 jar 缺失时自动打包（**先离线、失败自动联网重试**，首次构建需联网一次）
+3. 按依赖分 4 层启动 6 个服务，**每层 `/actuator/health` 真的 UP 才启动下一层**
+4. 汇总状态并打开浏览器
+
+改了前端才需要加 `--frontend`（Windows：`-BuildFrontend`）重建静态资源并同步到 gateway。
 
 ### 5. 访问系统
 
@@ -127,13 +136,17 @@ robocopy frontend-new\dist gateway\src\main\resources\static /MIR
 
 ## 常用命令
 
-```powershell
-.\start-all.ps1 -Action status     # 查看 6 服务状态
-.\start-all.ps1 -Action restart    # 重启（部署后）
-.\start-all.ps1 -Action stop       # 停止本项目服务
-.\start-all.ps1 -Action tail -Service plan-service   # 按 UTF-8 查看日志
-.\start-all.ps1 -Build -BuildFrontend -Action start  # 先构建再启动
-```
+| 用途 | Windows | Linux / macOS |
+|------|---------|---------------|
+| 启动（缺 jar 自动构建） | `.\start-all.ps1` | `./start-all.sh` |
+| 查看 6 服务状态 | `.\start-all.ps1 -Action status` | `./start-all.sh --action status` |
+| 停止本项目服务 | `.\start-all.ps1 -Action stop` | `./start-all.sh --action stop` |
+| 重启 | `.\start-all.ps1 -Action restart` | `./start-all.sh --action restart` |
+| 看日志（按 UTF-8） | `.\start-all.ps1 -Action logs -Service plan-service` | `./start-all.sh --action logs --service plan-service` |
+| 重建前端 + 后端再启动 | `.\start-all.ps1 -BuildFrontend -Build` | `./start-all.sh --frontend --build` |
+
+服务日志在 `logs\`：`<服务名>-spring.log` 是 Spring 应用日志，`<服务名>.log` 是进程 stdout；
+每次重启会把旧日志按时间戳归档到 `logs\archive\`（保留最近 5 份，不删证据）。
 
 ## 测试
 
@@ -161,7 +174,7 @@ node check-time.js           # 校验近 2 小时行程版本的时间/餐次约
 ├── frontend-new/            # Vue 3 前端（构建产物 → gateway/static）
 ├── init-sql/                # 建库脚本（schema / indexes / 演示数据）
 ├── docs/                    # API 文档 · 架构设计 · CHANGELOG · BUGFIX
-├── start-all.ps1 / run.bat  # 统一启动入口
+├── start-all.ps1 / start-all.sh / run.bat  # 一键启动入口（Windows / Linux / 双击）
 ├── e2e-*.js / verify-*.js   # 端到端与回归脚本
 └── docker-compose.yml       # 基础设施编排（MySQL/Redis/Kafka/监控）
 ```

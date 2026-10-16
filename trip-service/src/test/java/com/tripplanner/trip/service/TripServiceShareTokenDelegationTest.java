@@ -101,7 +101,7 @@ class TripServiceShareTokenDelegationTest {
                 .isInstanceOf(BizException.class)
                 .hasMessageContaining("已过期");
 
-        verify(tripRepository, never()).updateById(org.mockito.ArgumentMatchers.any());
+        verify(tripRepository, never()).updateById(org.mockito.ArgumentMatchers.any(Trip.class));
     }
 
     @Test

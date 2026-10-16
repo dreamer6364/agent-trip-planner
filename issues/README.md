@@ -65,13 +65,14 @@
 | [ISSUE-056](closed/ISSUE-056.md) | P2 | gateway | Client IP 完全取自客户端可控头，导致审计日志投毒与限流可绕过（**已关闭**，1.38.56） |
 | [ISSUE-057](closed/ISSUE-057.md) | P1 | plan-service | PlanEventConsumer 同类缺陷：catch 吞异常 + 无重试上限 + 无死信，null 消息体直接 NPE（**已关闭**，1.38.57） |
 | [ISSUE-058](closed/ISSUE-058.md) | P2 | gateway（测试） | ActuatorSecurityTest 的 health 端点用例依赖真实下游，WebTestClient 默认 5s 超时下必然偶发失败，污染全仓回归结果（**已关闭**，1.38.58） |
+| [ISSUE-059](closed/ISSUE-059.md) | P0 | 全模块（父 POM + 6 个服务） | 依赖版本线混装：mybatis-plus 用了 Boot 2 线构件（带进 mybatis-spring 2.1.2）、planning-worker 写死 httpclient5 5.3.1，jar 一启动就崩；单测全绿也照样起不来（**已关闭**，1.39.1） |
 
 ## 统计
 
-- **P0**：17 项
+- **P0**：18 项
 - **P1**：25 项
 - **P2**：14 项
-- **合计**：56 项
+- **合计**：57 项
 
 ## 说明
 

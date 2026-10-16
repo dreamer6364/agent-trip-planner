@@ -11,6 +11,46 @@ TripForge 的所有重要变更都会记录在此文件中。
 
 ---
 
+## [1.39.1] - 2026-10-16
+
+### 修复：依赖版本线混装导致 6 个服务 jar 启动即崩（ISSUE-059）
+
+ISSUE-039 把 Boot 3.1.5 → 3.5.16 时只对齐了 Spring 官方那几条线，漏掉了两类"贴着 Spring 走"
+的构件。两处都**只在打包后真正运行时**才暴露，单测与打包全程无感：
+
+- **MyBatis 这条线没跟上**：6 个服务引的都是 `mybatis-plus-boot-starter`（Boot 2 线构件），
+  它传递进来的 `mybatis-spring` 是 **2.1.2**。Spring Framework 6.2 起 `factoryBeanObjectType`
+  只接受 `Class`/`ResolvableType`，旧版写的是接口名字符串 → 上下文刷新直接抛
+  `BeanDefinitionStoreException`，端口都来不及监听。改用 `mybatis-plus-spring-boot3-starter`，
+  版本 3.5.5 → **3.5.10.1**（带 mybatis-spring 3.0.4）。
+  连带：3.5.9+ 给 `BaseMapper` 新增集合重载，测试里 3 处 `insert(any())` / `updateById(any())`
+  变成引用不明确，已补实参类型。
+- **planning-worker 把 httpclient5 写死在 5.3.1**：越过 BOM 之后，Boot 3.5 的
+  `HttpClientAutoConfiguration` 会按 classpath 探测 HttpClient5，其构造器引用 5.4 才有的
+  `org.apache.hc.client5.http.ssl.TlsSocketStrategy` → `NoClassDefFoundError`。
+  删掉版本号交回 BOM（5.5.2）。
+- 新增守卫 `MyBatisStarterAlignmentTest`（4 项）：除构件名与"模块不得自行写版本"外，
+  把**运行期真实生效的 mybatis-spring 版本**与 **Spring Framework 大版本**绑成一条因果
+  （6.2 → ≥ 3.0.4），以后 Framework 再升线会自己红。
+
+详见 `docs/BUGFIX.md` 的 1.39.1 条目与 `issues/closed/ISSUE-059.md`。
+
+### 优化：一键启动脚本重写（Windows + Linux/macOS）
+
+- `start-all.ps1` 重写，新增 `start-all.sh`，两侧能力对齐：基础设施检查 → 缺 jar 自动构建 →
+  按依赖分 4 层启动（每层 `/actuator/health` 真的 UP 才启动下一层）→ 汇总状态 → 打开浏览器
+- 构建改为**离线优先、失败自动联网重试**：首次 `package` 必须联网补齐
+  `spring-boot-maven-plugin` 的 repackage 依赖（`mvn test` 不走 repackage，所以"测试全绿"
+  不代表能打包），补齐之后仍走离线
+- **环境自愈**：环境块里存在仅大小写不同的重复变量（如同时有 `http_proxy` 与 `HTTP_PROXY`）时，
+  PowerShell 的 `env:` 驱动器会整体抛错、`Start-Process` 一个子进程都建不起来；脚本启动前先做
+  进程级去重（系统/用户级设置不动）
+- **Redis 口令按探测结果注入**：本机 Redis 无 `requirepass` 时注入口令会让服务发 AUTH 被拒
+  （`ERR Client sent AUTH, but no password is set`），health 直接 DOWN
+- **健康探测显式禁用代理**：机器上存在 `http_proxy` 时，localhost 请求会被发给代理，
+  造成"服务明明 UP、脚本一路判 DOWN"
+- 服务启动即崩时立刻报"JVM 已退出"并指向日志，不再等满整层超时
+
 ## [1.39.0] - 2026-10-16
 
 ### 新功能：模糊需求澄清 —— 把"想找个安静点的古镇"摊开成可勾选的候选
