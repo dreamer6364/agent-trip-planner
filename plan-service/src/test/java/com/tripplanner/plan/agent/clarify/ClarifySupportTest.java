@@ -382,6 +382,42 @@ class ClarifySupportTest {
         });
     }
 
+    // ------------------------------------------------------------------ 城市识别（v1.40.1）
+
+    @Test
+    @DisplayName("TC-33 从描述里认出城市：'我想去北京 想看历史文化' → 北京")
+    void extractCityFromDescription() {
+        assertThat(ClarifySupport.extractCity("我想去北京 想看历史文化")).isEqualTo("北京");
+    }
+
+    @Test
+    @DisplayName("TC-34 描述里写了城市但没填城市框也能识别：'杭州西湖附近' → 杭州")
+    void extractCityMixedText() {
+        assertThat(ClarifySupport.extractCity("杭州西湖附近住哪方便")).isEqualTo("杭州");
+    }
+
+    @Test
+    @DisplayName("TC-35 长名优先：'哈尔滨中央大街' 不应被更短的名字抢匹配")
+    void extractCityPrefersLonger() {
+        assertThat(ClarifySupport.extractCity("哈尔滨中央大街逛逛")).isEqualTo("哈尔滨");
+    }
+
+    @Test
+    @DisplayName("TC-36 描述里没有可识别城市时返回空串（交给上层兜底，不瞎猜）")
+    void extractCityReturnsBlankWhenUnknown() {
+        assertThat(ClarifySupport.extractCity("想去海边玩两天")).isEmpty();
+        assertThat(ClarifySupport.extractCity("   ")).isEmpty();
+    }
+
+    @Test
+    @DisplayName("TC-37 内置地标库：已知城市给出代表性景点，未知城市返回空")
+    void builtinLandmarksKnownAndUnknown() {
+        assertThat(ClarifySupport.builtinLandmarks("北京")).contains("故宫博物院", "颐和园");
+        assertThat(ClarifySupport.builtinLandmarks("杭州")).isNotEmpty();
+        assertThat(ClarifySupport.builtinLandmarks("不存在的城市")).isEmpty();
+        assertThat(ClarifySupport.builtinLandmarks("")).isEmpty();
+    }
+
     // ------------------------------------------------------------------ 工具
 
     private static ClarifyRequest base() {

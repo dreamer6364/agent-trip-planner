@@ -94,6 +94,15 @@ public class PoiClarifyService {
             return response;
         }
 
+        // 即便用户没填「目的城市」框、LLM 也失败，也要尽量从描述里认出城市，
+        // 否则降级用的 POI 搜索无的放矢、一个候选都给不出（现象就是"模糊输入却不弹窗"）。
+        String resolvedCity = ClarifySupport.blank(request.getCity())
+                ? ClarifySupport.extractCity(request.getRawInput())
+                : request.getCity();
+        if (ClarifySupport.blank(request.getCity()) && !ClarifySupport.blank(resolvedCity)) {
+            request.setCity(resolvedCity); // 让提示词也带上推断出的城市
+        }
+
         // ---- 1) LLM 主路径 ----
         List<ClarifyCandidate> candidates = new ArrayList<>();
         String notice = null;
@@ -115,6 +124,11 @@ public class PoiClarifyService {
             log.warn("澄清调用大模型失败，转降级路径: rawInput={}, city={}, err={}",
                     request.getRawInput(), request.getCity(), e.toString());
             notice = "大模型不可用（" + e.getClass().getSimpleName() + "）";
+        }
+
+        // LLM 没给出城市时，用从文本提取的城市兜底，保证后续 POI 搜索/降级有的放矢
+        if (ClarifySupport.blank(response.getCity()) && !ClarifySupport.blank(resolvedCity)) {
+            response.setCity(resolvedCity);
         }
 
         // ---- 2) 兜底补足：LLM 给的候选不足，用 POI 补齐到 limit ----
@@ -163,9 +177,15 @@ public class PoiClarifyService {
         if (ClarifySupport.blank(response.getSummary())) {
             response.setSummary(summarize(request, candidates));
         }
+        // 连高德都拿不到、只能靠内置地标库兜底时，也要如实告诉前端这是离线建议
+        boolean usedBuiltin = candidates.stream().anyMatch(c -> "builtin".equals(c.getSource()));
         response.setSuccess(true);
-        response.setFallback(notice != null);
-        response.setNotice(notice);
+        response.setFallback(notice != null || usedBuiltin);
+        if (usedBuiltin && notice == null) {
+            response.setNotice("使用离线景点建议，规划时以实际开放情况为准");
+        } else {
+            response.setNotice(notice);
+        }
         if (usedFallbackPool && notice != null) {
             log.info("澄清补齐: POI 补了候选，llmNotice={}", notice);
         }
@@ -259,6 +279,22 @@ public class PoiClarifyService {
         for (Map<String, Object> poi : pois) {
             ClarifyCandidate c = fromPoi(poi);
             if (c != null) {
+                out.add(c);
+                if (out.size() >= limit) {
+                    break;
+                }
+            }
+        }
+        // 最后兜底：POI 也拿不到（外部服务抖动），用内置地标库给出候选，保证功能不消失
+        if (out.isEmpty() && !ClarifySupport.blank(city)) {
+            for (String name : ClarifySupport.builtinLandmarks(city)) {
+                ClarifyCandidate c = new ClarifyCandidate();
+                c.setName(name);
+                c.setCategory("scenic");
+                c.setReason("该城市代表性景点（离线建议，规划时以实际为准）");
+                c.setTags(new ArrayList<>());
+                c.setDurationMin(ClarifySupport.DEFAULT_DURATION_MIN);
+                c.setSource("builtin");
                 out.add(c);
                 if (out.size() >= limit) {
                     break;

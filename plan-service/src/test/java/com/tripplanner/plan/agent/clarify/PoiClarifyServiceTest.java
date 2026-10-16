@@ -215,6 +215,56 @@ class PoiClarifyServiceTest {
         assertThat(c.getReason()).isNotBlank();
     }
 
+    // ------------------------------------------------------------------ 城市识别兜底（v1.40.1）
+
+    @Test
+    @DisplayName("TC-10 没填城市框但描述里写了城市：LLM 不可用时，靠文本提取城市驱动高德 POI 出候选")
+    void cityFromTextDrivesPoiFallback() {
+        PoiClarifyService svc = newService();
+        ReflectionTestUtils.setField(svc, "apiKey", ""); // LLM 不可用
+        given(poiSearch.searchCityDiverse(eq("北京"), anyInt()))
+                .willReturn(List.of(poi("故宫博物院", 39.91, 116.39), poi("颐和园", 39.99, 116.27)));
+        given(poiSearch.searchByKeyword(anyString(), anyString(), anyInt())).willReturn(List.of());
+
+        ClarifyResponse res = svc.clarify(request("我想去北京 想看历史文化", "")); // 城市框留空
+
+        assertThat(res.isSuccess()).isTrue();
+        assertThat(res.getCandidates()).extracting(ClarifyCandidate::getName).contains("故宫博物院");
+        // 提取出的城市应回传给前端，便于后续规划/展示
+        assertThat(res.getCity()).isEqualTo("北京");
+    }
+
+    @Test
+    @DisplayName("TC-11 没填城市框且高德也不可用：从文本认出城市后用内置地标兜底出候选（离线也不消失）")
+    void cityFromTextWithBuiltinFallback() {
+        PoiClarifyService svc = newService();
+        ReflectionTestUtils.setField(svc, "apiKey", ""); // LLM 不可用
+        given(poiSearch.searchCityDiverse(anyString(), anyInt())).willReturn(List.of());
+        given(poiSearch.searchByKeyword(anyString(), anyString(), anyInt())).willReturn(List.of());
+
+        ClarifyResponse res = svc.clarify(request("我想去北京 想看历史文化", "")); // 城市框留空
+
+        assertThat(res.isSuccess()).isTrue();
+        assertThat(res.getCandidates()).isNotEmpty();
+        assertThat(res.getCandidates()).extracting(ClarifyCandidate::getSource).contains("builtin");
+        assertThat(res.getCity()).isEqualTo("北京");
+        assertThat(res.isFallback()).isTrue();
+    }
+
+    @Test
+    @DisplayName("TC-12 描述里压根没有城市且高德无果：诚实返回无候选，不再假装能澄清")
+    void noCityAnywhereYieldsNoCandidates() {
+        PoiClarifyService svc = newService();
+        ReflectionTestUtils.setField(svc, "apiKey", "");
+        given(poiSearch.searchCityDiverse(anyString(), anyInt())).willReturn(List.of());
+        given(poiSearch.searchByKeyword(anyString(), anyString(), anyInt())).willReturn(List.of());
+
+        ClarifyResponse res = svc.clarify(request("想去海边放空两天", ""));
+
+        assertThat(res.isSuccess()).isFalse();
+        assertThat(res.getCandidates()).isNullOrEmpty();
+    }
+
     // ------------------------------------------------------------------ 工具
 
     private static ClarifyRequest request(String rawInput, String city) {

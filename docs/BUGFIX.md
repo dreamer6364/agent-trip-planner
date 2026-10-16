@@ -11,6 +11,29 @@ TripForge 的所有 Bug 修复都会记录在此文件中。
 
 ---
 
+## [1.40.1] - 2026-10-16
+
+### 功能 1 修复：城市写在描述里、没填城市框时模糊输入不弹窗
+
+**问题描述**
+
+输入"我想去北京 想看历史文化"这类把城市写进描述、却没填独立「目的城市」框的需求时，点「开始规划」没有澄清弹窗。用户明确认为"理应有弹窗"。
+
+**原因分析**
+
+澄清弹窗的触发条件是后端 `/api/agent/clarify` 返回 `candidates.length > 0`。而候选的产生依赖 `city`：要么来自表单的城市框（用户没填），要么来自 LLM 返回（LLM 一旦失败/超时，如本机 Zhipu 反复 429）。`city` **从不从描述文本里提取**——所以 LLM 一失败，`city` 始终为空，连降级用的高德 POI 搜索都因拿不到城市而空手，`clarity` 直接 `success=false` → 前端不弹窗，功能形同虚设。
+
+**修复方案**
+
+- 新增 `ClarifySupport.extractCity`：离线城市识别（覆盖主流旅游城市，长名优先），当城市框为空时从 `rawInput` 兜底解析，并回写提示词与响应。
+- 城市就位后，即便 LLM 不可用，高德 `searchCityDiverse` 也能给出该城市真实景点候选 → 弹窗正常。
+- 再补 `ClarifySupport.builtinLandmarks` 作为最后兜底（主要城市代表性地标库），高德也抖动时仍能给出候选，并如实标注 `fallback`。
+- 描述里压根没有可识别城市、且高德无果时，诚实返回 `success=false`、无候选，不再假装能澄清。
+
+**验证方式**
+
+`ClarifySupportTest` TC-33~37、`PoiClarifyServiceTest` TC-10/11/12 覆盖"城市框留空 + LLM 不可用"的两条兜底链路与"无城市无高德"的诚实失败；plan-service clarify 两套测试 46 项全绿；全仓 `mvn -o clean test` BUILD SUCCESS。
+
 ## [1.39.1] - 2026-10-16
 
 ### ISSUE-059：依赖版本线混装，6 个服务 jar 启动即崩（P0）
