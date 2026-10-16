@@ -57,5 +57,8 @@ public class CreateTripRequest {
         private String meal; // breakfast, lunch, dinner
         private Integer preferredDurationMin;
         private String notes;
+        /** 高德/POI 匹配到的坐标（可选），用于规划后地图打点与距离估算 */
+        private Double lat;
+        private Double lng;
     }
 }

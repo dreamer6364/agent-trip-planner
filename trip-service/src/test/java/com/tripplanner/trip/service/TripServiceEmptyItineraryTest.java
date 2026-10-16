@@ -32,6 +32,7 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.never;
@@ -107,7 +108,7 @@ class TripServiceEmptyItineraryTest {
 
     /** 内联回退也拿不到任何活动 */
     private void stubInlinePlannerReturnsNothing() {
-        when(inlinePlanner.planTrip(any(Trip.class))).thenReturn(Map.of(
+        when(inlinePlanner.planTrip(any(Trip.class), anyList())).thenReturn(Map.of(
                 "activities", List.of(),
                 "routes", List.of(),
                 "stats", Map.of()));

@@ -2,7 +2,7 @@
 import { ref, reactive, computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useToast } from '@/composables/useToast'
-import type { CreateTripRequest, ClarifyResponse } from '@/api/types'
+import type { CreateTripRequest, ClarifyResponse, ClarifyCandidate } from '@/api/types'
 import ClarifyModal from '@/components/trip/ClarifyModal.vue'
 import { planApi } from '@/api/plan'
 import {
@@ -207,17 +207,29 @@ async function handleSubmit() {
   emit('submit', payload)
 }
 
-/** 弹窗确认：把勾选与补充合成进需求描述，再继续规划 */
-function handleClarifyConfirm({ pickedNames, extras }: { pickedNames: string[]; extras: string[] }) {
+/** 弹窗确认：把勾选的景点作为「必去（must）」结构化约束下发，并合成进描述文本供 LLM 参考 */
+function handleClarifyConfirm({ picked, extras }: { picked: ClarifyCandidate[]; extras: string[] }) {
   const base = buildPayload()
   clarifyOpen.value = false
   clarifyResponse.value = null
   if (!base) return
+  const pickedNames = (picked || []).map((c) => c.name).filter(Boolean) as string[]
   const augmentedRawInput = composeRawInput(form.rawInput, pickedNames, extras, {
     selected: t('clarify.composeSelected'),
     extra: t('clarify.composeExtra'),
   })
-  emit('submit', { ...base, rawInput: augmentedRawInput })
+  // 结构化「必去」约束：两条规划链路（AI Agent + 内联兜底）都必须把它们排进行程
+  const places = (picked || [])
+    .filter((c) => c && c.name)
+    .map((c) => ({
+      name: c.name,
+      priority: 'must',
+      type: c.category || 'scenic',
+      preferredDurationMin: c.durationMin || undefined,
+      lat: typeof c.lat === 'number' ? c.lat : undefined,
+      lng: typeof c.lng === 'number' ? c.lng : undefined,
+    }))
+  emit('submit', { ...base, rawInput: augmentedRawInput, places })
 }
 
 /** 弹窗跳过：不挑候选，直接规划 */

@@ -158,6 +158,9 @@ export interface CreateTripRequest {
     meal?: string
     preferredDurationMin?: number
     notes?: string
+    /** 高德/POI 匹配到的坐标，用于规划后地图打点（无则留空） */
+    lat?: number
+    lng?: number
   }>
   /** 创建模式：'draft'=仅保存草稿（不触发 AI 规划），缺省走完整规划（1.34.0） */
   status?: string

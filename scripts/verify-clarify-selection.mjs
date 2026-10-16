@@ -346,6 +346,64 @@ await check('景点去重：ItinerarySanitizer 与 ClarifySupport 共用 common-
   return '去重口径统一在 common-module'
 })
 
+await check('勾选的景点以「必去(must)」结构化下发，而不只是拼进自由文本', () => {
+  const form = read(formPath)
+  // 只拼文本是不够的：LLM 极易漏抽「想去：故宫博物院、颐和园」这段，
+  // 内联兜底规划器更是根本不读它 —— 必须有结构化约束兜住。
+  assert(/priority:\s*'must'/.test(form), 'TripForm 未把勾选标成 must')
+  assert(/emit\('submit',\s*\{\s*\.\.\.base,\s*rawInput:\s*augmentedRawInput,\s*places\s*\}/.test(form),
+    'TripForm 提交时未带上 places 字段')
+  // 坐标也要带上，否则内联规划器只能靠静态表猜位置
+  assert(/lat:\s*typeof c\.lat === 'number' \? c\.lat : undefined/.test(form),
+    '未透传候选坐标')
+  // 只认「确认」路径带约束；跳过澄清的路径不该凭空造 must
+  const skipBlock = form.slice(form.indexOf('function handleClarifySkip'))
+  assert(!/priority:\s*'must'/.test(skipBlock), '跳过澄清时不该附带 must 约束')
+  return '勾选 → 结构化 must + 坐标'
+})
+
+await check('后端两条规划链路都接住了 must（LLM 路径并入 places，内联路径原样透传）', () => {
+  const svc = readFileSync(resolve(root, 'trip-service/src/main/java/com/tripplanner/trip/service/TripService.java'), 'utf8')
+  assert(/mergeMustPlaces\(places,\s*request\.getPlaces\(\)\)/.test(svc),
+    'LLM 路径未把用户必去并入下发的 places')
+  assert(/inlinePlanner\.planTrip\(trip,\s*request\.getPlaces\(\)\)/.test(svc),
+    '内联回退未把用户必去传给 InlinePlanningService')
+  return '两条链路都接住了'
+})
+
+await check('内联规划器把必去当硬约束：优先排、且装不下时撑开每日容量', () => {
+  const inline = readFileSync(resolve(root, 'trip-service/src/main/java/com/tripplanner/trip/service/InlinePlanningService.java'), 'utf8')
+  assert(/buildMustAttractions\(userPlaces\)/.test(inline),
+    'InlinePlanningService 未接收/构建必去景点')
+  // 关键：容量不足时必须撑开，否则「每天 N 个」会把用户点名的景点悄悄裁掉
+  assert(/mustCount > attractionsPerDay \* days/.test(inline),
+    '必去装不下时未撑开每日容量（用户点名的景点会被裁掉）')
+  assert(/attractionsPerDay = \(int\) Math\.ceil\(\(double\) mustCount \/ days\)/.test(inline),
+    '撑开容量的算法不对')
+  // 必去在前，静态表补位在后
+  assert(/queue\.addAll\(mustAttractions\)/.test(inline) && /queue\.addAll\(sortedAttractions\)/.test(inline),
+    '待排队列未按「必去优先」组装')
+  // 只认 must：没勾的推荐项不能被当成硬约束塞进来
+  assert(/"must"\.equalsIgnoreCase\(p\.getPriority\(\)\)/.test(inline),
+    '未校验 priority=must（未勾选的候选会被强行排进行程）')
+  return '必去优先 + 容量撑开 + 只认 must'
+})
+
+await check('必去与静态表近义重名时只排一次（共用 NameNormalizer，不再各抄一份后缀表）', () => {
+  const inline = readFileSync(resolve(root, 'trip-service/src/main/java/com/tripplanner/trip/service/InlinePlanningService.java'), 'utf8')
+  assert(/dedupeAgainstMust\(attractions, mustKeys\)/.test(inline),
+    'InlinePlanningService 未对静态表做必去重名剔除')
+  assert(/NameNormalizer\.normalizeName/.test(inline),
+    'InlinePlanningService 未复用共享归一化口径')
+  // 反向：不许再出现本地手抄的后缀表（抄一份就必然漂移）
+  assert(!/List\.of\("风景名胜区", "旅游度假区"/.test(inline),
+    'InlinePlanningService 里又抄了一份后缀表，会与 common-module 漂移')
+  const svc = readFileSync(resolve(root, 'trip-service/src/main/java/com/tripplanner/trip/service/TripService.java'), 'utf8')
+  assert(!/for \(String suffix : List\.of\("风景名胜区"/.test(svc),
+    'TripService 里又抄了一份后缀表，会与 common-module 漂移')
+  return '去重口径统一，无本地副本'
+})
+
 // ---------- 汇总 ----------
 const failed = results.filter((r) => !r.ok)
 console.log('\nv1.40.0 · 模糊需求澄清（功能1）校验\n' + '='.repeat(64))

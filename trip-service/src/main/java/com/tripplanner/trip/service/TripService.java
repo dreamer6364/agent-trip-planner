@@ -8,6 +8,7 @@ import com.tripplanner.common.response.ApiResponse;
 import com.tripplanner.common.response.Meta;
 import com.tripplanner.common.util.CityOwnershipUtils;
 import com.tripplanner.common.util.JsonUtils;
+import com.tripplanner.common.util.NameNormalizer;
 import com.tripplanner.common.util.TripDateUtils;
 import com.tripplanner.trip.client.AuthUserClient;
 import com.tripplanner.trip.client.PlanServiceClient;
@@ -31,6 +32,8 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -130,7 +133,11 @@ public class TripService {
             @SuppressWarnings("unchecked")
             List<Map<String, Object>> meals = (List<Map<String, Object>>) parseData.get("meals");
             String city = (String) parseData.get("city");
-            
+
+            // 用户澄清阶段明确勾选的景点 → 作为「必去（must）」硬约束并入规划请求，
+            // 保证它们一定进行程（否则 LLM 可能漏抽，最终「要求景点丢失」）。
+            List<Map<String, Object>> mergedPlaces = mergeMustPlaces(places, request.getPlaces());
+
             // 解析结构（含 city/summary/quote）落库，供前端展示与重规划复用
             trip.setParsedInput(jsonUtils.toJson(parseData));
             if (autoTitle) {
@@ -145,7 +152,7 @@ public class TripService {
             // 生成详细行程（city = 解析后的目标城市，plan-service 按此过滤跨城 POI）
             Map<String, Object> itineraryRequest = new HashMap<>();
             itineraryRequest.put("rawInput", request.getRawInput());
-            itineraryRequest.put("places", places);
+            itineraryRequest.put("places", mergedPlaces);
             itineraryRequest.put("meals", meals);
             itineraryRequest.put("timeStart", request.getTimeStart().toString());
             itineraryRequest.put("timeEnd", request.getTimeEnd().toString());
@@ -249,9 +256,9 @@ public class TripService {
             log.error("AI Agent 规划失败，回退到内联规划: tripId={}, type={}, message={}",
                     trip.getId(), e.getClass().getName(), e.getMessage(), e);
 
-            // 回退到内联规划
+            // 回退到内联规划（同样把用户必去景点作为硬约束传入，避免兜底路径把勾选丢掉）
             try {
-                Map<String, Object> result = inlinePlanner.planTrip(trip);
+                Map<String, Object> result = inlinePlanner.planTrip(trip, request.getPlaces());
                 @SuppressWarnings("unchecked")
                 List<Map<String, Object>> activities = (List<Map<String, Object>>) result.get("activities");
                 @SuppressWarnings("unchecked")
@@ -335,6 +342,67 @@ public class TripService {
         if (!(raw instanceof List<?> activities) || activities.isEmpty()) {
             throw new IllegalStateException("行程生成失败(" + scene + "): plan-service 返回空行程");
         }
+    }
+
+    /**
+     * 把用户在澄清阶段明确勾选的景点并入规划请求的 places，并标记为「必去（must）」。
+     *
+     * <p>这是修复「要求景点丢失」的核心：用户勾选是硬约束，必须排进行程，而不是任由
+     * LLM 把自由文本里的「想去：…」当软提示漏抽。已存在的同名景点（归一化比较）会被
+     * 升级为 must，避免重复；用户点名但 LLM 未识别的，追加为 must。
+     */
+    private List<Map<String, Object>> mergeMustPlaces(
+            List<Map<String, Object>> llmPlaces, List<CreateTripRequest.PlaceInput> userPlaces) {
+        List<Map<String, Object>> out = new ArrayList<>(
+                llmPlaces == null ? List.of() : llmPlaces);
+        if (userPlaces == null || userPlaces.isEmpty()) {
+            return out;
+        }
+        Set<String> existing = new HashSet<>();
+        for (Map<String, Object> p : out) {
+            existing.add(normalizePlaceName(String.valueOf(p.getOrDefault("name", ""))));
+        }
+        for (CreateTripRequest.PlaceInput up : userPlaces) {
+            if (up == null || up.getName() == null || up.getName().isBlank()) continue;
+            String key = normalizePlaceName(up.getName());
+            Map<String, Object> must = new LinkedHashMap<>();
+            must.put("name", up.getName());
+            must.put("priority", "must");
+            must.put("type", up.getType() != null && !up.getType().isBlank() ? up.getType() : "scenic");
+            if (up.getPreferredDurationMin() != null) {
+                must.put("preferredDurationMin", up.getPreferredDurationMin());
+            }
+            if (up.getLat() != null) must.put("lat", up.getLat());
+            if (up.getLng() != null) must.put("lng", up.getLng());
+            if (existing.contains(key)) {
+                // 同名已存在 → 升级为 must（保留 LLM 给出的其他字段）
+                for (Map<String, Object> p : out) {
+                    if (normalizePlaceName(String.valueOf(p.getOrDefault("name", ""))).equals(key)) {
+                        p.put("priority", "must");
+                        if (up.getLat() != null && p.get("lat") == null) p.put("lat", up.getLat());
+                        if (up.getLng() != null && p.get("lng") == null) p.put("lng", up.getLng());
+                        break;
+                    }
+                }
+                log.info("用户必去（升级同名）: {}", up.getName());
+            } else {
+                out.add(must);
+                existing.add(key);
+                log.info("用户必去（追加）: {}", up.getName());
+            }
+        }
+        return out;
+    }
+
+    /**
+     * 景点名归一化，用于同名判定。
+     *
+     * <p>刻意复用 common-module 的 {@link NameNormalizer}，不在这里再抄一份后缀表：
+     * 「是不是同一个地方」的口径已在本项目里散落三处（澄清候选去重、行程清洗、此处必去合并），
+     * 各抄一份必然漂移 —— 出现「故宫博物院」在弹窗里没去重、进了行程却因字面不同又排一次。
+     */
+    private String normalizePlaceName(String name) {
+        return NameNormalizer.normalizeName(name);
     }
 
     /**
@@ -729,7 +797,7 @@ public class TripService {
         } catch (Exception aiEx) {
             log.error("AI Agent 重新规划失败，回退内联: tripId={}", tripId, aiEx);
             try {
-                Map<String, Object> result = inlinePlanner.planTrip(trip);
+                Map<String, Object> result = inlinePlanner.planTrip(trip, List.of());
                 @SuppressWarnings("unchecked")
                 List<Map<String, Object>> activities = (List<Map<String, Object>>) result.get("activities");
                 @SuppressWarnings("unchecked")

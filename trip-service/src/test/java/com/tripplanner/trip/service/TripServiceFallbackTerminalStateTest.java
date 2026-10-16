@@ -32,6 +32,7 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
@@ -88,7 +89,7 @@ class TripServiceFallbackTerminalStateTest {
 
         when(planServiceClient.parseInput(anyString(), anyMap()))
                 .thenThrow(new RuntimeException("plan-service 500"));
-        when(inlinePlanner.planTrip(any(Trip.class))).thenReturn(Map.of(
+        when(inlinePlanner.planTrip(any(Trip.class), anyList())).thenReturn(Map.of(
                 "activities", List.of(), "routes", List.of(), "stats", Map.of()));
 
         assertDoesNotThrow(() -> service.createTrip("u-1", baseRequest()));
@@ -103,7 +104,7 @@ class TripServiceFallbackTerminalStateTest {
     void failedStatusWriteError_isSwallowed() {
         when(planServiceClient.parseInput(anyString(), anyMap()))
                 .thenThrow(new RuntimeException("plan-service 500"));
-        when(inlinePlanner.planTrip(any(Trip.class))).thenReturn(Map.of(
+        when(inlinePlanner.planTrip(any(Trip.class), anyList())).thenReturn(Map.of(
                 "activities", List.of(), "routes", List.of(), "stats", Map.of()));
         doAnswer(invocation -> {
             Trip trip = invocation.getArgument(0);

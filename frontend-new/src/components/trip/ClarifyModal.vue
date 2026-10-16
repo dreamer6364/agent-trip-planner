@@ -21,8 +21,8 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
-  /** 确认并规划：把勾选与补充回传给父级，由父级合成进规划请求 */
-  confirm: [payload: { pickedNames: string[]; extras: string[] }]
+  /** 确认并规划：把勾选的候选对象与补充回传给父级，由父级作为「必去」约束下发 */
+  confirm: [payload: { picked: ClarifyCandidate[]; extras: string[] }]
   /** 跳过澄清，直接规划（不强制选择） */
   skip: []
   /** 关闭（X / 遮罩）：取消本次规划，不提交 */
@@ -92,7 +92,7 @@ function answerOf(q: ClarifyQuestion): ClarifyAnswer | undefined {
 }
 
 function handleConfirm() {
-  emit('confirm', { pickedNames: pickedNames.value, extras: extras.value })
+  emit('confirm', { picked: selected.value, extras: extras.value })
 }
 
 function handleSkip() {

@@ -11,6 +11,27 @@ TripForge 的所有重要变更都会记录在此文件中。
 
 ---
 
+## [1.40.2] - 2026-10-16
+
+### 修复：澄清弹窗勾过的景点在生成行程时丢失
+
+用户反馈：澄清弹窗里勾了景点，出来的行程里却没有（「要求景点丢失」）。
+
+根因是**用户勾选只被当成自由文本的软提示**。前端把勾选合成为「想去：故宫博物院、颐和园」拼进 `rawInput` 就完事，而两条规划链路都拿不到结构化约束：
+
+- **LLM 路径**：只把 LLM 自己从自由文本里解析出的 `places` 发出去，而这段合成文本极易被漏抽；
+- **内联回退路径**（本机 LLM 不稳时实际走这条）：`InlinePlanningService` 完全不接收用户选择，只从一张写死的「每城 10 个景点」静态表里取、每天限 3–5 个 —— 用户勾的「故宫博物院 / 八达岭长城 / 恭王府」要么不在表里、要么字面不同，于是被整批丢弃，出来的永远是一份千篇一律的模板行程。
+
+修复思路：把用户勾选升级为**硬约束（must）**，两条链路都必须排进行程。
+
+- **前端**：`ClarifyModal` 确认时回传完整候选对象（含坐标/时长/分类），`TripForm` 除了合成文本外，额外构造 `places`（`priority: must`，带 `lat/lng`/`preferredDurationMin`）随 `CreateTripRequest` 下发。跳过澄清的路径不附带 must。
+- **trip-service**：`TripService.createTrip` 新增 `mergeMustPlaces()`，把用户 must 并入下发给 plan-service 的 `places`（同名则升级为 must，不覆盖 LLM 已解析项）；内联回退调用改为 `inlinePlanner.planTrip(trip, request.getPlaces())`，把用户选择原样透传。
+- **InlinePlanningService**：重写排程 —— 必去景点优先排、**保证全部排进**；按节奏算出的「每天 N 个」装不下时，把每天容量撑到刚好装得下（丢景点比一天密一点严重得多）。排完必去，剩余空位才用静态表补位。只认 `priority=must`，未勾选的候选不会被强行塞进行程。
+- **去重口径收敛**：必去与静态表近义重名（「故宫博物院」vs「故宫」）只排一次。原先 `TripService` 里还手抄了一份后缀剥离表（且多了「公园/博物馆」两项），已改为复用共享的 `common-module/NameNormalizer`，消除第四处副本。
+- **守卫**：新增 `InlinePlanningMustPlacesTest`（8 项：必去全排进/近义重名只排一次/未勾选不强制/坐标透传/必去优先/跨天铺开/无勾选时不冒出 must/重复勾选合并）与 `TripServiceMustPlacesPropagationTest`（2 项：用 ArgumentCaptor 抓真实下发载荷，验证两条链路都接住了 must）；前端 `verify-clarify-selection.mjs` 新增 4 项契约（29/29）。
+- **反向验证**：`InlinePlanningService` 是既有类且方法签名变了（新增参数），A 级还原会导致新测试编译失败，故采用 B 级语义退化 —— 退化「无视用户勾选」后 8 项中 6 项如实变红；`TripService` 两处改动分别退化后，对应守卫各自变红。
+  - 过程中发现 TC-02（近义重名只排一次）在退化下仍是绿的：没有 must 时静态表里的「故宫」本来就只出现一次，退化成了 no-op。已补一条「必去必须真的排进来」的前置断言，避免这条用例变成空测。
+
 ## [1.40.1] - 2026-10-16
 
 ### 修复：功能 1 对"城市写在描述里、没填城市框"的模糊输入不弹窗

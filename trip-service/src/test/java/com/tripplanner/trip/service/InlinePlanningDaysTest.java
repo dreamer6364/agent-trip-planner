@@ -24,7 +24,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * 内联回退规划的天数口径守卫（ISSUE-044）
  *
- * <p>直接调用 {@link InlinePlanningService#planTrip(Trip)} 真实执行，断言两件事：
+ * <p>直接调用 {@link InlinePlanningService#planTrip(Trip, java.util.List)} 真实执行，断言两件事：
  * <ol>
  *   <li>{@code stats.totalDays} 等于日历日口径的期望天数；</li>
  *   <li>生成的活动里 {@code day} 字段从 1 连续覆盖到期望天数 —— 少算一天时最后一天的活动
@@ -108,7 +108,7 @@ class InlinePlanningDaysTest {
         Map<String, Object> result = planner.planTrip(trip(
                 "北京三日游，想去故宫和颐和园",
                 LocalDateTime.of(2026, 5, 1, 10, 0),
-                LocalDateTime.of(2026, 5, 3, 18, 0)));
+                LocalDateTime.of(2026, 5, 3, 18, 0)), List.of());
         assertDays("5/1 10:00 → 5/3 18:00", result, 3);
     }
 
@@ -118,7 +118,7 @@ class InlinePlanningDaysTest {
         Map<String, Object> result = planner.planTrip(trip(
                 "杭州两日游，想去西湖",
                 LocalDateTime.of(2026, 5, 1, 22, 0),
-                LocalDateTime.of(2026, 5, 2, 10, 0)));
+                LocalDateTime.of(2026, 5, 2, 10, 0)), List.of());
         assertDays("5/1 22:00 → 5/2 10:00", result, 2);
     }
 
@@ -128,7 +128,7 @@ class InlinePlanningDaysTest {
         Map<String, Object> result = planner.planTrip(trip(
                 "上海一日游，想去外滩",
                 LocalDateTime.of(2026, 5, 1, 8, 0),
-                LocalDateTime.of(2026, 5, 1, 20, 0)));
+                LocalDateTime.of(2026, 5, 1, 20, 0)), List.of());
         assertDays("同一天", result, 1);
     }
 
@@ -140,14 +140,14 @@ class InlinePlanningDaysTest {
         Map<String, Object> result = planner.planTrip(trip(
                 "成都三日游",
                 LocalDateTime.of(2026, 5, 3, 10, 0),
-                LocalDateTime.of(2026, 5, 1, 10, 0)));
+                LocalDateTime.of(2026, 5, 1, 10, 0)), List.of());
         assertDays("结束早于开始", result, 1);
     }
 
     @Test
     @DisplayName("起止时间为 null - 应兜底 1 天且不抛异常")
     void planTrip_nullRange_shouldFallbackToOneDay() {
-        Map<String, Object> result = planner.planTrip(trip("西安三日游，想吃泡馍", null, null));
+        Map<String, Object> result = planner.planTrip(trip("西安三日游，想吃泡馍", null, null), List.of());
         assertDays("起止为 null", result, 1);
     }
 
@@ -157,7 +157,7 @@ class InlinePlanningDaysTest {
         Map<String, Object> result = planner.planTrip(trip(
                 "哈尔滨三日游",
                 LocalDateTime.of(2026, 1, 31, 9, 0),
-                LocalDateTime.of(2026, 2, 2, 21, 0)));
+                LocalDateTime.of(2026, 2, 2, 21, 0)), List.of());
         assertDays("跨月", result, 3);
     }
 
@@ -167,7 +167,7 @@ class InlinePlanningDaysTest {
         Map<String, Object> result = planner.planTrip(trip(
                 "厦门跨年四日游",
                 LocalDateTime.of(2026, 12, 30, 9, 0),
-                LocalDateTime.of(2027, 1, 2, 21, 0)));
+                LocalDateTime.of(2027, 1, 2, 21, 0)), List.of());
         assertDays("跨年", result, 4);
     }
 
@@ -177,7 +177,7 @@ class InlinePlanningDaysTest {
         Map<String, Object> result = planner.planTrip(trip(
                 "环游世界",
                 LocalDateTime.of(2026, 5, 1, 10, 0),
-                LocalDateTime.of(2126, 5, 1, 10, 0)));
+                LocalDateTime.of(2126, 5, 1, 10, 0)), List.of());
         Map<String, Object> stats = statsOf(result);
         assertEquals(60, stats.get("totalDays"));
         Set<Integer> covered = daysCovered(activitiesOf(result));
@@ -190,7 +190,7 @@ class InlinePlanningDaysTest {
         Map<String, Object> result = planner.planTrip(trip(
                 "随便走走吃点好吃的",
                 LocalDateTime.of(2026, 5, 1, 22, 0),
-                LocalDateTime.of(2026, 5, 3, 10, 0)));
+                LocalDateTime.of(2026, 5, 3, 10, 0)), List.of());
         assertDays("无城市提示", result, 3);
     }
 }

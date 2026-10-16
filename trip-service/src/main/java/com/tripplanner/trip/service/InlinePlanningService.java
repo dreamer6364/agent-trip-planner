@@ -2,7 +2,9 @@ package com.tripplanner.trip.service;
 
 import com.tripplanner.common.util.CityOwnershipUtils;
 import com.tripplanner.common.util.JsonUtils;
+import com.tripplanner.common.util.NameNormalizer;
 import com.tripplanner.common.util.TripDateUtils;
+import com.tripplanner.trip.dto.request.CreateTripRequest;
 import com.tripplanner.trip.entity.Trip;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -334,10 +336,14 @@ public class InlinePlanningService {
     );
 
     /**
-     * 执行内联规划 - 根据行程数据生成活动安排
+     * 执行内联规划 - 根据行程数据生成活动安排。
+     *
+     * @param userPlaces 用户在澄清阶段明确勾选的景点（priority=must），作为硬约束：
+     *                   优先排、且全部排进行程，不被「每天 N 个」上限裁剪。为空则退化为纯静态表规划。
      */
-    public Map<String, Object> planTrip(Trip trip) {
-        log.info("开始内联规划: tripId={}, rawInput={}", trip.getId(), trip.getRawInput());
+    public Map<String, Object> planTrip(Trip trip, List<CreateTripRequest.PlaceInput> userPlaces) {
+        log.info("开始内联规划: tripId={}, rawInput={}, userMustPlaces={}",
+                trip.getId(), trip.getRawInput(), userPlaces == null ? 0 : userPlaces.size());
 
         String rawInput = trip.getRawInput() != null ? trip.getRawInput() : "";
         String city = CityOwnershipUtils.extractCity(rawInput);
@@ -347,12 +353,16 @@ public class InlinePlanningService {
         List<String> mentionedPlaces = extractPlaces(rawInput, city);
 
         // 计算天数（ISSUE-044）：必须与 TripService.calculateDays 同为「日历日」口径。
-        // 原实现用 Duration.toDays() 算整段时长：5/1 10:00 → 5/3 18:00 只有 2 天（正确 3 天），
-        // 5/1 22:00 → 5/2 10:00 只有 0 天（正确 2 天），回退行程会整整少一天甚至少两天。
-        // 原来补的 hours >= 4 ? 1 : 1 两个分支恒等，删掉。
         int totalDays = TripDateUtils.planningDays(trip.getTimeStart(), trip.getTimeEnd());
 
         log.info("规划参数: city={}, totalDays={}, mentionedPlaces={}", city, totalDays, mentionedPlaces);
+
+        // 用户明确勾选的景点 → 必去（must），优先且全部排进，并与静态表去重避免重复
+        List<Map<String, Object>> mustAttractions = buildMustAttractions(userPlaces);
+        Set<String> mustKeys = new HashSet<>();
+        for (Map<String, Object> m : mustAttractions) {
+            mustKeys.add(NameNormalizer.normalizeName(String.valueOf(m.getOrDefault("name", ""))));
+        }
 
         // 获取城市景点（禁止用 rawInput 子串反向覆盖已识别城市）
         List<Map<String, Object>> attractions = city != null && !city.isBlank()
@@ -381,7 +391,9 @@ public class InlinePlanningService {
             );
         }
 
-        // 去重 + 就近排序 + 跨城过滤
+        // 去重：剔除与必去同名的静态景点（近义/子串判定，如「故宫博物院」覆盖「故宫」）
+        attractions = dedupeAgainstMust(attractions, mustKeys);
+        // 去重 + 跨城过滤 + 就近排序
         attractions = dedupePlaces(attractions);
         attractions = filterAttractionsByCity(attractions, city);
         attractions = sortByProximity(attractions, mentionedPlaces);
@@ -389,8 +401,9 @@ public class InlinePlanningService {
         // 口味偏好
         String pref = extractFoodPreference(rawInput);
 
-        // 生成活动安排
-        List<Map<String, Object>> activities = generateActivities(city, attractions, mentionedPlaces, totalDays, pref, trip.getPace());
+        // 生成活动安排（必去优先、全部排进）
+        List<Map<String, Object>> activities = generateActivities(
+                city, mustAttractions, attractions, mentionedPlaces, totalDays, pref, trip.getPace());
 
         // 生成路线
         List<Map<String, Object>> routes = generateRoutes(activities);
@@ -690,10 +703,18 @@ public class InlinePlanningService {
     }
 
     /**
-     * 生成每日活动安排
+     * 生成每日活动安排。
+     *
+     * <p><b>必去景点是硬约束</b>：用户在澄清弹窗里点名的景点先排，且保证<b>全部</b>排进行程。
+     * 若按节奏算出的「每天 N 个」装不下，就把每天容量撑到刚好装得下为止 ——
+     * 宁可某天密一点，也不能把用户点名的景点悄悄丢掉。排完必去，剩余空位再用静态城市表补齐。
+     *
+     * @param mustAttractions 用户勾选的必去景点，可为空（未澄清/跳过时为纯静态表规划）
+     * @param attractions     静态城市景点表，作为补位池
      */
     private List<Map<String, Object>> generateActivities(
             String city,
+            List<Map<String, Object>> mustAttractions,
             List<Map<String, Object>> attractions,
             List<String> mentionedPlaces,
             int totalDays,
@@ -709,8 +730,8 @@ public class InlinePlanningService {
             sortedAttractions.sort((a, b) -> {
                 String nameA = (String) a.get("name");
                 String nameB = (String) b.get("name");
-                boolean mentionedA = mentionedPlaces.stream().anyMatch(p -> nameA.contains(p));
-                boolean mentionedB = mentionedPlaces.stream().anyMatch(p -> nameB.contains(p));
+                boolean mentionedA = nameA != null && mentionedPlaces.stream().anyMatch(p -> nameA.contains(p));
+                boolean mentionedB = nameB != null && mentionedPlaces.stream().anyMatch(p -> nameB.contains(p));
                 return Boolean.compare(mentionedB, mentionedA);
             });
         }
@@ -724,14 +745,27 @@ public class InlinePlanningService {
             case "relaxed" -> { minPerDay = 2; maxPerDay = 3; }
             default -> { minPerDay = 3; maxPerDay = 5; }
         }
+        int days = Math.max(1, totalDays);
         int attractionsPerDay = Math.max(minPerDay,
-                Math.min(maxPerDay, sortedAttractions.size() / Math.max(1, totalDays)));
+                Math.min(maxPerDay, sortedAttractions.size() / days));
+
+        // 必去必须全部排进：容量不够就按天数撑开（丢景点比一天密一点严重得多）
+        int mustCount = mustAttractions.size();
+        if (mustCount > attractionsPerDay * days) {
+            attractionsPerDay = (int) Math.ceil((double) mustCount / days);
+        }
+
+        // 待排队列：必去在前（保持用户勾选顺序），静态表补位在后
+        List<Map<String, Object>> queue = new ArrayList<>(mustCount + sortedAttractions.size());
+        queue.addAll(mustAttractions);
+        queue.addAll(sortedAttractions);
+
         int attractionIdx = 0;
         Set<String> usedRestaurants = new HashSet<>();
         Double lastLat = null;
         Double lastLng = null;
 
-        for (int day = 1; day <= totalDays; day++) {
+        for (int day = 1; day <= days; day++) {
             boolean hadLunch = false;
             // 添加交通活动
             Map<String, Object> transit = new LinkedHashMap<>();
@@ -750,9 +784,11 @@ public class InlinePlanningService {
             LocalTime currentTime = LocalTime.of(9, 0);
 
             // 安排景点
-            for (int i = 0; i < attractionsPerDay && attractionIdx < sortedAttractions.size(); i++) {
-                Map<String, Object> attraction = sortedAttractions.get(attractionIdx++);
-                int duration = (int) attraction.getOrDefault("duration", 90);
+            for (int i = 0; i < attractionsPerDay && attractionIdx < queue.size(); i++) {
+                Map<String, Object> attraction = queue.get(attractionIdx++);
+                // 队列前 mustCount 个是用户点名的必去景点
+                boolean isMust = (attractionIdx - 1) < mustCount;
+                int duration = toIntQuiet(attraction.getOrDefault("duration", 90));
                 String type = (String) attraction.getOrDefault("type", "scenic");
 
                 // 确定活动类型
@@ -778,7 +814,9 @@ public class InlinePlanningService {
                 activity.put("seq", seq - 1);
                 activity.put("poi_name", (String) attraction.get("name"));
                 activity.put("activity_type", activityType);
-                activity.put("priority", "must");
+                // 必去（用户澄清时点名的）标 must，静态表补位的标 recommended ——
+                // 统计与前端据此区分「用户要的」和「我们补的」
+                activity.put("priority", isMust ? "must" : "recommended");
                 activity.put("duration_min", duration);
                 activity.put("scheduled_start", startTime.format(DateTimeFormatter.ofPattern("HH:mm")));
                 activity.put("scheduled_end", endTime.format(DateTimeFormatter.ofPattern("HH:mm")));
@@ -787,7 +825,8 @@ public class InlinePlanningService {
                 activity.put("day", day);
                 activity.put("status", "scheduled");
                 // 写入静态坐标便于前端展示与距离计算
-                double[] staticCoord = ATTRACTION_COORDS.get(String.valueOf(attraction.get("name")));
+                // 用户勾选的景点自带高德坐标，优先用它；没有再回落到静态表
+                double[] staticCoord = coordOf(attraction);
                 if (staticCoord != null) {
                     activity.put("lat", staticCoord[0]);
                     activity.put("lng", staticCoord[1]);
@@ -864,6 +903,83 @@ public class InlinePlanningService {
         }
 
         return allActivities;
+    }
+
+    /**
+     * 把用户勾选的景点（priority=must）转成内部景点结构，作为排程的硬约束。
+     *
+     * <p>只认 priority=must：澄清弹窗里<b>没勾选</b>的候选不该变成硬约束，
+     * 否则用户跳过了澄清、却把一整批推荐候选全塞进行程，等于没让用户选。
+     */
+    private List<Map<String, Object>> buildMustAttractions(List<CreateTripRequest.PlaceInput> userPlaces) {
+        List<Map<String, Object>> out = new ArrayList<>();
+        if (userPlaces == null) {
+            return out;
+        }
+        Set<String> seen = new HashSet<>();
+        for (CreateTripRequest.PlaceInput p : userPlaces) {
+            if (p == null || p.getName() == null || p.getName().isBlank()) {
+                continue;
+            }
+            if (!"must".equalsIgnoreCase(p.getPriority())) {
+                continue;
+            }
+            String key = NameNormalizer.normalizeName(p.getName());
+            if (key.isEmpty() || !seen.add(key)) {
+                continue; // 重复勾了同一个地方只算一处
+            }
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("name", p.getName().trim());
+            m.put("type", (p.getType() == null || p.getType().isBlank()) ? "scenic" : p.getType().trim());
+            int duration = (p.getPreferredDurationMin() == null || p.getPreferredDurationMin() <= 0)
+                    ? 120 : p.getPreferredDurationMin();
+            m.put("duration", duration);
+            // 用户点自带高德坐标，带上它，前端地图才打得准
+            if (p.getLat() != null && p.getLng() != null) {
+                m.put("lat", p.getLat());
+                m.put("lng", p.getLng());
+            }
+            out.add(m);
+        }
+        return out;
+    }
+
+    /**
+     * 剔除静态表里与必去景点是同一处的项，避免「故宫」和「故宫博物院」各排一次。
+     *
+     * <p>归一化后相等、或互为前缀（较短者长度 ≥ 2）都视为同一处 ——
+     * 命名口径与澄清候选 / 行程清洗共用 {@link NameNormalizer}，避免三处各写一套而漂移。
+     */
+    private List<Map<String, Object>> dedupeAgainstMust(
+            List<Map<String, Object>> attractions, Set<String> mustKeys) {
+        if (mustKeys == null || mustKeys.isEmpty()) {
+            return attractions;
+        }
+        List<Map<String, Object>> kept = new ArrayList<>();
+        for (Map<String, Object> a : attractions) {
+            String key = NameNormalizer.normalizeName(String.valueOf(a.getOrDefault("name", "")));
+            if (!key.isEmpty() && (mustKeys.contains(key) || overlaps(key, mustKeys))) {
+                log.debug("必去景点已覆盖静态表项，跳过: {}", a.get("name"));
+                continue;
+            }
+            kept.add(a);
+        }
+        return kept;
+    }
+
+    /** 与任一必去键互为前缀（较短者长度 ≥ 2）即视为同一处 */
+    private boolean overlaps(String key, Set<String> mustKeys) {
+        for (String k : mustKeys) {
+            if (k.isEmpty()) {
+                continue;
+            }
+            String shorter = key.length() <= k.length() ? key : k;
+            String longer = key.length() <= k.length() ? k : key;
+            if (shorter.length() >= 2 && longer.startsWith(shorter)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** 目的地名称 → 坐标（剥离餐次前缀后查静态表 / 餐厅库） */
