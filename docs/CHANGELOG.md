@@ -11,6 +11,40 @@ TripForge 的所有重要变更都会记录在此文件中。
 
 ---
 
+## [1.41.1] - 2026-10-16
+
+### 修复：改稿对话表建表脚本的排序规则与全库不一致
+
+`init-sql/05_migration_20261016.sql` 新建 `trip_chat_messages` 时把排序规则写成了
+`utf8mb4_unicode_ci`，而项目里**每一张表**都是 `utf8mb4_0900_ai_ci`。后果是：
+
+- 迁移里「清孤儿行」的 `trip_id NOT IN (SELECT id FROM trips)` 跨表比较直接抛
+  `ERROR 1267 Illegal mix of collations`，迁移**在 docker 全新环境里也会中断**；
+- 连带 `fk_chat_trip` 外键加不上（外键要求两侧列排序规则一致）。
+
+修法两处，缺一不可：
+
+1. 建表语句显式声明 `COLLATE=utf8mb4_0900_ai_ci`。**这一条不能省** —— 省略的话新表会继承
+   **数据库默认**排序规则，而库默认随部署环境而变（本机 `unicode_ci`、docker 里
+   `0900_ai_ci`），问题只在特定环境才暴露，属于最难复现的一类缺陷。
+2. 加**自愈**步骤：`CREATE TABLE IF NOT EXISTS` 对「已按错误规则建过的存量表」不会再生效，
+   所以用 `information_schema.TABLES` 比对后再决定是否 `CONVERT TO`，一致时是纯查询、零开销。
+   已经跑过坏版本的库不用手工干预，再跑一次迁移即可收敛。
+
+### 加固：init-sql 排序规则守卫
+
+`scripts/verify-init-sql.sh` 新增两道检查：
+
+- **静态契约**（全新环境回放之前）：逐个文件比对「`CREATE TABLE` 出现次数」与
+  「`COLLATE=utf8mb4_0900_ai_ci` 出现次数」，不等即失败退出。省略和写错值**都能拦住**。
+- **运行时断言**（回放之后）：查 `information_schema.TABLES`，列出任何排序规则不是
+  `utf8mb4_0900_ai_ci` 的表。对 SQL 文本里看不出来的存量漂移兜底。
+
+反向验证：把 05 退化成「省略 COLLATE」与「写成 `utf8mb4_unicode_ci`」两种形态，
+守卫**均如实报错并退出 1**；还原后全新环境回放 + 幂等复跑 + 存量漂移收敛全绿。
+
+---
+
 ## [1.41.0] - 2026-10-16
 
 ### 新增：功能 2「规划后对话改稿」

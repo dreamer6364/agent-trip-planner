@@ -93,6 +93,34 @@ if [[ ${#SQL_FILES[@]} -eq 0 ]]; then
   exit 2
 fi
 
+# ---- 静态契约：每张 CREATE TABLE 都必须显式声明 COLLATE=utf8mb4_0900_ai_ci
+#
+# 起因（v1.41.0）：05 迁移里的新表写成了 utf8mb4_unicode_ci，与库里其它表不一致，
+# 于是「清孤儿行的 NOT IN 比较」抛 ERROR 1267 Illegal mix of collations，
+# 外键也一并加不上。更隐蔽的是：把 COLLATE 整段省略同样会出事 —— 那样新表会继承
+# **数据库默认**排序规则，而库默认随部署环境而变（本机是 unicode_ci，docker 里是
+# 0900_ai_ci），问题只在"某个特定环境"才暴露。
+# 所以这里按文件逐个比对：出现了 CREATE TABLE 就必须出现那条 COLLATE 声明。
+# 只做静态文本比对是不够的（写错成别的排序规则要靠下面真跑一遍才抓得到），两条互补。
+echo "==> 静态契约：CREATE TABLE 必须显式声明排序规则"
+COLLATION_VIOLATIONS=0
+for src in "${SQL_FILES[@]}"; do
+  name="$(basename "$src")"
+  # 剥掉 -- 行注释后再统计，避免注释里举例的 CREATE TABLE 被算进去
+  stripped="$(sed 's/--.*$//' "$src")"
+  create_count="$(printf '%s\n' "$stripped" | grep -c 'CREATE TABLE' || true)"
+  collate_count="$(printf '%s\n' "$stripped" | grep -c 'COLLATE=utf8mb4_0900_ai_ci' || true)"
+  if [[ "$create_count" -ne "$collate_count" ]]; then
+    echo "ERROR: $name 有 $create_count 处 CREATE TABLE，却只有 $collate_count 处 COLLATE=utf8mb4_0900_ai_ci。" >&2
+    echo "       建表必须显式声明排序规则，否则会继承库默认、与既有表不一致（ERROR 1267）。" >&2
+    COLLATION_VIOLATIONS=1
+  fi
+done
+if [[ "$COLLATION_VIOLATIONS" -ne 0 ]]; then
+  echo "ERROR: 排序规则静态契约未通过。" >&2
+  exit 1
+fi
+
 echo "==> 丢弃并重建临时库 \`$VERIFY_DB\`"
 run_sql "DROP DATABASE IF EXISTS \`$VERIFY_DB\`; CREATE DATABASE \`$VERIFY_DB\` DEFAULT CHARACTER SET utf8mb4 DEFAULT COLLATE utf8mb4_0900_ai_ci;"
 
@@ -114,6 +142,14 @@ if [[ "$FAILED" -eq 0 ]]; then
   echo "==> 校验关键表与列"
   run_sql "SELECT COUNT(*) AS table_count FROM information_schema.TABLES WHERE TABLE_SCHEMA='$VERIFY_DB';"
   run_sql "SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='$VERIFY_DB' AND TABLE_NAME='user_preferences' ORDER BY ORDINAL_POSITION;"
+  echo "==> 校验全库排序规则一致（任一表漂移都会让跨表比较/外键失败）"
+  drifted="$(run_sql "SELECT TABLE_NAME, TABLE_COLLATION FROM information_schema.TABLES
+                      WHERE TABLE_SCHEMA='$VERIFY_DB' AND TABLE_COLLATION <> 'utf8mb4_0900_ai_ci';")"
+  if [[ -n "$drifted" ]]; then
+    echo "ERROR: 以下表的排序规则不是 utf8mb4_0900_ai_ci：" >&2
+    echo "$drifted" >&2
+    FAILED=1
+  fi
   echo "==> 幂等性复跑一遍（重复执行必须同样成功）"
   for src in "${SQL_FILES[@]}"; do
     name="$(basename "$src")"

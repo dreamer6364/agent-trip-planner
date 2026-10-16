@@ -11,6 +11,56 @@ TripForge 的所有 Bug 修复都会记录在此文件中。
 
 ---
 
+## [1.41.1] - 2026-10-16
+
+### 修复：改稿对话表建表脚本排序规则与全库不一致，导致迁移中断
+
+**问题描述**
+
+`init-sql/05_migration_20261016.sql`（v1.41.0 随功能 2 一起引入）在本机存量库上执行到第 70 行
+报错中断：
+
+```
+ERROR 1267 (HY000) at line 70: Illegal mix of collations
+(utf8mb4_unicode_ci,IMPLICIT) and (utf8mb4_0900_ai_ci,IMPLICIT) for operation '='
+```
+
+第 70 行是「清孤儿行」的 `DELETE ... WHERE trip_id NOT IN (SELECT id FROM trips)`。
+这一句失败后，后面的 `fk_chat_trip` 外键也没加上。
+
+**原因分析**
+
+`init-sql/01_schema.sql` 里**每一张表**都显式声明
+`ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci`，而我在 05 里写的是
+`COLLATE=utf8mb4_unicode_ci`。两侧排序规则不同，跨表 `=` 比较就无法决定用哪套规则，MySQL 直接抛错。
+
+这里还有一层更隐蔽的陷阱：**把 COLLATE 整段省略同样会出事**。省略后新表继承的是
+**数据库默认**排序规则，而库默认随部署环境而变 —— 本机 `trip_planner` 库是 `unicode_ci`，
+docker 里按 01_schema.sql 建出来的是 `0900_ai_ci`。也就是说这个缺陷的表现形态取决于环境，
+在 CI 的临时库上可能恰好不复现。
+
+**修复方案**
+
+1. 建表语句改回显式声明 `COLLATE=utf8mb4_0900_ai_ci`，并写清「为什么不能省略」。
+2. 补自愈：对「已按错误规则建过的存量表」，`CREATE TABLE IF NOT EXISTS` 不会再改它，
+   所以加一个按 `information_schema.TABLES` 比对后才执行的 `CONVERT TO`，
+   一致时是纯查询、零开销，已中招的库不用手工干预。
+3. 加守卫：`scripts/verify-init-sql.sh` 增加**静态契约**（`CREATE TABLE` 次数必须等于
+   `COLLATE=utf8mb4_0900_ai_ci` 次数，省略与写错值都能拦）与**运行时断言**
+   （回放后列出任何排序规则漂移的表，兜住 SQL 文本看不出来的存量漂移）。
+
+**验证方式**
+
+- 本机存量库重新执行迁移：表被自愈为 `utf8mb4_0900_ai_ci`，`idx_chat_trip_created`
+  复合索引与 `fk_chat_trip`（→ `trips.id`，ON DELETE CASCADE）均已就位。
+- `scripts/verify-init-sql.sh`：全新环境回放 + 幂等复跑 + 全库排序规则一致 +
+  存量漂移收敛，全部通过。
+- **反向验证**：把 05 退化成「省略 COLLATE」和「写成 `utf8mb4_unicode_ci`」两种形态，
+  静态契约**均如实报错并 exit 1**；还原后重新全绿。
+- 全仓 `mvnw -o -B clean test` 全绿（含解析 init-sql 的 `SchemaEntityConsistencyTest`）。
+
+---
+
 ## [1.40.2] - 2026-10-16
 
 ### 功能 1 修复：澄清弹窗勾过的景点在生成行程时丢失

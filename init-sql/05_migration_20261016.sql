@@ -33,8 +33,34 @@ CREATE TABLE IF NOT EXISTS `trip_chat_messages` (
     `updated_at`  TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
     -- ISSUE-037：实体声明了 @TableField("version")，缺列会让 updateById 报 Unknown column
     `version`     BIGINT NOT NULL DEFAULT 0
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+-- 排序规则必须显式写成 utf8mb4_0900_ai_ci，与 01_schema.sql 里每一张表保持一致：
+-- 若省略（或写成别的），新表会继承「数据库默认」排序规则，而库默认随部署环境而变，
+-- 结果就是 trip_id 与 trips.id 排序规则不同 —— 下面清孤儿行的 NOT IN 比较直接抛
+-- ERROR 1267 Illegal mix of collations，后面的外键也一并加不上。
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
   COMMENT='功能2：行程改稿对话记录（每轮的意图与落地结果）';
+
+-- ---- 自愈：存量库里若已按错误排序规则建过表，CREATE TABLE IF NOT EXISTS 不会再改它，
+--      这里按 information_schema 比对后只在不一致时才 CONVERT（一致时是纯查询、零开销）。
+DROP PROCEDURE IF EXISTS `tp_fix_collation_if_needed_20261016`;
+DELIMITER $$
+CREATE PROCEDURE `tp_fix_collation_if_needed_20261016`()
+BEGIN
+    IF EXISTS (
+        SELECT 1
+        FROM information_schema.TABLES
+        WHERE TABLE_SCHEMA = DATABASE()
+          AND TABLE_NAME   = 'trip_chat_messages'
+          AND TABLE_COLLATION <> 'utf8mb4_0900_ai_ci'
+    ) THEN
+        ALTER TABLE `trip_chat_messages`
+            CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
+    END IF;
+END$$
+DELIMITER ;
+
+CALL `tp_fix_collation_if_needed_20261016`();
+DROP PROCEDURE IF EXISTS `tp_fix_collation_if_needed_20261016`;
 
 -- ---- 索引（幂等：先查 information_schema 再建）
 -- 主查询是「按行程取时间正序的整段对话」，所以 (trip_id, created_at) 是唯一需要的复合索引。
