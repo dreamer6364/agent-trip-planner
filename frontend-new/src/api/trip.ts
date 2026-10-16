@@ -9,6 +9,7 @@ import type {
   ShareResponse,
   ExportResponse,
   CoverResponse,
+  TripChatMessage,
 } from './types'
 
 /** 仅含 ISO-8859-1 可表示字符（含 ASCII 与常见西欧字符）的密码可以安全地放在请求头里 */
@@ -86,6 +87,15 @@ export const tripApi = {
 
   saveActivities(id: string, data: unknown) {
     return apiPost<{ message: string }>(`/api/trips/${id}/activities`, data)
+  },
+
+  // 对话改稿（功能 2）：自然语言改行程，消息与落地结果由后端持久化
+  sendChatMessage(id: string, message: string) {
+    return apiPost<TripChatMessage>(`/api/trips/${id}/chat`, { message })
+  },
+
+  getChatHistory(id: string) {
+    return apiGet<TripChatMessage[]>(`/api/trips/${id}/chat`)
   },
 
   // 替换

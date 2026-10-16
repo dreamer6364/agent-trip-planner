@@ -4,6 +4,7 @@ import com.tripplanner.common.response.ApiResponse;
 import com.tripplanner.plan.agent.ReActAgent;
 import com.tripplanner.plan.agent.TripPlanningAgent;
 import com.tripplanner.plan.agent.clarify.PoiClarifyService;
+import com.tripplanner.plan.agent.edit.IntentParserService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -43,12 +44,14 @@ class AgentControllerPlanContractTest {
     private ReActAgent reActAgent;
     @Mock
     private PoiClarifyService poiClarifyService;
+    @Mock
+    private IntentParserService intentParserService;
 
     private AgentController controller;
 
     @BeforeEach
     void setUp() {
-        controller = new AgentController(tripPlanningAgent, reActAgent, poiClarifyService);
+        controller = new AgentController(tripPlanningAgent, reActAgent, poiClarifyService, intentParserService);
     }
 
     private ApiResponse<Map<String, Object>> callPlanItinerary(Map<String, Object> agentResult) {

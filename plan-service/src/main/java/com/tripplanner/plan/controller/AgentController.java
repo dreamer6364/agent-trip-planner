@@ -5,8 +5,11 @@ import com.tripplanner.common.response.ErrorDetail;
 import com.tripplanner.plan.agent.ReActAgent;
 import com.tripplanner.plan.agent.TripPlanningAgent;
 import com.tripplanner.plan.agent.clarify.PoiClarifyService;
+import com.tripplanner.plan.agent.edit.IntentParserService;
 import com.tripplanner.plan.dto.request.ClarifyRequest;
+import com.tripplanner.plan.dto.request.EditIntentRequest;
 import com.tripplanner.plan.dto.response.ClarifyResponse;
+import com.tripplanner.plan.dto.response.EditIntent;
 import dev.langchain4j.model.chat.ChatLanguageModel;
 import dev.langchain4j.model.openai.OpenAiChatModel;
 import io.swagger.v3.oas.annotations.Operation;
@@ -43,6 +46,7 @@ public class AgentController {
     private final TripPlanningAgent tripPlanningAgent;
     private final ReActAgent reActAgent;
     private final PoiClarifyService poiClarifyService;
+    private final IntentParserService intentParserService;
 
     @Value("${zhipu.api-key:${llm.api-key:}}")
     private String apiKey;
@@ -236,6 +240,30 @@ public class AgentController {
         ClarifyResponse result = poiClarifyService.clarify(request);
         if (!result.isSuccess()) {
             log.warn("澄清失败: notice={}", result.getNotice());
+        }
+        return ResponseEntity.ok(ApiResponse.success(result));
+    }
+
+    /**
+     * 对话改稿：把一句自然语言改成结构化编辑意图（v1.41.0 功能 2）。
+     *
+     * <p>与 {@code /clarify} 一样，这里<b>不落地任何修改</b>，只做"这句话是什么意思"的收敛；
+     * 真正的改写由 trip-service 拿着这个意图去执行并生成新版本。职责分开的好处是：
+     * 解析错了不会污染行程数据，落地失败了意图仍在，可以重试。
+     *
+     * <p>HTTP 恒为 200：解析不出来也是正常业务结果（{@code action=null}），
+     * 不是服务端错误 —— 前端据此请用户换个说法，而不是弹一个 500。
+     */
+    @PostMapping("/parse-edit-intent")
+    @Operation(summary = "解析改稿意图", description = "把「把故宫换成颐和园」这类自然语言转成 replace/remove/add/retime 结构化意图")
+    public ResponseEntity<ApiResponse<EditIntent>> parseEditIntent(@Valid @RequestBody EditIntentRequest request) {
+        log.info("收到改稿意图请求: city={}, activities={}, rawInput={}",
+                request.getCity(),
+                request.getActivities() == null ? 0 : request.getActivities().size(),
+                request.getRawInput());
+        EditIntent result = intentParserService.parse(request);
+        if (!result.isComplete()) {
+            log.warn("改稿意图不完整: action={}, notice={}", result.getAction(), result.getNotice());
         }
         return ResponseEntity.ok(ApiResponse.success(result));
     }

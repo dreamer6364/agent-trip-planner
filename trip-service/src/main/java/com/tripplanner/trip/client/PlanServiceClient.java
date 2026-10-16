@@ -35,6 +35,18 @@ public interface PlanServiceClient {
             @RequestBody Map<String, Object> request
     );
 
+    /**
+     * 对话改稿：把自然语言收敛成结构化编辑意图。
+     *
+     * <p>这里<b>不修改任何行程</b>，plan-service 只负责"这句话是什么意思"；
+     * 真正的落地由 trip-service 拿着返回的意图去执行。
+     */
+    @PostMapping("/parse-edit-intent")
+    ApiResponse<Map<String, Object>> parseEditIntent(
+            @RequestHeader("Authorization") String authHeader,
+            @RequestBody Map<String, Object> request
+    );
+
     @GetMapping("/health")
     ApiResponse<Map<String, Object>> health();
 }

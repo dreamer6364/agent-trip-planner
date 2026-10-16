@@ -389,6 +389,26 @@ export interface PoiSearchItem {
   fuzzyScore?: number
 }
 
+// ==================== 对话改稿（功能 2）====================
+
+/** 一次改稿对话的消息（后端持久化） */
+export interface TripChatMessage {
+  id?: string
+  tripId?: string
+  userId?: string
+  /** user | assistant */
+  role: string
+  content: string
+  /** assistant 消息携带的结构化意图 JSON 字符串 */
+  intentJson?: string | null
+  /** 是否真的落地生效 */
+  applied?: boolean
+  /** 落地结果 JSON 字符串（新版本 id / 摘要） */
+  resultJson?: string | null
+  errorMsg?: string | null
+  createdAt?: string
+}
+
 // ==================== Share ====================
 export interface ShareResponse {
   shareToken: string

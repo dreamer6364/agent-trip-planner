@@ -21,6 +21,7 @@ import ShareDialog from '@/components/share/ShareDialog.vue'
 import ExportPanel from '@/components/trip/ExportPanel.vue'
 import VersionCompareView from '@/components/version/VersionCompareView.vue'
 import UIDropdown from '@/components/ui/UIDropdown.vue'
+import ChatDrawer from '@/components/trip/ChatDrawer.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -314,6 +315,16 @@ function handleSwapResult(_alternative: ActivityAlternative) {
 function handleSwapClose() {
   swapOpen.value = false
   swapActivity.value = null
+}
+
+/**
+ * 对话改稿落地成功：行程已经换到新版本，必须重新拉一次数据与版本列表，
+ * 否则用户看到的还是改之前的那一版 —— "改了但界面没变"最容易被当成功能坏了。
+ */
+function handleChatApplied() {
+  tripStore.fetchTrip(tripId.value)
+  loadVersions()
+  toast.success(t('chat.appliedToast'))
 }
 
 function handleDragStart(dayNumber: number, index: number) {
@@ -669,6 +680,9 @@ onUnmounted(() => {
         <span class="sm:hidden">{{ t('tripDetail.addShort') }}</span>
       </button>
     </div>
+
+    <!-- 对话改稿（功能 2）：右下角悬浮按钮 + 右侧抽屉 -->
+    <ChatDrawer :trip-id="tripId" @applied="handleChatApplied" />
 
     <!-- SwapPanel -->
     <SwapPanel

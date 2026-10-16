@@ -1,0 +1,108 @@
+package com.tripplanner.plan.agent.edit;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.tripplanner.plan.agent.ZhipuChatModel;
+import com.tripplanner.plan.agent.clarify.ClarifySupport;
+import com.tripplanner.plan.dto.request.EditIntentRequest;
+import com.tripplanner.plan.dto.response.EditIntent;
+import dev.langchain4j.data.message.UserMessage;
+import dev.langchain4j.model.chat.request.ChatRequest;
+import dev.langchain4j.model.chat.response.ChatResponse;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Service;
+
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * 「对话改稿」的自然语言 → 结构化意图（v1.41.0 功能 2）。
+ *
+ * <p>用户说的是"第二天下午太赶了，把故宫换成颐和园"，落地代码需要的是
+ * {@code action=replace, targetName=故宫, newName=颐和园, day=2}。这层就负责这一次收敛。
+ *
+ * <h3>为什么必须有离线兜底</h3>
+ * 和澄清功能同一个理由：LLM 会超时、会被限流（本机 Zhipu 反复 429）、可能没配 key。
+ * 若失败就返回"听不懂"，用户会觉得整个功能坏了。所以规则兜底不是可选优化，
+ * 而是让功能在 LLM 不可用时仍然可用的必要条件 —— 只是会带 {@code fallback=true}
+ * 如实告诉前端，由前端决定要不要提示。
+ *
+ * <h3>规则的边界</h3>
+ * 规则只处理四类动作里最常见的中文说法，不追求覆盖所有表述；
+ * 覆盖不到的返回 {@code confidence} 很低的不完整意图，由落地侧要求用户再说清楚，
+ * 而不是猜一个去硬改行程 —— 改错行程比没改更糟。
+ */
+@Slf4j
+@Service
+public class IntentParserService {
+
+    @Value("${zhipu.api-key:${llm.api-key:}}")
+    private String apiKey;
+
+    @Value("${zhipu.model:${llm.model:glm-4.5-flash}}")
+    private String model;
+
+    @Value("${zhipu.base-url:${llm.base-url:https://open.bigmodel.cn/api/paas/v4}}")
+    private String baseUrl;
+
+    /** 改稿是交互中的动作，超时要比离线规划短得多（用户还在等） */
+    @Value("${plan.edit-intent.timeout-seconds:30}")
+    private int timeoutSeconds;
+
+    @Value("${plan.edit-intent.temperature:0.1}")
+    private double temperature;
+
+    @Value("${plan.edit-intent.max-tokens:1024}")
+    private int maxTokens;
+
+    /**
+     * 解析一句改稿指令。
+     *
+     * @return 意图；解析不出来时返回 action 为空的意图（由调用方提示用户换个说法），
+     *         不会返回 null —— 返回 null 会让调用方各自写判空，迟早漏一处。
+     */
+    public EditIntent parse(EditIntentRequest request) {
+        EditIntent intent = callLlm(request);
+        if (intent != null) {
+            return intent;
+        }
+        EditIntent fallback = EditIntentRules.parse(request);
+        fallback.setFallback(true);
+        fallback.setRawInput(request.getRawInput());
+        if (!fallback.isComplete()) {
+            fallback.setNotice("没能理解这句改稿指令");
+        }
+        return fallback;
+    }
+
+    EditIntent callLlm(EditIntentRequest request) {
+        if (ClarifySupport.blank(apiKey)) {
+            log.warn("未配置 LLM apiKey，改稿意图走规则兜底");
+            return null;
+        }
+        String prompt = EditIntentRules.buildPrompt(request);
+        try {
+            ZhipuChatModel chatModel = new ZhipuChatModel(
+                    baseUrl, apiKey, model, temperature, maxTokens, Duration.ofSeconds(timeoutSeconds));
+            ChatResponse resp = chatModel.chat(ChatRequest.builder()
+                    .messages(List.of(UserMessage.from(prompt)))
+                    .build());
+            String text = resp == null || resp.aiMessage() == null ? null : resp.aiMessage().text();
+            JsonNode root = ClarifySupport.extractJsonObject(text);
+            if (root == null) {
+                log.warn("改稿意图返回不可解析");
+                return null;
+            }
+            EditIntent out = EditIntentRules.fromJson(root, request.getRawInput());
+            if (out == null || !out.isComplete()) {
+                log.warn("改稿意图不完整，走规则兜底");
+                return null;
+            }
+            return out;
+        } catch (Exception e) {
+            log.warn("改稿意图调用大模型失败，转规则兜底: err={}", e.toString());
+            return null;
+        }
+    }
+}

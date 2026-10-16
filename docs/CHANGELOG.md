@@ -11,6 +11,48 @@ TripForge 的所有重要变更都会记录在此文件中。
 
 ---
 
+## [1.41.0] - 2026-10-16
+
+### 新增：功能 2「规划后对话改稿」
+
+行程生成后，用户在详情页用自然语言直接改行程（"把故宫换成颐和园"、"第二天下午太赶了"、
+"加个咖啡馆"、"故宫只留 1 小时"），改动落地为新版本并实时刷新。入口是详情页右下角的
+悬浮按钮 + 右侧抽屉；对话记录**落库持久化**。
+
+**链路设计（解析与落地分离）**：plan-service 只负责"这句话是什么意思"，trip-service 负责
+"怎么落到行程上"。解析错了不会污染行程数据，落地失败了意图仍在、可重试。
+
+- **plan-service 侧**：新增 `EditIntent` / `EditIntentRequest` DTO、`IntentParserService`
+  （LLM 主路径 + `EditIntentRules` 规则兜底）、端点 `POST /api/agent/parse-edit-intent`。
+  四类动作：`replace` / `remove` / `add` / `retime`。规则和澄清功能一样必须有离线兜底 ——
+  LLM 会超时、会被限流（本机 Zhipu 反复 429），没有兜底的话 LLM 一挂整个功能就消失。
+  未知动作一律返回空意图，不让瞎猜的动作流到落地侧。
+- **trip-service 侧**：`AlternativeService.applyEditIntent()` 作为四类动作的**唯一落地入口**
+  （版本落库、邻接路程重算、当天时间顺延、routes 重建都只有这一条链路，避免"改完忘了重建
+  routes"这类漏项）；replace 复用已实战检验过的 `replaceActivity`。
+  `TripChatService` 负责编排：**用户的话先落库再解析** —— 否则解析抛异常时用户会遇到
+  "我明明发了，聊天记录里却没有"。`TripChatController` 暴露
+  `POST/GET /api/trips/{tripId}/chat`（写/读权限分开）。
+- **DB**：`init-sql/05_migration_20261016.sql` 新增 `trip_chat_messages` 表
+  （带 intent_json / result_json / applied / error_msg），幂等可重复执行。
+- **前端**：新增 `ChatDrawer.vue`（悬浮按钮 + 右侧抽屉，消息流 + 输入框，Enter 发送、
+  Shift+Enter 换行，中文输入法组字期间不误发），接入 `TripDetailPage.vue`；异步全部走
+  `createTaskScope()`，卸载后不再写状态/弹 toast。i18n 双语齐备。
+
+**一处刻意不做的事**：`retime` 拒绝"太赶了"这种没给目标时长的说法 —— 把它翻译成"缩短 20%"
+纯属瞎猜，改错行程比没改更糟；这种情况返回失败并请用户给个具体时长。
+
+**守卫**：新增 `EditIntentRulesTest`（13 项）、`EditIntentLandingTest`（10 项）、
+`TripChatServiceTest`（6 项）；前端 `scripts/verify-chat-edit.mjs` 13 项契约。
+
+**反向验证**：`AlternativeService` 是既有类且我新增了方法、新测试绑定了新签名，
+A 级还原会编译失败（与 v1.40.2 同因），故全部采用 B 级语义退化：
+删除动作改空操作 → 落地守卫红；跳过 routes 重建 → TC-10 红；
+用户消息不在解析前落库 → 聊天守卫 2 项红；规则链整体失效 → 意图解析 9/13 红。
+- 过程中**又抓到一条空测**：TC-10 原断言"routes 不是空串"，而 `[]` 也非空 →
+  "压根没重建 routes"这种退化会全绿。已改为断言段数与端点真的对应删完后的活动列表才如实变红。
+  （与 v1.39.0、v1.40.2 同源教训：**退化后先确认它真的改变了被测行为**。）
+
 ## [1.40.2] - 2026-10-16
 
 ### 修复：澄清弹窗勾过的景点在生成行程时丢失

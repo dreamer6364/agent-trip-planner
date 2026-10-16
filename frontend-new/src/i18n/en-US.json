@@ -577,6 +577,20 @@
     "emptyDesc": "Turn on public sharing in the trip details so more people can see your route",
     "backToMyTrips": "Back to My Trips"
   },
+  "chat": {
+    "open": "Open edit chat",
+    "title": "Edit by chat",
+    "subtitle": "Describe a change in one sentence — it becomes a new version",
+    "loading": "Loading conversation…",
+    "empty": "No messages yet. Tell me what you want to change.",
+    "trySaying": "Try saying:",
+    "placeholder": "e.g. Replace the Palace Museum with the Summer Palace",
+    "send": "Send",
+    "sending": "Working…",
+    "sendFailed": "Failed to send. Please try again later.",
+    "notApplied": "Nothing was changed this time",
+    "appliedToast": "Itinerary updated as you asked"
+  },
   "tripDetail": {
     "versionCurrent": " (current)",
     "versionOption": "v{version} · {date} · {count} items{current}",

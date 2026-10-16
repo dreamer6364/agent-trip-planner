@@ -1,0 +1,73 @@
+package com.tripplanner.plan.dto.response;
+
+import lombok.Data;
+
+/**
+ * 一次「对话改稿」的结构化意图（v1.41.0 功能 2）。
+ *
+ * <p>把用户的自然语言（"第二天下午太赶了，把故宫换成颐和园"）收敛成这个结构，
+ * 由 trip-service 落地。目的是让"改行程"这件事有唯一的解释口径 ——
+ * 否则同一个意思在不同服务里各解析一遍，必然出现"前端以为改了、后端没改"的漂移。
+ *
+ * <p>四类动作：
+ * <ul>
+ *   <li>{@code replace}：把某个景点换成另一个（"把故宫换成颐和园"）</li>
+ *   <li>{@code remove}：去掉某个景点（"第二天下午那个不要了"）</li>
+ *   <li>{@code add}：新增一个景点（"加个咖啡馆"）</li>
+ *   <li>{@code retime}：调整时间/时长（"别那么赶"、"第二天延长到 4 小时"）</li>
+ * </ul>
+ */
+@Data
+public class EditIntent {
+
+    /** replace | remove | add | retime；解析不出来时为 null */
+    private String action;
+
+    /** 要改动的目标景点名（replace/remove/retime 用；add 无） */
+    private String targetName;
+
+    /** 目标景点所在天（1 基）；没说就是 null，由落地侧自行定位 */
+    private Integer day;
+
+    /** 目标时段：morning | afternoon | evening；没说就是 null */
+    private String timeOfDay;
+
+    /** replace：换成什么；add：新增什么 */
+    private String newName;
+
+    /** retime 的目标时长（分钟）；add 的期望时长（分钟） */
+    private Integer durationMin;
+
+    /** 用户原始输入，落库与复盘用 */
+    private String rawInput;
+
+    /** 解析置信度 0~1，低于阈值时落地侧应先向用户确认而不是硬改 */
+    private double confidence;
+
+    /** 是否走了离线规则兜底（LLM 不可用）：质量下降，必须如实告知前端 */
+    private boolean fallback;
+
+    /** 解析异常/降级原因；正常时为 null */
+    private String notice;
+
+    /** 给用户的解释，例如"理解为：把故宫替换为颐和园" */
+    private String summary;
+
+    /** 动作是否完整（replace 必须同时有 targetName 与 newName） */
+    public boolean isComplete() {
+        if (action == null || action.isBlank()) {
+            return false;
+        }
+        return switch (action) {
+            case "replace" -> notBlank(targetName) && notBlank(newName);
+            case "remove" -> notBlank(targetName);
+            case "add" -> notBlank(newName);
+            case "retime" -> notBlank(targetName) || day != null;
+            default -> false;
+        };
+    }
+
+    private static boolean notBlank(String s) {
+        return s != null && !s.isBlank();
+    }
+}

@@ -1,0 +1,176 @@
+package com.tripplanner.plan.agent.edit;
+
+import com.tripplanner.plan.dto.request.EditIntentRequest;
+import com.tripplanner.plan.dto.response.EditIntent;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+
+import java.util.List;
+import java.util.Map;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * 改稿意图的规则解析守卫（v1.41.0 功能 2）。
+ *
+ * <p>规则是 LLM 不可用时的兜底，也是"这个功能在没网/没 key 时到底还能不能用"的底线。
+ * 断言全部指向<b>解析结果</b>（动作、目标名、天数），不指向正则长什么样 ——
+ * 重构正则不该让用例失败，解析错了才该失败。
+ */
+class EditIntentRulesTest {
+
+    // ==================== 四类动作 ====================
+
+    @Test
+    @DisplayName("TC-01 替换：把故宫换成颐和园")
+    void parsesReplace() {
+        EditIntent it = parse("把故宫换成颐和园");
+
+        assertThat(it.getAction()).isEqualTo("replace");
+        assertThat(it.getTargetName()).isEqualTo("故宫");
+        assertThat(it.getNewName()).isEqualTo("颐和园");
+        assertThat(it.isComplete()).isTrue();
+    }
+
+    @Test
+    @DisplayName("TC-02 替换的其它说法：改为 / 替换为 / 不带「把」")
+    void parsesReplaceVariants() {
+        assertThat(parse("故宫改为颐和园").getAction()).isEqualTo("replace");
+        assertThat(parse("第二天把恭王府替换为雍和宫").getNewName()).isEqualTo("雍和宫");
+        assertThat(parse("天坛改成北海公园").getTargetName()).isEqualTo("天坛");
+    }
+
+    @Test
+    @DisplayName("TC-03 删除：去掉 / 不要 / 删掉")
+    void parsesRemove() {
+        assertThat(parse("去掉恭王府").getAction()).isEqualTo("remove");
+        assertThat(parse("不要八达岭长城").getTargetName()).isEqualTo("八达岭长城");
+        assertThat(parse("删掉第二天下午的798艺术区").getAction()).isEqualTo("remove");
+    }
+
+    @Test
+    @DisplayName("TC-04 新增：加个咖啡馆 / 增加一个博物馆")
+    void parsesAdd() {
+        EditIntent it = parse("加个咖啡馆");
+
+        assertThat(it.getAction()).isEqualTo("add");
+        assertThat(it.getNewName()).isEqualTo("咖啡馆");
+        assertThat(it.isComplete()).isTrue();
+        assertThat(parse("增加一个博物馆").getNewName()).isEqualTo("博物馆");
+    }
+
+    @Test
+    @DisplayName("TC-05 调时间：太赶 / 延长两小时")
+    void parsesRetime() {
+        EditIntent it = parse("第二天下午太赶了");
+
+        assertThat(it.getAction()).isEqualTo("retime");
+        assertThat(it.getDay()).isEqualTo(2);
+        assertThat(it.getTimeOfDay()).isEqualTo("afternoon");
+
+        EditIntent dur = parse("故宫延长两小时");
+        assertThat(dur.getAction()).isEqualTo("retime");
+        assertThat(dur.getDurationMin()).isEqualTo(120);
+    }
+
+    @Test
+    @DisplayName("TC-06 认不出时不硬猜：返回不完整意图，而不是随便给个动作")
+    void unknownReturnsIncompleteIntent() {
+        EditIntent it = parse("今天天气不错");
+
+        assertThat(it.getAction()).isNull();
+        assertThat(it.isComplete()).isFalse();
+        assertThat(it.getNotice()).isNotBlank();
+        assertThat(it.getConfidence()).isEqualTo(0.0);
+    }
+
+    // ==================== 槽位 ====================
+
+    @Test
+    @DisplayName("TC-07 天数：中文与阿拉伯数字都要认（第二天 / 第3天）")
+    void parsesDay() {
+        assertThat(parse("第二天把故宫换成颐和园").getDay()).isEqualTo(2);
+        assertThat(parse("第3天去掉恭王府").getDay()).isEqualTo(3);
+        assertThat(parse("第十天加个公园").getDay()).isEqualTo(10);
+        assertThat(parse("把故宫换成颐和园").getDay()).isNull();
+    }
+
+    @Test
+    @DisplayName("TC-08 时段：上午/下午/晚上映射到 morning/afternoon/evening")
+    void parsesTimeOfDay() {
+        assertThat(parse("第二天上午把故宫换成颐和园").getTimeOfDay()).isEqualTo("morning");
+        assertThat(parse("下午去掉恭王府").getTimeOfDay()).isEqualTo("afternoon");
+        assertThat(parse("晚上加个夜市").getTimeOfDay()).isEqualTo("evening");
+    }
+
+    @Test
+    @DisplayName("TC-09 时长：小时与分钟都换成分钟")
+    void parsesDuration() {
+        assertThat(parse("故宫待 2 小时").getDurationMin()).isEqualTo(120);
+        assertThat(parse("故宫只留 90 分钟").getDurationMin()).isEqualTo(90);
+        assertThat(parse("故宫延长 1.5 个小时").getDurationMin()).isEqualTo(90);
+    }
+
+    @Test
+    @DisplayName("TC-10 名字尾部语气词要剥掉（加个咖啡馆吧 → 咖啡馆）")
+    void stripsTrailingParticles() {
+        assertThat(parse("加个咖啡馆吧").getNewName()).isEqualTo("咖啡馆");
+        assertThat(parse("去掉恭王府了").getTargetName()).isEqualTo("恭王府");
+    }
+
+    // ==================== 活动名消歧 ====================
+
+    @Test
+    @DisplayName("TC-11 只做相等/前缀匹配，不做包含匹配（博物馆 ≠ 中国丝绸博物馆）")
+    void activityNameMatchingIsNotSubstring() {
+        List<Map<String, Object>> acts = List.of(
+                Map.of("poi_name", "中国丝绸博物馆", "day", 1),
+                Map.of("poi_name", "故宫", "day", 1));
+
+        assertThat(EditIntentRules.matchActivityName(acts, "中国丝绸博物馆")).isEqualTo("中国丝绸博物馆");
+        assertThat(EditIntentRules.matchActivityName(acts, "故宫")).isEqualTo("故宫");
+        // 行程里根本没有「博物馆」这一项，不该硬凑一个出来
+        assertThat(EditIntentRules.matchActivityName(acts, "博物馆")).isNull();
+        assertThat(EditIntentRules.matchActivityName(null, "故宫")).isNull();
+        assertThat(EditIntentRules.matchActivityName(acts, null)).isNull();
+    }
+
+    // ==================== LLM 输出解析 ====================
+
+    @Test
+    @DisplayName("TC-12 未知动作不能流到落地侧（返回 null 让调用方走兜底）")
+    void rejectsUnknownActionFromLlm() throws Exception {
+        String json = "{\"action\":\"nuke\",\"targetName\":\"故宫\"}";
+        assertThat(EditIntentRules.fromJson(new com.fasterxml.jackson.databind.ObjectMapper()
+                .readTree(json), "原文")).isNull();
+    }
+
+    @Test
+    @DisplayName("TC-13 LLM JSON 正常解析")
+    void parsesLlmJson() throws Exception {
+        String json = "{\"action\":\"replace\",\"targetName\":\"故宫\",\"newName\":\"颐和园\","
+                + "\"day\":2,\"timeOfDay\":\"afternoon\",\"confidence\":0.9,\"summary\":\"换一下\"}";
+        EditIntent it = EditIntentRules.fromJson(new com.fasterxml.jackson.databind.ObjectMapper()
+                .readTree(json), "把故宫换成颐和园");
+
+        assertThat(it).isNotNull();
+        assertThat(it.getAction()).isEqualTo("replace");
+        assertThat(it.getNewName()).isEqualTo("颐和园");
+        assertThat(it.getDay()).isEqualTo(2);
+        assertThat(it.isFallback()).isFalse();
+        assertThat(it.isComplete()).isTrue();
+    }
+
+    // ==================== 工具 ====================
+
+    private static EditIntent parse(String text) {
+        EditIntentRequest req = new EditIntentRequest();
+        req.setRawInput(text);
+        req.setCity("北京");
+        req.setActivities(List.of(
+                Map.of("poi_name", "故宫", "day", 1),
+                Map.of("poi_name", "恭王府", "day", 2),
+                Map.of("poi_name", "798艺术区", "day", 2)));
+        return EditIntentRules.parse(req);
+    }
+}

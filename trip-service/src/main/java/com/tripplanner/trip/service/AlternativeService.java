@@ -8,6 +8,7 @@ import com.tripplanner.common.util.GeoUtils;
 import com.tripplanner.common.util.JsonUtils;
 import com.tripplanner.trip.client.PlanMapClient;
 import com.tripplanner.trip.dto.request.GetAlternativesRequest;
+import com.tripplanner.trip.dto.request.ItineraryEditCommand;
 import com.tripplanner.trip.dto.request.ReplaceActivityRequest;
 import com.tripplanner.trip.dto.response.AlternativesResponse;
 import com.tripplanner.trip.entity.Activity;
@@ -22,6 +23,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
+import java.time.LocalTime;
 import java.util.*;
 import java.util.stream.Collectors;
 
@@ -678,6 +680,302 @@ public class AlternativeService {
                 oldName, request.getAlternativeName(), newVersion.getVersionNum(), prevLeg, nextLeg);
 
         return result;
+    }
+
+    // ==========================================================
+    // 功能 2「规划后对话改稿」：四类动作的统一落地入口（v1.41.0）
+    //
+    // 之所以放在这里而不是另起一个 Service：版本落库、邻接路程重算、当天顺延、
+    // routes 重建这套东西只在本类里有完整实现。另起一个服务必然要抄一遍 ——
+    // 抄过去的那份迟早和这份漂移（"改完时间没重算距离"这类 bug 就是这么来的）。
+    // 所以对外只暴露下面这一个入口，四类动作共用同一条"改完 → 重算 → 存新版本"的链路。
+    // ==========================================================
+
+    /**
+     * 执行一次行程改写。
+     *
+     * @return {@code success / tripId / newVersionId / versionNum / summary}；
+     *         无法落地（目标不存在、指令不完整）时 {@code success=false} 且带 {@code message}，
+     *         <b>不抛异常</b> —— 用户说了一句我们理解不了的话是正常业务结果，不是服务端错误。
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public Map<String, Object> applyEditIntent(String tripId, String userId, ItineraryEditCommand cmd) {
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("tripId", tripId);
+        if (cmd == null || cmd.getAction() == null || cmd.getAction().isBlank()) {
+            result.put("success", false);
+            result.put("message", "没能理解这句改稿指令");
+            return result;
+        }
+        Trip trip = loadOwnedTrip(tripId, userId, true);
+        TripVersion currentVersion = versionRepository.findById(trip.getCurrentVersionId());
+        if (currentVersion == null) {
+            result.put("success", false);
+            result.put("message", "当前行程没有可修改的版本");
+            return result;
+        }
+        List<Map<String, Object>> activities = getActivitiesFromVersion(currentVersion);
+        if (activities.isEmpty()) {
+            result.put("success", false);
+            result.put("message", "当前行程还没有安排任何活动");
+            return result;
+        }
+        String city = extractCityFromTrip(trip);
+
+        return switch (cmd.getAction()) {
+            case "replace" -> replaceByCommand(tripId, userId, cmd);
+            case "remove" -> removeByCommand(trip, currentVersion, activities, cmd, city);
+            case "add" -> addByCommand(trip, currentVersion, activities, cmd, city);
+            case "retime" -> retimeByCommand(trip, currentVersion, activities, cmd, city);
+            default -> {
+                Map<String, Object> r = new LinkedHashMap<>();
+                r.put("tripId", tripId);
+                r.put("success", false);
+                r.put("message", "不支持的改写动作: " + cmd.getAction());
+                yield r;
+            }
+        };
+    }
+
+    /** replace 复用已经过实战检验的替换链路，不另写一份 */
+    private Map<String, Object> replaceByCommand(String tripId, String userId, ItineraryEditCommand cmd) {
+        if (isBlank(cmd.getTargetName()) || isBlank(cmd.getNewName())) {
+            return fail(tripId, "替换需要说清把什么换成什么，例如「把故宫换成颐和园」");
+        }
+        ReplaceActivityRequest req = new ReplaceActivityRequest();
+        req.setTripId(tripId);
+        req.setActivityName(cmd.getTargetName());
+        req.setAlternativeName(cmd.getNewName());
+        req.setSeq(cmd.getDay()); // seq 仅用于辅助定位，day 在这里语义相近
+        req.setLat(cmd.getLat());
+        req.setLng(cmd.getLng());
+        try {
+            Map<String, Object> applied = replaceActivity(req, userId);
+            applied.put("summary", "把 " + cmd.getTargetName() + " 换成了 " + cmd.getNewName());
+            return applied;
+        } catch (BizException e) {
+            return fail(tripId, "没找到要替换的景点「" + cmd.getTargetName() + "」");
+        }
+    }
+
+    private Map<String, Object> removeByCommand(Trip trip, TripVersion currentVersion,
+                                                List<Map<String, Object>> activities,
+                                                ItineraryEditCommand cmd, String city) {
+        if (isBlank(cmd.getTargetName())) {
+            return fail(trip.getId(), "删除需要说清去掉哪个景点，例如「去掉恭王府」");
+        }
+        int index = indexOfActivity(activities, cmd.getTargetName(), cmd.getDay());
+        if (index < 0) {
+            return fail(trip.getId(), "行程里没有找到「" + cmd.getTargetName() + "」");
+        }
+        Map<String, Object> removed = activities.remove(index);
+        // 删除后原来的"前驱→后继"变成了新的邻接段，必须按真实路网重算，
+        // 否则前端会继续显示被删掉那一跳的距离与耗时
+        int reseqIndex = Math.min(index, activities.size() - 1);
+        if (reseqIndex >= 0) {
+            recomputeAdjacentTravel(activities, reseqIndex, city);
+            resequenceDayByTravel(activities, reseqIndex);
+        }
+        return commitVersion(trip, currentVersion, activities,
+                "删除景点: " + nameOf(removed), "去掉了 " + nameOf(removed));
+    }
+
+    private Map<String, Object> addByCommand(Trip trip, TripVersion currentVersion,
+                                             List<Map<String, Object>> activities,
+                                             ItineraryEditCommand cmd, String city) {
+        if (isBlank(cmd.getNewName())) {
+            return fail(trip.getId(), "新增需要说清加什么，例如「加个咖啡馆」");
+        }
+        int day = cmd.getDay() != null ? cmd.getDay() : lastDayOf(activities);
+        int insertAt = lastIndexOfDay(activities, day) + 1;
+        Map<String, Object> created = new LinkedHashMap<>();
+        created.put("id", "act-" + UUID.randomUUID().toString().replace("-", "").substring(0, 12));
+        created.put("seq", maxSeq(activities) + 1);
+        created.put("name", cmd.getNewName());
+        created.put("poi_name", cmd.getNewName());
+        created.put("poiName", cmd.getNewName());
+        created.put("activity_type", "visit");
+        created.put("activityType", "visit");
+        created.put("priority", "must"); // 用户点名要加的，等同必去
+        created.put("duration_min", cmd.getDurationMin() != null && cmd.getDurationMin() > 0
+                ? cmd.getDurationMin() : 90);
+        created.put("day", day);
+        created.put("status", "scheduled");
+        created.put("notes", "游览" + cmd.getNewName());
+        created.put("slogan", sloganService.generateSlogan(cmd.getNewName(), "visit", trip.getId()));
+        if (cmd.getLat() != null && cmd.getLng() != null) {
+            created.put("lat", cmd.getLat());
+            created.put("lng", cmd.getLng());
+        }
+        created.put("scheduled_start", nextStartAfter(activities, day));
+
+        activities.add(insertAt, created);
+        recomputeAdjacentTravel(activities, insertAt, city);
+        resequenceDayByTravel(activities, insertAt);
+        return commitVersion(trip, currentVersion, activities,
+                "新增景点: " + cmd.getNewName(), "新增了 " + cmd.getNewName());
+    }
+
+    /**
+     * 调时长。
+     *
+     * <p>刻意<b>不接受"太赶"这种没有目标时长的说法</b>：把它翻译成"缩短 20%"纯属瞎猜，
+     * 改错行程比没改更糟。这种情况返回 false 并请用户给个具体时长。
+     */
+    private Map<String, Object> retimeByCommand(Trip trip, TripVersion currentVersion,
+                                                List<Map<String, Object>> activities,
+                                                ItineraryEditCommand cmd, String city) {
+        if (cmd.getDurationMin() == null || cmd.getDurationMin() <= 0) {
+            return fail(trip.getId(), "调整时间需要说清想要的时长，例如「故宫只留 1 小时」");
+        }
+        if (isBlank(cmd.getTargetName())) {
+            return fail(trip.getId(), "调整时间需要说清改哪个景点");
+        }
+        int index = indexOfActivity(activities, cmd.getTargetName(), cmd.getDay());
+        if (index < 0) {
+            return fail(trip.getId(), "行程里没有找到「" + cmd.getTargetName() + "」");
+        }
+        Map<String, Object> target = activities.get(index);
+        target.put("duration_min", cmd.getDurationMin());
+        if (target.containsKey("durationMin")) {
+            target.put("durationMin", cmd.getDurationMin());
+        }
+        LocalTime start = parseClock(firstNonBlank(target.get("scheduled_start"), target.get("startTime")));
+        if (start != null) {
+            LocalTime end = start.plusMinutes(cmd.getDurationMin());
+            String s = clock(start);
+            String e = clock(end);
+            target.put("scheduled_end", e);
+            if (target.containsKey("endTime")) target.put("endTime", e);
+            target.put("scheduled_start", s);
+        }
+        resequenceDayByTravel(activities, index);
+        return commitVersion(trip, currentVersion, activities,
+                "调整时长: " + nameOf(target) + " -> " + cmd.getDurationMin() + "分钟",
+                "把 " + nameOf(target) + " 的时长调整为 " + cmd.getDurationMin() + " 分钟");
+    }
+
+    /**
+     * 把改动后的活动列表提交为新版本 —— 四类动作共用的唯一出口。
+     *
+     * <p>抽成唯一入口是为了让"改完忘了重建 routes / 忘了重算距离"在结构上不可能发生：
+     * 任何人想落一版新行程都得走这里，而这里必然做完整套。
+     */
+    private Map<String, Object> commitVersion(Trip trip, TripVersion currentVersion,
+                                              List<Map<String, Object>> activities,
+                                              String feedback, String summary) {
+        List<Map<String, Object>> newRoutes = buildRoutesFromActivities(activities);
+        TripVersion newVersion = new TripVersion();
+        newVersion.setId(UUID.randomUUID().toString().replace("-", ""));
+        newVersion.setTripId(trip.getId());
+        newVersion.setVersionNum(nextVersionNum(currentVersion,
+                versionRepository.findLatestByTripId(trip.getId())));
+        newVersion.setParentVersionId(currentVersion.getId());
+        newVersion.setActivities(jsonUtils.toJson(activities));
+        newVersion.setRoutes(jsonUtils.toJson(newRoutes));
+        newVersion.setConflicts("[]");
+        newVersion.setStats(currentVersion.getStats());
+        newVersion.setFeedback(feedback);
+        newVersion.setSolverMeta("{}");
+        newVersion.setStatus("completed");
+        versionRepository.insert(newVersion);
+
+        trip.setCurrentVersionId(newVersion.getId());
+        tripRepository.updateById(trip);
+
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("success", true);
+        result.put("tripId", trip.getId());
+        result.put("newVersionId", newVersion.getId());
+        result.put("versionNum", newVersion.getVersionNum());
+        result.put("summary", summary);
+        log.info("改稿落地: tripId={}, version={}, feedback={}", trip.getId(), newVersion.getVersionNum(), feedback);
+        return result;
+    }
+
+    /** 按名字（+可选天）定位活动：先精确相等，再互为前缀（较短者 ≥ 2 字） */
+    private int indexOfActivity(List<Map<String, Object>> activities, String name, Integer day) {
+        if (activities == null || name == null || name.isBlank()) {
+            return -1;
+        }
+        String want = name.trim();
+        for (int i = 0; i < activities.size(); i++) {
+            if (day != null && numToInt(activities.get(i).get("day"), 1) != day) {
+                continue;
+            }
+            if (want.equals(nameOf(activities.get(i)))) {
+                return i;
+            }
+        }
+        for (int i = 0; i < activities.size(); i++) {
+            if (day != null && numToInt(activities.get(i).get("day"), 1) != day) {
+                continue;
+            }
+            String cur = nameOf(activities.get(i));
+            if (cur.isEmpty()) {
+                continue;
+            }
+            String shorter = cur.length() <= want.length() ? cur : want;
+            String longer = cur.length() <= want.length() ? want : cur;
+            if (shorter.length() >= 2 && longer.startsWith(shorter)) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private static int lastIndexOfDay(List<Map<String, Object>> activities, int day) {
+        int last = -1;
+        for (int i = 0; i < activities.size(); i++) {
+            if (numToInt(activities.get(i).get("day"), 1) == day) {
+                last = i;
+            }
+        }
+        return last;
+    }
+
+    private static int lastDayOf(List<Map<String, Object>> activities) {
+        int max = 1;
+        for (Map<String, Object> a : activities) {
+            max = Math.max(max, numToInt(a.get("day"), 1));
+        }
+        return max;
+    }
+
+    private static int maxSeq(List<Map<String, Object>> activities) {
+        int max = 0;
+        for (Map<String, Object> a : activities) {
+            max = Math.max(max, numToInt(a.get("seq"), 0));
+        }
+        return max;
+    }
+
+    /** 新增活动的起始时间：接在当天最后一个活动之后；当天还没有安排则 09:00 */
+    private static String nextStartAfter(List<Map<String, Object>> activities, int day) {
+        int idx = lastIndexOfDay(activities, day);
+        if (idx < 0) {
+            return "09:00";
+        }
+        LocalTime end = parseClock(firstNonBlank(activities.get(idx).get("scheduled_end"),
+                activities.get(idx).get("endTime")));
+        if (end == null) {
+            return "09:00";
+        }
+        int travel = numToInt(firstNonBlank(activities.get(idx).get("travel_duration_min"),
+                activities.get(idx).get("travelTimeMin")), 30);
+        return clock(end.plusMinutes(Math.max(0, travel)));
+    }
+
+    private static Map<String, Object> fail(String tripId, String message) {
+        Map<String, Object> r = new LinkedHashMap<>();
+        r.put("tripId", tripId);
+        r.put("success", false);
+        r.put("message", message);
+        return r;
+    }
+
+    private static boolean isBlank(String s) {
+        return s == null || s.isBlank();
     }
 
     private static String nameOf(Map<String, Object> act) {

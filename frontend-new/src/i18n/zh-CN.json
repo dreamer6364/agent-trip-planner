@@ -577,6 +577,20 @@
     "emptyDesc": "你可以在行程详情中开启公开分享，让更多人看到你的路线",
     "backToMyTrips": "返回我的行程"
   },
+  "chat": {
+    "open": "打开改稿对话",
+    "title": "对话改稿",
+    "subtitle": "用一句话改行程，改动会生成新版本",
+    "loading": "加载对话中…",
+    "empty": "还没有对话，试着说一句你想改什么",
+    "trySaying": "可以这样说：",
+    "placeholder": "例如：把故宫换成颐和园",
+    "send": "发送",
+    "sending": "处理中…",
+    "sendFailed": "发送失败，请稍后重试",
+    "notApplied": "这次没有改动行程",
+    "appliedToast": "已按你说的改好行程"
+  },
   "tripDetail": {
     "versionCurrent": " (当前)",
     "versionOption": "版本 {version} · {date} · {count}项{current}",
