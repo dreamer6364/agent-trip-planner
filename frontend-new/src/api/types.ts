@@ -309,6 +309,67 @@ export interface AlternativesResponse {
   responseTime: string
 }
 
+// ==================== 模糊需求澄清（v1.39.0） ====================
+export interface ClarifyCandidate {
+  id?: string
+  name: string
+  category?: string
+  reason?: string
+  tags?: string[]
+  durationMin?: number
+  rating?: number
+  address?: string
+  lat?: number
+  lng?: number
+  /** 是否用高德 POI 回填到坐标 —— 为 false 时不应展示"在地图上看" */
+  poiMatched?: boolean
+  source?: string
+}
+
+export interface ClarifyQuestion {
+  id?: string
+  prompt: string
+  options?: string[]
+  allowFreeText?: boolean
+}
+
+export interface ClarifyAnswer {
+  questionId?: string
+  prompt?: string
+  choice?: string
+  freeText?: string
+}
+
+export interface ClarifyRequest {
+  rawInput: string
+  city?: string
+  timeStart?: string
+  timeEnd?: string
+  transportMode?: string
+  pace?: string
+  /** 第几轮（1 起）；大于 1 时后端会把已选/已答写进提示词做收窄 */
+  round?: number
+  selected?: string[]
+  answers?: ClarifyAnswer[]
+  /** 换一批时把展示过的名字带回来 */
+  exclude?: string[]
+  limit?: number
+}
+
+export interface ClarifyResponse {
+  success?: boolean
+  round?: number
+  city?: string
+  summary?: string
+  slots?: Record<string, unknown>
+  missingSlots?: string[]
+  candidates?: ClarifyCandidate[]
+  questions?: ClarifyQuestion[]
+  /** 走了本地降级（大模型不可用），候选质量下降但功能可用 */
+  fallback?: boolean
+  notice?: string
+}
+
 /** POI 关键词搜索结果项（换景点搜索框，POST /api/plan/poi-search，支持模糊匹配） */
 export interface PoiSearchItem {
   name: string

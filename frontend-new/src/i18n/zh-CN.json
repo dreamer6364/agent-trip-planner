@@ -638,5 +638,29 @@
     "passwordTitle": "此行程需要密码访问",
     "passwordDesc": "请输入行程所有者提供的访问密码",
     "unlock": "解锁查看"
+  },
+  "clarify": {
+    "hint": "描述越模糊，越值得先让 AI 挑一版候选给你选",
+    "start": "AI 帮我挑",
+    "running": "正在挑选…",
+    "rerun": "再挑一轮",
+    "reshuffle": "换一批",
+    "candidatesTitle": "候选景点",
+    "multiSelectHint": "（可多选）",
+    "questionsTitle": "再确认几个偏好",
+    "freeTextPlaceholder": "都不是？直接说出你的要求…",
+    "apply": "应用到描述",
+    "appliedCount": "已选 {count} 个",
+    "matchedCount": "{matched}/{total} 个候选已核实位置",
+    "unverified": "位置待核实",
+    "fallbackNotice": "AI 推荐服务暂时不可用，以下为该城市的热门地点，你仍可勾选或补充要求",
+    "missing": "还缺这些信息：",
+    "composeSelected": "已选景点",
+    "composeExtra": "补充要求",
+    "minutesUnit": " 分钟",
+    "errors": {
+      "empty": "没能挑出合适的候选，换个说法再试一次吧",
+      "general": "挑选失败，请稍后重试"
+    }
   }
 }

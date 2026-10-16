@@ -1,9 +1,21 @@
 import { apiGet, apiPost } from './index'
-import type { PlanTaskProgress, ParsePreviewRequest, ParsePreviewResponse, PoiSearchItem } from './types'
+import type {
+  PlanTaskProgress,
+  ParsePreviewRequest,
+  ParsePreviewResponse,
+  PoiSearchItem,
+  ClarifyRequest,
+  ClarifyResponse,
+} from './types'
 
 export const planApi = {
   parsePreview(data: ParsePreviewRequest) {
     return apiPost<ParsePreviewResponse>('/api/plan/parse-preview', data)
+  },
+
+  /** 模糊需求澄清：把一句模糊描述摊开成候选景点 + 澄清问题（v1.39.0，不生成行程） */
+  clarify(data: ClarifyRequest) {
+    return apiPost<ClarifyResponse>('/api/agent/clarify', data)
   },
 
   getTaskProgress(taskId: string) {

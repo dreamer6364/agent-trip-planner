@@ -102,6 +102,14 @@ amap:
   around-url: https://restapi.amap.com/v3/place/around
   qps-limit: 50
 
+# 模糊需求澄清（v1.39.0）：/api/agent/clarify
+# 澄清是"用户正在等"的交互动作，超时与 token 上限都要比离线规划克制得多
+plan:
+  clarify:
+    timeout-seconds: 60
+    temperature: 0.7
+    max-tokens: 2048
+
 # 百度地图 API
 baidu:
   api-key: ${BAIDU_API_KEY:}

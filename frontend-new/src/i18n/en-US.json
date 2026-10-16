@@ -638,5 +638,29 @@
     "passwordTitle": "This trip requires a password",
     "passwordDesc": "Enter the access password provided by the trip owner",
     "unlock": "Unlock"
+  },
+  "clarify": {
+    "hint": "The vaguer your description, the more it pays to let AI shortlist options first",
+    "start": "Shortlist for me",
+    "running": "Shortlisting…",
+    "rerun": "Refine again",
+    "reshuffle": "Show others",
+    "candidatesTitle": "Candidates",
+    "multiSelectHint": "(multi-select)",
+    "questionsTitle": "A few preferences",
+    "freeTextPlaceholder": "None of these? Just say what you want…",
+    "apply": "Apply to description",
+    "appliedCount": "{count} selected",
+    "matchedCount": "{matched}/{total} candidates location-verified",
+    "unverified": "Location unverified",
+    "fallbackNotice": "AI shortlisting is unavailable right now — showing popular spots in this city instead. You can still select or add requirements.",
+    "missing": "Still missing: ",
+    "composeSelected": "Selected spots",
+    "composeExtra": "Extra requests",
+    "minutesUnit": " min",
+    "errors": {
+      "empty": "Could not find suitable candidates — try describing it differently",
+      "general": "Shortlisting failed, please retry later"
+    }
   }
 }

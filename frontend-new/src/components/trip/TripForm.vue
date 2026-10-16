@@ -3,6 +3,7 @@ import { ref, reactive, computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useToast } from '@/composables/useToast'
 import type { CreateTripRequest } from '@/api/types'
+import ClarifyPanel from '@/components/trip/ClarifyPanel.vue'
 import {
   MAX_PLANNING_DAYS,
   MAX_TITLE_LENGTH,
@@ -201,6 +202,18 @@ function handleSaveDraft() {
         />
       </div>
     </div>
+
+    <!-- 模糊需求澄清（v1.39.0）：把一句模糊描述摊开成可选候选，勾选后写回上面的描述框 -->
+    <ClarifyPanel
+      :description="form.rawInput"
+      :city="form.city"
+      :time-start="form.timeStart"
+      :time-end="form.timeEnd"
+      :transport-mode="form.transportMode"
+      :pace="form.pace"
+      :disabled="!!props.loading"
+      @apply="(text) => { form.rawInput = text }"
+    />
 
     <div class="space-y-2">
       <label class="block text-sm font-semibold text-surface-700 dark:text-surface-300">

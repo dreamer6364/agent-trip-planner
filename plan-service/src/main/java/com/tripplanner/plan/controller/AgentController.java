@@ -4,10 +4,14 @@ import com.tripplanner.common.response.ApiResponse;
 import com.tripplanner.common.response.ErrorDetail;
 import com.tripplanner.plan.agent.ReActAgent;
 import com.tripplanner.plan.agent.TripPlanningAgent;
+import com.tripplanner.plan.agent.clarify.PoiClarifyService;
+import com.tripplanner.plan.dto.request.ClarifyRequest;
+import com.tripplanner.plan.dto.response.ClarifyResponse;
 import dev.langchain4j.model.chat.ChatLanguageModel;
 import dev.langchain4j.model.openai.OpenAiChatModel;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -38,6 +42,7 @@ public class AgentController {
 
     private final TripPlanningAgent tripPlanningAgent;
     private final ReActAgent reActAgent;
+    private final PoiClarifyService poiClarifyService;
 
     @Value("${zhipu.api-key:${llm.api-key:}}")
     private String apiKey;
@@ -209,6 +214,30 @@ public class AgentController {
                 .data(data)
                 .error(ErrorDetail.builder().code(code).message(message).build())
                 .build();
+    }
+
+    /**
+     * 模糊需求澄清（v1.39.0）：把"想找个安静点的古镇"这类描述摊开成可选候选 + 澄清问题。
+     *
+     * <p>与 {@code /plan} 的区别：这里**不生成行程**，只做多轮收敛。用户勾选候选、
+     * 回答/补充之后，前端把结果并入 rawInput 再走正常创建流程。
+     *
+     * <p>HTTP 恒为 200（沿用本 Controller 既有契约），成败由 body 里的 {@code success}
+     * 表达 —— 降级（LLM 不可用但 POI 给了候选）仍算可用，前端按 {@code fallback} 提示。
+     */
+    @PostMapping("/clarify")
+    @Operation(summary = "模糊需求澄清", description = "把模糊描述转成候选景点 + 澄清问题，支持多轮选择与补充")
+    public ResponseEntity<ApiResponse<ClarifyResponse>> clarify(@Valid @RequestBody ClarifyRequest request) {
+        log.info("收到澄清请求: round={}, city={}, selected={}, exclude={}, rawInput={}",
+                request.getRound(), request.getCity(),
+                request.getSelected() == null ? 0 : request.getSelected().size(),
+                request.getExclude() == null ? 0 : request.getExclude().size(),
+                request.getRawInput());
+        ClarifyResponse result = poiClarifyService.clarify(request);
+        if (!result.isSuccess()) {
+            log.warn("澄清失败: notice={}", result.getNotice());
+        }
+        return ResponseEntity.ok(ApiResponse.success(result));
     }
 
     @GetMapping("/health")
