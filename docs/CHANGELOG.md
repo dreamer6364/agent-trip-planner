@@ -77,13 +77,14 @@ TripForge 的所有重要变更都会记录在此文件中。
 - `PlaceRecommendServiceTest`（9 项）——三级兜底各拆一级均变红
 - `TripChatNeedChoiceTest`（9 项）——拆掉「拉候选」步骤后三条用例如实变红
 - `IntentParserServiceTest`（7 项）——LLM 半成品走兜底（isComplete 判据可反向验证）
+- `TripChatNeedChoiceTest` TC-10/TC-11 —— 成功回复用落地侧摘要（病句锁）
 - `CityOwnershipUtilsTest`（新增 5 项 `extractCities` 用例，含「extractCity 行为兼容」）
 - `scripts/verify-chat-recommend.mjs`（19 项跨服务契约）——短路闸门、只试第一个城市，
   两种退化均如实报红
 
 ### 验证
 
-全仓 **1060 项测试全绿**（1013 + 47），8 模块 BUILD SUCCESS；`npm run build` 通过；
+全仓 **1062 项测试全绿**（1013 + 49），8 模块 BUILD SUCCESS；`npm run build` 通过；
 `verify-chat-recommend.mjs` 19/19。
 
 ### 端到端冒烟时发现并修复：LLM 半成品让整轮改稿失败
@@ -95,7 +96,15 @@ TripForge 的所有重要变更都会记录在此文件中。
 修复：`IntentParserService` 把选择逻辑收敛到 `resolve(llmIntent, request)`，
 **LLM 结果必须 `isComplete()` 才采用**，否则走规则兜底。该判断抽成包级可见方法，
 使「半成品要走兜底」成为可直接测试的契约（否则 apiKey 置空的测试根本摸不到这条路径，
-退化后全绿 —— 又一次 no-op 退化风险）。
+退化后全绿 —— 又一次 no-op 退化风险）。端到端复现：LLM 抖动时走规则兜底
+（`fallback:true, confidence:0.7`）仍能正确解析并给出候选。
+
+### 顺带修正：成功回复不再出现病句
+
+`buildReply` 原来盲目给**解析侧**摘要加「已」前缀，而解析侧摘要是「用户想在行程中新增
+一个咖啡馆活动」这种意图描述 → 产出「已用户想在行程中新增一个咖啡馆活动」。
+改为优先用**落地侧**摘要（「新增了 X」「把 A 换成了 B」，本身就是完成态），
+没有时再退回解析侧。
 
 ---
 

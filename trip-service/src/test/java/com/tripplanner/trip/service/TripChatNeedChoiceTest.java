@@ -283,6 +283,37 @@ class TripChatNeedChoiceTest {
         verify(planServiceClient, times(1)).recommendPlaces(anyString(), anyMap());
     }
 
+    @Test
+    @DisplayName("TC-10 成功回复用落地侧摘要（避免「已用户想…」这种病句）")
+    void successReplyUsesLandingSummary() {
+        when(chatRepository.selectById("m1")).thenReturn(pendingMessage());
+        // 落地侧的 summary 本身就是完成态；解析侧的 summary 是「用户想…」的意图描述
+        when(alternativeService.applyEditIntent(anyString(), anyString(), any()))
+                .thenReturn(Map.of("success", true, "summary", "新增了 老舍茶馆咖啡"));
+
+        PlaceChoiceRequest choice = new PlaceChoiceRequest();
+        choice.setName("老舍茶馆咖啡");
+        TripChatMessage reply = service.choose("t1", "u1", "m1", choice);
+
+        assertEquals("新增了 老舍茶馆咖啡。", reply.getContent(),
+                "成功回复要用落地侧摘要: " + reply.getContent());
+    }
+
+    @Test
+    @DisplayName("TC-11 落地侧没给摘要时才退回解析侧（并加「已」前缀）")
+    void fallsBackToIntentSummary() {
+        when(chatRepository.selectById("m1")).thenReturn(pendingMessage());
+        when(alternativeService.applyEditIntent(anyString(), anyString(), any()))
+                .thenReturn(Map.of("success", true));
+
+        PlaceChoiceRequest choice = new PlaceChoiceRequest();
+        choice.setName("老舍茶馆咖啡");
+        TripChatMessage reply = service.choose("t1", "u1", "m1", choice);
+
+        // pendingMessage 的 intentJson 里 summary 为空 → 走通用兜底文案
+        assertEquals("已更新行程。", reply.getContent(), "两侧都没有摘要时用通用文案: " + reply.getContent());
+    }
+
     // ------------------------------------------------------------------ fixture
 
     /** 硬闸门拦下时的返回值 */

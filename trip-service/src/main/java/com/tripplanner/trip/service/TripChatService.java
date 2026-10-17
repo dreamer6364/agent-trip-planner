@@ -361,6 +361,13 @@ public class TripChatService {
         String summary = str(intent.get("summary"));
         Object message = applied.get("message");
         if (ok) {
+            // 优先用落地侧自己生成的摘要（「新增了 X」「把 A 换成了 B」）—— 它本来就是
+            // 完成态，直接说就行。解析侧的 summary 是「用户想…」这种意图描述，
+            // 前面加「已」会变成「已用户想在行程中新增一个咖啡馆活动」这种病句。
+            Object appliedSummary = applied.get("summary");
+            if (appliedSummary != null && !String.valueOf(appliedSummary).isBlank()) {
+                return String.valueOf(appliedSummary) + "。";
+            }
             if (summary != null && !summary.isBlank()) {
                 return "已" + summary + "。";
             }
