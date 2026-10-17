@@ -76,10 +76,15 @@ await check('两个服务都引用同一份判据（没有本地副本）', () =
 await check('解析层在唯一出口标记 needChoice（LLM 与规则兜底两条路都覆盖）', () => {
   const svc = readJava('plan-service/src/main/java/com/tripplanner/plan/agent/edit/IntentParserService.java')
   assert(/setNeedChoice\(true\)/.test(svc), '没有设置 needChoice')
-  // 唯一出口判据：LLM 路径与兜底路径都必须经过同一个 markNeedChoice
-  assert(/markNeedChoice\(intent, request\)/.test(svc), 'LLM 路径没有过统一标记')
+  // 唯一出口判据：parse 只调 resolve，resolve 里 LLM 路径与兜底路径都过 markNeedChoice
+  assert(/return resolve\(callLlm\(request\), request\)/.test(svc),
+    'parse 没有把 LLM 结果交给统一的 resolve 出口')
+  assert(/markNeedChoice\(llmIntent, request\)/.test(svc), 'LLM 路径没有过统一标记')
   assert(/markNeedChoice\(fallback, request\)/.test(svc), '规则兜底路径没有过统一标记')
-  assert(/private static EditIntent markNeedChoice\(/.test(svc), '缺少统一标记方法')
+  assert(/EditIntent resolve\(/.test(svc), '缺少统一出口方法 resolve')
+  // LLM 半成品必须走兜底：只判非空不够，抖动时会拿到"有 action 缺 newName"的结果
+  assert(/llmIntent != null && llmIntent\.isComplete\(\)/.test(svc),
+    'resolve 没有要求 LLM 结果完整，半成品会被直接采用导致整轮改稿失败')
   // 只认 add/replace：remove/retime 不写新地名，不该弹候选
   const gate = svc.slice(svc.indexOf('private static EditIntent markNeedChoice('))
   assert(/"add"\.equals\(action\)/.test(gate) && /"replace"\.equals\(action\)/.test(gate),

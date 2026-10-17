@@ -76,14 +76,26 @@ TripForge 的所有重要变更都会记录在此文件中。
   「安静的地方」三条用例如实变红，而真地名/remove/retime 三条保持绿色
 - `PlaceRecommendServiceTest`（9 项）——三级兜底各拆一级均变红
 - `TripChatNeedChoiceTest`（9 项）——拆掉「拉候选」步骤后三条用例如实变红
+- `IntentParserServiceTest`（7 项）——LLM 半成品走兜底（isComplete 判据可反向验证）
 - `CityOwnershipUtilsTest`（新增 5 项 `extractCities` 用例，含「extractCity 行为兼容」）
 - `scripts/verify-chat-recommend.mjs`（19 项跨服务契约）——短路闸门、只试第一个城市，
   两种退化均如实报红
 
 ### 验证
 
-全仓 **1053 项测试全绿**（1013 + 40），8 模块 BUILD SUCCESS；`npm run build` 通过；
+全仓 **1060 项测试全绿**（1013 + 47），8 模块 BUILD SUCCESS；`npm run build` 通过；
 `verify-chat-recommend.mjs` 19/19。
+
+### 端到端冒烟时发现并修复：LLM 半成品让整轮改稿失败
+
+真实场景：发「加个咖啡馆」，回复「没能理解这句改稿指令」。根因是本机 LLM 抖动时
+会返回「有 action 但缺 newName」的**半成品**，而 `parse()` 只判了「非空就采用」——
+规则本来能解析出来，却没人去用。
+
+修复：`IntentParserService` 把选择逻辑收敛到 `resolve(llmIntent, request)`，
+**LLM 结果必须 `isComplete()` 才采用**，否则走规则兜底。该判断抽成包级可见方法，
+使「半成品要走兜底」成为可直接测试的契约（否则 apiKey 置空的测试根本摸不到这条路径，
+退化后全绿 —— 又一次 no-op 退化风险）。
 
 ---
 

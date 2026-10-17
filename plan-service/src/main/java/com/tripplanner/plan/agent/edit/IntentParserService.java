@@ -64,9 +64,19 @@ public class IntentParserService {
      *         不会返回 null —— 返回 null 会让调用方各自写判空，迟早漏一处。
      */
     public EditIntent parse(EditIntentRequest request) {
-        EditIntent intent = callLlm(request);
-        if (intent != null) {
-            return markNeedChoice(intent, request);
+        return resolve(callLlm(request), request);
+    }
+
+    /**
+     * 在「LLM 结果」与「规则兜底」之间做选择（包级可见以便直接测试）。
+     *
+     * <p>关键判断：LLM 结果必须<b>完整</b>才采用。只判非空不够 —— 本机 LLM 抖动时会返回
+     * 「有 action 但缺 newName」这种半成品，直接采用就让整轮改稿失败，
+     * 而规则本来能解析出来（实测「加个咖啡馆」就是这样丢的）。
+     */
+    EditIntent resolve(EditIntent llmIntent, EditIntentRequest request) {
+        if (llmIntent != null && llmIntent.isComplete()) {
+            return markNeedChoice(llmIntent, request);
         }
         EditIntent fallback = EditIntentRules.parse(request);
         fallback.setFallback(true);
