@@ -229,6 +229,60 @@ class TripChatNeedChoiceTest {
         verify(planServiceClient, never()).recommendPlaces(anyString(), anyMap());
     }
 
+    @Test
+    @DisplayName("TC-08 多城市行程：第一个城市搜不到时，依次试后面的城市")
+    void multiCityFallsThroughToLaterCity() {
+        // 跨城行程：第一个城市是出发地，真正的目的地在后面
+        Trip crossCity = trip();
+        crossCity.setRawInput("三亚出发，最后去昆明");
+        when(tripRepository.selectById("t1")).thenReturn(crossCity);
+
+        when(planServiceClient.parseEditIntent(anyString(), anyMap()))
+                .thenReturn(ApiResponse.success(Map.of("action", "add", "newName", "咖啡馆",
+                        "placeQuery", "加个咖啡馆")));
+        when(alternativeService.applyEditIntent(anyString(), anyString(), any()))
+                .thenReturn(gateResult(true));
+        // 按城市分流：三亚搜不到，昆明能搜到
+        when(planServiceClient.recommendPlaces(anyString(), anyMap())).thenAnswer(inv -> {
+            Map<String, Object> r = inv.getArgument(1);
+            if ("昆明".equals(r.get("city"))) {
+                return ApiResponse.success(Map.of("source", "amap",
+                        "candidates", List.of(Map.of("name", "昆明老街咖啡", "type", "咖啡馆"))));
+            }
+            return ApiResponse.success(Map.of("source", "amap", "candidates", List.of()));
+        });
+
+        TripChatMessage reply = service.send("t1", "u1", "加个咖啡馆");
+
+        assertTrue(reply.getResultJson().contains("昆明老街咖啡"),
+                "第一个城市搜不到时要能落到后面的城市: " + reply.getResultJson());
+        assertTrue(reply.getContent().contains("点一个"), "要提示用户去点: " + reply.getContent());
+        // 两个城市都试了，且昆明那次拿到了结果就该停
+        verify(planServiceClient, times(2)).recommendPlaces(anyString(), anyMap());
+    }
+
+    @Test
+    @DisplayName("TC-09 城市名压根识别不出：仍按无城市检索一次，不静默放弃")
+    void unknownCityStillTriesOnce() {
+        Trip noCity = trip();
+        noCity.setRawInput("三天两夜随便玩玩");
+        when(tripRepository.selectById("t1")).thenReturn(noCity);
+
+        when(planServiceClient.parseEditIntent(anyString(), anyMap()))
+                .thenReturn(ApiResponse.success(Map.of("action", "add", "newName", "咖啡馆")));
+        when(alternativeService.applyEditIntent(anyString(), anyString(), any()))
+                .thenReturn(gateResult(true));
+        when(planServiceClient.recommendPlaces(anyString(), anyMap())).thenAnswer(inv -> {
+            Map<String, Object> r = inv.getArgument(1);
+            assertEquals(null, r.get("city"), "识别不出城市时要传 null 让上游自行处理");
+            return ApiResponse.success(Map.of("source", "amap", "candidates", List.of()));
+        });
+
+        service.send("t1", "u1", "加个咖啡馆");
+
+        verify(planServiceClient, times(1)).recommendPlaces(anyString(), anyMap());
+    }
+
     // ------------------------------------------------------------------ fixture
 
     /** 硬闸门拦下时的返回值 */

@@ -57,6 +57,50 @@ class CityOwnershipUtilsTest {
         assertEquals("青岛", CityOwnershipUtils.extractCity("栈桥和八大关怎么安排"));
     }
 
+    @Test
+    @DisplayName("城市识别 - 省级写在前的跨城表述 - 应落到真正的目的地城市")
+    void extractCity_provinceFirst_shouldFindRealDestination() {
+        // 「海南3日游，目的地海口」：没有这一步就只会拿到 null（省级词不在城市表里），
+        // 地点推荐会整个空掉
+        assertEquals("海口", CityOwnershipUtils.extractCity("海南3日游，目的地海口，想去骑楼老街、万绿园"));
+    }
+
+    // ==================== extractCities ====================
+
+    @Test
+    @DisplayName("多城市识别 - 按出现顺序返回全部，去重")
+    void extractCities_returnsAllInOrder() {
+        List<String> cities = CityOwnershipUtils.extractCities("三亚出发，最后去昆明");
+        assertEquals(List.of("三亚", "昆明"), cities,
+                "要按原文顺序给出全部城市，推荐才能逐个试");
+    }
+
+    @Test
+    @DisplayName("多城市识别 - extractCity 就是取第一个（行为兼容）")
+    void extractCity_isFirstOfExtractCities() {
+        String text = "先杭州后苏州";
+        List<String> all = CityOwnershipUtils.extractCities(text);
+        assertEquals(all.get(0), CityOwnershipUtils.extractCity(text),
+                "extractCity 必须仍是 extractCities 的第一个元素，否则既有调用方行为会漂移");
+    }
+
+    @Test
+    @DisplayName("多城市识别 - 同一城市词重复出现只记一次")
+    void extractCities_deduplicates() {
+        List<String> cities = CityOwnershipUtils.extractCities("北京三天，北京烤鸭，故宫");
+        assertEquals(1, cities.size(), "同一城市重复出现只记一次: " + cities);
+        assertEquals("北京", cities.get(0));
+    }
+
+    @Test
+    @DisplayName("多城市识别 - 路名不误判、空输入返回空列表")
+    void extractCities_edgeCases() {
+        assertTrue(CityOwnershipUtils.extractCities("去一条不知名的小路逛逛").isEmpty(),
+                "没有城市词、没有已知景点时应返回空列表");
+        assertTrue(CityOwnershipUtils.extractCities(null).isEmpty());
+        assertTrue(CityOwnershipUtils.extractCities("   ").isEmpty());
+    }
+
     // ==================== ownerCityOfPlace / belongsToCity ====================
 
     @Test

@@ -22,7 +22,8 @@ public final class CityOwnershipUtils {
             "重庆", "长沙", "厦门", "三亚", "大理", "丽江", "武汉", "青岛", "昆明",
             "洛阳", "天津", "郑州", "合肥", "福州", "贵阳", "南宁", "太原", "济南",
             "南昌", "沈阳", "长春", "拉萨", "银川", "西宁", "兰州", "宁波", "无锡",
-            "桂林", "敦煌", "珠海", "汕头", "唐山", "保定", "大同", "榆林", "汉中"
+            "桂林", "敦煌", "珠海", "汕头", "唐山", "保定", "大同", "榆林", "汉中",
+            "海口"
     ));
 
     static {
@@ -109,29 +110,52 @@ public final class CityOwnershipUtils {
 
     /** 从输入识别城市；优先显式城市名，排除「北京路」类路名误判 */
     public static String extractCity(String rawInput) {
+        List<String> all = extractCities(rawInput);
+        return all.isEmpty() ? null : all.get(0);
+    }
+
+    /**
+     * 从输入里识别出<b>所有</b>城市（按在原文出现的顺序，去重）。
+     *
+     * <h3>为什么需要这个</h3>
+     * {@link #extractCity} 只返回第一个匹配，遇到「海南3日游，目的地海口」这种
+     * **省级写在前面、真正的目的地写在后面**的表述，就只会拿到「海南」——
+     * 按省级去检索 POI 基本什么都搜不到。地点推荐这类需要真实城市名的场景，
+     * 要把候选城市逐个试过去。
+     *
+     * <p>行为兼容：{@link #extractCity} 就是取本方法的第一个元素，
+     * 所以既有调用方的结果<b>完全不变</b>。
+     */
+    public static List<String> extractCities(String rawInput) {
         if (rawInput == null || rawInput.isBlank()) {
-            return null;
+            return List.of();
         }
         String text = rawInput;
+        List<String> found = new ArrayList<>();
 
         // 1) 显式城市词（最长优先），排除后接路/街后缀的伪城市
         for (String city : CITIES) {
             int idx = text.indexOf(city);
             while (idx >= 0) {
                 if (!isRoadNameMatch(text, idx, city)) {
-                    return city;
+                    if (!found.contains(city)) {
+                        found.add(city);
+                    }
+                    break; // 同一个城市词只记一次
                 }
                 idx = text.indexOf(city, idx + city.length());
             }
         }
 
-        // 2) 景点名反查
-        for (Map.Entry<String, String> e : PLACE_TO_CITY.entrySet()) {
-            if (text.contains(e.getKey())) {
-                return e.getValue();
+        // 2) 景点名反查（补第一个显式城市之前出现的景点所指城市）
+        if (found.isEmpty()) {
+            for (Map.Entry<String, String> e : PLACE_TO_CITY.entrySet()) {
+                if (text.contains(e.getKey()) && !found.contains(e.getValue())) {
+                    found.add(e.getValue());
+                }
             }
         }
-        return null;
+        return found;
     }
 
     /** 匹配处是否像「北京路」这类外城路名 */

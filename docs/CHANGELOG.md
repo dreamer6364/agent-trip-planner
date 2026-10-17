@@ -50,14 +50,40 @@ TripForge 的所有重要变更都会记录在此文件中。
 - 关键词没命中而给了通用推荐时，如实告知「没找到正好对得上的」——用户要咖啡馆却给了
   天坛，不说明白就是误导。
 
+#### 端到端冒烟时发现并修复：推荐城市整个空掉
+
+真实行程「海南3日游，**目的地海口**」发「加个咖啡馆」，返回的是「没找到合适的地方」。
+根因是城市表 `CityOwnershipUtils.CITIES` **漏了海口**（省会却不在表里），景点归属表
+`PLACE_TO_CITY` 也没覆盖海南景点，于是 `extractCity` 返回 null，三级兜底全部空转。
+
+修复（两处，都不改既有行为）：
+
+1. **补数据**：`CITIES` 增加「海口」。
+2. **多城市逐个尝试**：新增 `CityOwnershipUtils.extractCities(rawInput)` 返回全部识别出的
+   城市（按出现顺序）；`extractCity` 实现改为「取第一个元素」，**行为完全不变**。
+   推荐侧 `candidateCities()` 把主城市排在前面、其余依次跟上，第一个搜不到就试下一个 ——
+   跨城行程（「三亚出发，最后去昆明」）不再因为出发地搜不到而整个空掉。
+
+> 端到端验证：直连 `/api/agent/recommend-places`（city=北京，query=加个咖啡馆）返回高德
+> 真实咖啡馆（要潮人民咖啡馆、糖房咖啡…，带地址与坐标）；`/api/agent/parse-edit-intent`
+> 对「加个咖啡馆 / 把故宫换成别的博物馆 / 第二天加个安静的地方」均标 `needChoice=true`，
+> 对真地名「加个天坛」为 `false`。
+
 #### 守卫
 
-- `PlacePhraseRulesTest`（11 项，含「不能误杀真地名」边界）
+- `PlacePhraseRulesTest`（14 项，含「不能误杀真地名」边界）
 - `VagueNameGateTest`（6 项）——**关键反向验证**：拆掉闸门后「咖啡馆」「别的博物馆」
   「安静的地方」三条用例如实变红，而真地名/remove/retime 三条保持绿色
 - `PlaceRecommendServiceTest`（9 项）——三级兜底各拆一级均变红
-- `TripChatNeedChoiceTest`（7 项）——拆掉「拉候选」步骤后三条用例如实变红
-- `scripts/verify-chat-recommend.mjs`（18 项跨服务契约）——短路闸门后如实报红
+- `TripChatNeedChoiceTest`（9 项）——拆掉「拉候选」步骤后三条用例如实变红
+- `CityOwnershipUtilsTest`（新增 5 项 `extractCities` 用例，含「extractCity 行为兼容」）
+- `scripts/verify-chat-recommend.mjs`（19 项跨服务契约）——短路闸门、只试第一个城市，
+  两种退化均如实报红
+
+### 验证
+
+全仓 **1053 项测试全绿**（1013 + 40），8 模块 BUILD SUCCESS；`npm run build` 通过；
+`verify-chat-recommend.mjs` 19/19。
 
 ---
 

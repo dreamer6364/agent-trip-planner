@@ -190,6 +190,30 @@ await check('拉候选失败能降级，不会让整轮对话崩掉', () => {
   return '降级可用'
 })
 
+await check('候选城市逐个试（省级写在前的跨城行程不能整个空掉）', () => {
+  const svc = readJava('trip-service/src/main/java/com/tripplanner/trip/service/TripChatService.java')
+  assert(/CityOwnershipUtils\.extractCities\(/.test(svc),
+    '没有用 extractCities 取全部候选城市，跨城行程只能拿到第一个')
+  // 判"找到了没"要用局部标志，不能看 map 里有没有 candidates 键
+  // （闸门结果里预置了空 candidates，用键存在性判断会把空列表当成找到了）
+  const fill = svc.slice(svc.indexOf('private void fillCandidates('))
+  assert(/boolean found = false/.test(fill), '缺少 found 标志')
+  assert(/if \(!found\)/.test(fill), '没有按 found 判断降级')
+  // 循环必须真的遍历全部候选城市：只匹配"调了 extractCities"是不够的，
+  // subList(0,1) 同样调了它却只试第一个 —— 那样跨城行程还是空
+  const loopLines = fill.split('\n').filter((l) => /for \(String city/.test(l))
+  assert(loopLines.length === 1, `应有一处城市循环，实际 ${loopLines.length} 处`)
+  assert(/for \(String city : candidateCities\(trip\)\) \{/.test(loopLines[0]),
+    `城市循环没有遍历全部候选城市：${loopLines[0].trim()}`)
+  const utils = readJava('common-module/src/main/java/com/tripplanner/common/util/CityOwnershipUtils.java')
+  assert(/public static List<String> extractCities\(/.test(utils), 'common-module 缺少 extractCities')
+  // extractCity 必须仍是 extractCities 的第一个元素，否则既有调用方行为会漂移
+  const ec = utils.slice(utils.indexOf('public static String extractCity('))
+  assert(/extractCities\(rawInput\)/.test(ec) && /all\.get\(0\)/.test(ec),
+    'extractCity 应实现为取 extractCities 的第一个，而不是另写一套逻辑')
+  return '多城市逐个尝试'
+})
+
 await check('Feign 客户端声明了 recommend-places', () => {
   const client = readJava('trip-service/src/main/java/com/tripplanner/trip/client/PlanServiceClient.java')
   assert(/@PostMapping\("\/recommend-places"\)/.test(client), '缺少 recommend-places 的 Feign 方法')

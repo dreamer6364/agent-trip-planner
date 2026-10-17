@@ -1,6 +1,7 @@
 package com.tripplanner.trip.service;
 
 import com.tripplanner.common.response.ApiResponse;
+import com.tripplanner.common.util.CityOwnershipUtils;
 import com.tripplanner.common.util.JsonUtils;
 import com.tripplanner.trip.client.PlanServiceClient;
 import com.tripplanner.trip.dto.request.ItineraryEditCommand;
@@ -188,43 +189,82 @@ public class TripChatService {
      *
      * <p>调用失败只降级 message，绝不让它冒泡成 500 ——
      * 推荐是"锦上添花"，对话本身必须完整。
+     *
+     * <p>城市要逐个试：{@code extractCity} 只返回第一个匹配，遇到
+     * 「海南3日游，目的地海口」这种省级写在前面、真正目的地写在后面的表述，
+     * 只会拿到「海南」——按省级检索 POI 基本什么都搜不到。
      */
     private void fillCandidates(Map<String, Object> applied, Trip trip, Map<String, Object> intent) {
-        Map<String, Object> request = new LinkedHashMap<>();
-        request.put("city", cityOf(trip));
         // 优先用解析侧给的 placeQuery（原话信息量最大）；老版本没有这个字段时退回 newName
         Object placeQuery = intent.get("placeQuery");
-        request.put("query", placeQuery == null ? intent.get("newName") : placeQuery);
-        request.put("exclude", currentActivities(trip).stream()
+        Object query = placeQuery == null ? intent.get("newName") : placeQuery;
+        List<String> exclude = currentActivities(trip).stream()
                 .map(a -> a.get("poi_name") == null ? null : String.valueOf(a.get("poi_name")))
                 .filter(java.util.Objects::nonNull)
-                .toList());
-        request.put("limit", 5);
-        try {
-            ApiResponse<Map<String, Object>> resp = planServiceClient.recommendPlaces(AUTH_HEADER, request);
-            if (resp != null && resp.isSuccess() && resp.getData() != null) {
-                Object candidates = resp.getData().get("candidates");
-                applied.put("candidates", candidates == null ? List.of() : candidates);
-                Object source = resp.getData().get("source");
-                if (source != null) {
-                    applied.put("candidateSource", source);
+                .toList();
+
+        boolean found = false;
+        for (String city : candidateCities(trip)) {
+            Map<String, Object> request = new LinkedHashMap<>();
+            request.put("city", city);
+            request.put("query", query);
+            request.put("exclude", exclude);
+            request.put("limit", 5);
+            try {
+                ApiResponse<Map<String, Object>> resp = planServiceClient.recommendPlaces(AUTH_HEADER, request);
+                if (resp != null && resp.isSuccess() && resp.getData() != null) {
+                    Object candidates = resp.getData().get("candidates");
+                    List<?> list = candidates instanceof List<?> l ? l : List.of();
+                    if (!list.isEmpty()) {
+                        found = true;
+                        applied.put("candidates", candidates);
+                        Object source = resp.getData().get("source");
+                        if (source != null) {
+                            applied.put("candidateSource", source);
+                        }
+                        Object notice = resp.getData().get("notice");
+                        if (notice != null) {
+                            applied.put("candidateNotice", notice);
+                        }
+                        break;
+                    }
                 }
-                Object notice = resp.getData().get("notice");
-                if (notice != null) {
-                    applied.put("candidateNotice", notice);
-                }
+            } catch (Exception e) {
+                log.warn("拉取地点候选失败: tripId={}, city={}, err={}", trip.getId(), city, e.toString());
             }
-        } catch (Exception e) {
-            log.warn("拉取地点候选失败: tripId={}, err={}", trip.getId(), e.toString());
         }
-        if (!applied.containsKey("candidates")) {
+
+        if (!found) {
             applied.put("candidates", List.of());
-            applied.put("message", "没找到合适的地方，你可以直接说出想去的名字");
-        } else if (applied.get("candidates") instanceof List<?> l && l.isEmpty()) {
             applied.put("message", "没找到合适的地方，你可以直接说出想去的名字");
         } else {
             applied.put("message", "给你找了这几个地方，点一个就行");
         }
+    }
+
+    /**
+     * 推荐用的候选城市列表：主城市在前，其余识别出的城市依次跟上。
+     *
+     * <p>跨城行程（「海南3日游，目的地海口」）里主城市是省级，按它搜不到东西，
+     * 必须能把后面的城市也试一遍。识别不出任何城市时退回 null 让上游按无城市检索。
+     */
+    private List<String> candidateCities(Trip trip) {
+        List<String> cities = new ArrayList<>();
+        String primary = cityOf(trip);
+        if (primary != null && !primary.isBlank()) {
+            cities.add(primary);
+        }
+        if (trip.getRawInput() != null) {
+            for (String c : CityOwnershipUtils.extractCities(trip.getRawInput())) {
+                if (!cities.contains(c)) {
+                    cities.add(c);
+                }
+            }
+        }
+        if (cities.isEmpty()) {
+            cities.add(null);
+        }
+        return cities;
     }
 
     /** 取一段行程的完整对话（时间正序） */
@@ -289,7 +329,7 @@ public class TripChatService {
         if (trip.getRawInput() == null) {
             return null;
         }
-        return com.tripplanner.common.util.CityOwnershipUtils.extractCity(trip.getRawInput());
+        return CityOwnershipUtils.extractCity(trip.getRawInput());
     }
 
     private static ItineraryEditCommand toCommand(Map<String, Object> intent) {
