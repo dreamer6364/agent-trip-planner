@@ -10,6 +10,7 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -207,6 +208,51 @@ class DayLoadRulesTest {
     void mostLoadedDayHandlesEmpty() {
         assertEquals(-1, DayLoadRules.mostLoadedDay(null));
         assertEquals(-1, DayLoadRules.mostLoadedDay(List.of()));
+    }
+
+    @Test
+    @DisplayName("TC-15 最松的一天：占比最低；打平取较早的（与 mostLoadedDay 同口径）")
+    void leastLoadedDayIsDeterministic() {
+        List<Map<String, Object>> acts = new ArrayList<>();
+        acts.addAll(withDay(day(
+                act("故宫", 120, "09:00", "11:00", 30),
+                act("北海公园", 90, "11:30", "13:00", null)), 1)); // 240/720
+        acts.addAll(withDay(day(
+                act("颐和园", 240, "09:00", "13:00", 30),
+                act("天坛", 240, "13:30", "17:30", 30),
+                act("恭王府", 240, "18:00", "22:00", null)), 2)); // 780/720
+
+        assertEquals(1, DayLoadRules.leastLoadedDay(acts), "应挑占比最低的第 1 天");
+
+        // 与 mostLoadedDay 必须挑不出同一天（否则"加最松"会变成"加最满"）
+        assertNotEquals(DayLoadRules.mostLoadedDay(acts), DayLoadRules.leastLoadedDay(acts));
+
+        // 最松的必须挑得出来，而不是"永远第 1 天"：这里第 1 天排满、第 2 天几乎空着，
+        // 恒返回第一天这种退化只有这条用例能抓住（其余用例最松的恰好都是第 1 天）
+        List<Map<String, Object>> reversed = new ArrayList<>();
+        reversed.addAll(withDay(day(
+                act("颐和园", 240, "09:00", "13:00", 30),
+                act("天坛", 240, "13:30", "17:30", 30),
+                act("恭王府", 240, "18:00", "22:00", null)), 1)); // 780/720
+        reversed.addAll(withDay(day(
+                act("故宫", 120, "09:00", "11:00", 30),
+                act("北海公园", 90, "11:30", "13:00", null)), 2)); // 240/720
+        assertEquals(2, DayLoadRules.leastLoadedDay(reversed),
+                "第 1 天排满、第 2 天最松时必须挑第 2 天: " + DayLoadRules.leastLoadedDay(reversed));
+        assertEquals(1, DayLoadRules.mostLoadedDay(reversed), "最满的应是第 1 天");
+
+        List<Map<String, Object>> tie = new ArrayList<>();
+        tie.addAll(withDay(List.of(act("故宫", 300, "09:00", "14:00", null)), 1));
+        tie.addAll(withDay(List.of(act("颐和园", 300, "09:00", "14:00", null)), 2));
+        assertEquals(1, DayLoadRules.leastLoadedDay(tie));
+        assertEquals(1, DayLoadRules.leastLoadedDay(tie), "同样输入必须给出同样答案");
+    }
+
+    @Test
+    @DisplayName("TC-16 最松的一天：没有活动时返回 -1，不抛异常")
+    void leastLoadedDayHandlesEmpty() {
+        assertEquals(-1, DayLoadRules.leastLoadedDay(null));
+        assertEquals(-1, DayLoadRules.leastLoadedDay(List.of()));
     }
 
     @Test

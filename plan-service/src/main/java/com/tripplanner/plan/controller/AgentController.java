@@ -4,11 +4,14 @@ import com.tripplanner.common.response.ApiResponse;
 import com.tripplanner.common.response.ErrorDetail;
 import com.tripplanner.plan.agent.ReActAgent;
 import com.tripplanner.plan.agent.TripPlanningAgent;
+import com.tripplanner.plan.agent.chat.AgentChatService;
 import com.tripplanner.plan.agent.clarify.PoiClarifyService;
 import com.tripplanner.plan.agent.edit.IntentParserService;
+import com.tripplanner.plan.dto.request.ChatRequest;
 import com.tripplanner.plan.dto.request.ClarifyRequest;
 import com.tripplanner.plan.dto.request.EditIntentRequest;
 import com.tripplanner.plan.dto.request.PlaceRecommendRequest;
+import com.tripplanner.plan.dto.response.ChatReply;
 import com.tripplanner.plan.dto.response.ClarifyResponse;
 import com.tripplanner.plan.dto.response.EditIntent;
 import com.tripplanner.plan.service.PlaceRecommendService;
@@ -50,6 +53,7 @@ public class AgentController {
     private final PoiClarifyService poiClarifyService;
     private final IntentParserService intentParserService;
     private final PlaceRecommendService placeRecommendService;
+    private final AgentChatService agentChatService;
 
     @Value("${zhipu.api-key:${llm.api-key:}}")
     private String apiKey;
@@ -292,6 +296,29 @@ public class AgentController {
                 request.getCity(), request.getQuery(),
                 request.getExclude() == null ? 0 : request.getExclude().size());
         return ResponseEntity.ok(ApiResponse.success(placeRecommendService.recommend(request)));
+    }
+
+    /**
+     * 对话助手：改稿指令之外的话在这里聊（v1.44.0 功能 3）。
+     *
+     * <p>与 {@link #parseEditIntent} 的分工：那个判断"这是不是改稿指令"；
+     * 这里处理"不是改稿指令"的情况 —— 打招呼、问行程、求推荐。
+     * 求推荐的轮次会附一批真实候选（{@code candidates}），trip-service 存进
+     * 助手消息，用户点一张卡就加进行程。
+     *
+     * <p>HTTP 恒为 200：LLM 不可用时走规则兜底文案（{@code fallback=true}），
+     * 对话功能不因此整体不可用 —— 本机 Zhipu 反复 429 是常态，
+     * "一会儿接不上大脑"不能表现为"助手死了"。
+     */
+    @PostMapping("/chat")
+    @Operation(summary = "对话助手", description = "非改稿的聊天/提问/求推荐：带行程上下文生成自然回复，推荐轮附真实候选")
+    public ResponseEntity<ApiResponse<ChatReply>> chat(@Valid @RequestBody ChatRequest request) {
+        log.info("收到对话请求: city={}, activities={}, history={}, message={}",
+                request.getCity(),
+                request.getActivities() == null ? 0 : request.getActivities().size(),
+                request.getHistory() == null ? 0 : request.getHistory().size(),
+                request.getMessage());
+        return ResponseEntity.ok(ApiResponse.success(agentChatService.chat(request)));
     }
 
     @GetMapping("/health")

@@ -2,6 +2,7 @@ package com.tripplanner.trip.service;
 
 import com.tripplanner.common.response.ApiResponse;
 import com.tripplanner.common.util.CityOwnershipUtils;
+import com.tripplanner.common.util.DayLoadRules;
 import com.tripplanner.common.util.JsonUtils;
 import com.tripplanner.trip.client.PlanServiceClient;
 import com.tripplanner.trip.dto.request.ItineraryEditCommand;
@@ -78,6 +79,14 @@ public class TripChatService {
         // 2) 解析意图
         Map<String, Object> intent = parseIntent(trip, message.trim());
 
+        // 2.5) 不是改稿指令 → 交给对话助手聊（v1.44.0 功能 3）
+        // 「你好」「给我推荐一个博物馆」在改稿解析里一定是 action=null。
+        // 以前到这里只能回一句"没能理解这句改稿指令"，抽屉像个只听指令的机器人；
+        // 现在这类话得到一句人话回复（寒暄有人应、求推荐给候选），并且不落版本。
+        if (intent.get("action") == null) {
+            return chatTurn(tripId, userId, trip, message.trim());
+        }
+
         // 3) 落地
         ItineraryEditCommand cmd = toCommand(intent);
         Map<String, Object> applied;
@@ -117,6 +126,98 @@ public class TripChatService {
     }
 
     /**
+     * 对话助手轮：回复一句人话，不改行程（v1.44.0 功能 3）。
+     *
+     * <p>与改稿轮的区别不只是"不落地"：改稿轮的回答主体是<b>结果</b>（新增了什么、
+     * 换掉了什么），这一轮的回答主体就是<b>话本身</b>。求推荐的轮次会附带一批
+     * 真实候选（{@code candidates}），前端渲染成卡片，用户点一张卡才由
+     * {@link #choose} 合成一条 add 指令落地。
+     *
+     * <h3>为什么也走 plan-service</h3>
+     * 生成回复要 LLM 和推荐检索，这两样都只在 plan-service 侧；trip-service 只负责
+     * 编排与落库，和改稿解析/落地分离保持同一个格局。
+     *
+     * <h3>失败怎么降级</h3>
+     * plan-service 挂了也要给用户一句有用的话（说明现在接不上大脑、能做什么），
+     * 而不是把异常抛成 500 —— 对话记录必须完整，用户看得见自己说过什么。
+     */
+    private TripChatMessage chatTurn(String tripId, String userId, Trip trip, String message) {
+        Map<String, Object> request = new LinkedHashMap<>();
+        request.put("message", message);
+        request.put("city", cityOf(trip));
+        request.put("activities", slimForPrompt(currentActivities(trip)));
+        request.put("history", recentHistory(tripId));
+
+        String reply = null;
+        Object candidates = null;
+        Object candidateSource = null;
+        try {
+            ApiResponse<Map<String, Object>> resp = planServiceClient.chat(AUTH_HEADER, request);
+            if (resp != null && resp.isSuccess() && resp.getData() != null) {
+                reply = str(resp.getData().get("reply"));
+                candidates = resp.getData().get("candidates");
+                candidateSource = resp.getData().get("candidateSource");
+            } else {
+                log.warn("对话助手返回异常: tripId={}", trip.getId());
+            }
+        } catch (Exception e) {
+            log.warn("调用 plan-service 对话失败: tripId={}, err={}", trip.getId(), e.toString());
+        }
+
+        TripChatMessage assistant = new TripChatMessage();
+        assistant.setTripId(tripId);
+        assistant.setUserId(userId);
+        assistant.setRole("assistant");
+        Map<String, Object> intent = new LinkedHashMap<>();
+        intent.put("action", null);
+        intent.put("kind", "chat");
+        assistant.setIntentJson(jsonUtils.toJson(intent));
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("chat", true);
+        if (candidates instanceof List<?> list && !list.isEmpty()) {
+            // 候选卡片与 2A 完全同构：前端 candidatesOf 读的就是这个字段
+            result.put("candidates", candidates);
+            if (candidateSource != null) {
+                result.put("candidateSource", candidateSource);
+            }
+        }
+        assistant.setResultJson(jsonUtils.toJson(result));
+        // 对话轮不改行程：applied 恒 false（前端据此不刷新行程、不显示"改动结果"）
+        assistant.setApplied(false);
+        assistant.setContent(reply == null || reply.isBlank()
+                ? "这会儿接不上大脑，请稍后再试一次。"
+                : reply);
+        chatRepository.insert(assistant);
+        return assistant;
+    }
+
+    /**
+     * 最近几轮对话（时间正序，最多 8 条）。
+     *
+     * <p>给 LLM 当上下文：没有历史时「改成 3 天」这种指代接不上，
+     * 助手会表现得像失忆。取 8 条是成本与效果的折中 —— 更早的对话对当前这句
+     * 基本没有影响，却每条都要花 token。
+     */
+    private List<Map<String, Object>> recentHistory(String tripId) {
+        List<TripChatMessage> list = chatRepository.findByTripIdOrderByCreatedAt(tripId);
+        if (list == null || list.isEmpty()) {
+            return List.of();
+        }
+        int from = Math.max(0, list.size() - 8);
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (TripChatMessage m : list.subList(from, list.size())) {
+            if (m.getContent() == null || m.getContent().isBlank()) {
+                continue;
+            }
+            Map<String, Object> one = new LinkedHashMap<>();
+            one.put("role", m.getRole());
+            one.put("content", m.getContent());
+            out.add(one);
+        }
+        return out;
+    }
+
+    /**
      * 用户从候选卡片里挑了一个地点，拿着真实地名重新落地（v1.42.0 功能 2A）。
      *
      * <p>复用 {@code needChoice} 那条助手消息里存的意图：动作、目标、天次都原样保留，
@@ -139,7 +240,10 @@ public class TripChatService {
             throw new IllegalArgumentException("只能在待选择的回复上挑选地点");
         }
         Map<String, Object> intent = jsonUtils.fromJson(pending.getIntentJson(), Map.class);
-        if (intent == null || intent.get("action") == null) {
+        // 对话推荐的点选（v1.44.0 功能 3）：这条回复没有改稿意图，但只要它是
+        // 对话轮（resultJson.chat=true），点的就是推荐候选 —— 合成一条 add 落地
+        boolean chatPick = intent == null || intent.get("action") == null;
+        if (chatPick && !Boolean.TRUE.equals(readField(pending.getResultJson(), "chat"))) {
             throw new IllegalArgumentException("这条回复没有可执行的改稿意图");
         }
 
@@ -153,7 +257,19 @@ public class TripChatService {
         chatRepository.insert(pickMsg);
 
         // 2) 原意图 + 用户挑的真实地名 → 重新落地
-        ItineraryEditCommand cmd = toCommand(intent);
+        ItineraryEditCommand cmd;
+        Integer pickedDay = null;
+        if (chatPick) {
+            cmd = new ItineraryEditCommand();
+            cmd.setAction("add");
+            // 用户没说加哪天 → 挑最松的那天：加在最满的那天等于把推荐变成添乱
+            pickedDay = leastLoadedDay(tripId);
+            if (pickedDay != null) {
+                cmd.setDay(pickedDay);
+            }
+        } else {
+            cmd = toCommand(intent);
+        }
         cmd.setNewName(choice.getName().trim());
         cmd.setLat(choice.getLat());
         cmd.setLng(choice.getLng());
@@ -178,13 +294,42 @@ public class TripChatService {
         assistant.setResultJson(jsonUtils.toJson(applied));
         boolean ok = Boolean.TRUE.equals(applied.get("success"));
         assistant.setApplied(ok);
-        assistant.setContent(buildReply(intent, applied, ok, false));
+        assistant.setContent(replyAfterPick(intent, applied, ok, chatPick, pickedDay));
         if (!ok) {
             Object msg = applied.get("message");
             assistant.setErrorMsg(msg == null ? "未能完成这次修改" : String.valueOf(msg));
         }
         chatRepository.insert(assistant);
         return assistant;
+    }
+
+    /**
+     * 点选之后的回复文案。
+     *
+     * <p>对话点选要多说一句"加在了第几天"：用户只说「推荐一个博物馆」，加到哪天
+     * 是系统替他决定的 —— 替他决定了就得如实告诉他，否则他翻行程时会对不上。
+     */
+    private static String replyAfterPick(Map<String, Object> intent, Map<String, Object> applied,
+                                         boolean ok, boolean chatPick, Integer pickedDay) {
+        if (chatPick && ok) {
+            Object summary = applied.get("summary");
+            String base = summary == null || String.valueOf(summary).isBlank()
+                    ? "已更新行程" : String.valueOf(summary);
+            return pickedDay != null
+                    ? base + "，加在了第 " + pickedDay + " 天（这天安排最松）。"
+                    : base + "。";
+        }
+        return buildReply(intent, applied, ok, false);
+    }
+
+    /** 当前行程里安排最松的一天（对话推荐点选后的默认落点）；没有活动时返回 null */
+    private Integer leastLoadedDay(String tripId) {
+        Trip trip = tripRepository.selectById(tripId);
+        if (trip == null) {
+            return null;
+        }
+        int day = DayLoadRules.leastLoadedDay(currentActivities(trip));
+        return day < 0 ? null : day;
     }
 
     /**
@@ -412,7 +557,7 @@ public class TripChatService {
         Map<String, Object> request = new LinkedHashMap<>();
         request.put("rawInput", message);
         request.put("city", cityOf(trip));
-        request.put("activities", currentActivities(trip));
+        request.put("activities", slimForPrompt(currentActivities(trip)));
         request.put("round", 1);
         try {
             ApiResponse<Map<String, Object>> resp = planServiceClient.parseEditIntent(AUTH_HEADER, request);
@@ -429,6 +574,16 @@ public class TripChatService {
         return empty;
     }
 
+    /**
+     * 当前版本的完整活动列表。
+     *
+     * <p><b>必须返回完整字段</b>：负荷计算（{@code leastLoadedDay}）要读
+     * {@code duration_min} / {@code travel_duration_min}。早先这里为了省 token 直接返回
+     * 只含 {@code day}+{@code poi_name} 的瘦身列表，结果算负荷时缺失的时长被默认值顶上，
+     * 每天算出来一样重，「挑最松的一天」静默退化成「挑项最少的那天」——
+     * 实测把推荐加到了游览时长最满的那天。瘦身只在拼提示词那一处做
+     * （见 {@link #slimForPrompt}）。
+     */
     private List<Map<String, Object>> currentActivities(Trip trip) {
         if (trip.getCurrentVersionId() == null) {
             return List.of();
@@ -438,10 +593,15 @@ public class TripChatService {
             return List.of();
         }
         List<Map<String, Object>> acts = jsonUtils.fromJson(version.getActivities(), List.class);
-        if (acts == null) {
-            return List.of();
-        }
-        // 只带定位需要的字段：整份活动 JSON 可能有几十个字段，全塞进提示词纯属浪费 token
+        return acts == null ? List.of() : acts;
+    }
+
+    /**
+     * 只留提示词需要的字段：整份活动 JSON 有十几个字段，全塞进去纯属浪费 token。
+     *
+     * <p>瘦身<b>只能</b>用在拼提示词这一处 —— 任何要算账的地方都得用完整列表。
+     */
+    private static List<Map<String, Object>> slimForPrompt(List<Map<String, Object>> acts) {
         List<Map<String, Object>> slim = new ArrayList<>();
         for (Map<String, Object> a : acts) {
             Map<String, Object> one = new LinkedHashMap<>();

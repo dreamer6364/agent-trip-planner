@@ -36,6 +36,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -112,14 +113,12 @@ class TripChatServiceTest {
         assertEquals("user", captor.getAllValues().get(0).getRole());
         assertEquals("把故宫换成颐和园", captor.getAllValues().get(0).getContent());
 
-        // 真正属于本服务的契约：解析不出来就别拿一个瞎猜的动作去落地
-        ArgumentCaptor<ItineraryEditCommand> cmdCaptor = ArgumentCaptor.forClass(ItineraryEditCommand.class);
-        verify(alternativeService).applyEditIntent(anyString(), anyString(), cmdCaptor.capture());
-        org.junit.jupiter.api.Assertions.assertNull(cmdCaptor.getValue().getAction(),
-                "解析失败时不应臆造一个动作去改行程");
-        // 意图里要如实记下"解析服务不可用"
-        assertTrue(reply.getIntentJson().contains("不可用"),
-                "意图留痕要说清为什么没解析出来: " + reply.getIntentJson());
+        // 真正属于本服务的契约：解析不出来就别拿一个瞎猜的动作去落地。
+        // v1.44.0 起解析失败也转交对话路径（plan-service 整体不可用时对话同样失败），
+        // 两条路径都不会碰行程 —— 一行都不改比瞎改更接近"没出错"
+        verify(alternativeService, never()).applyEditIntent(anyString(), anyString(), any());
+        assertTrue(reply.getContent().contains("接不上大脑"),
+                "服务不可用时要如实说，而不是假装听懂了: " + reply.getContent());
     }
 
     @Test

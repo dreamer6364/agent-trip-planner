@@ -141,6 +141,35 @@ public final class DayLoadRules {
     }
 
     /**
+     * 挑出"最松"的那一天。
+     *
+     * <p>对话推荐地点后的默认落点（v1.44.0 功能 3）：用户只说「推荐一个博物馆」，
+     * 没说加哪天。加在最满的那天等于把推荐变成添乱，所以挑占比最低的这天。
+     * 与 {@link #mostLoadedDay} 同一个口径：打平取较早的一天，判据必须确定。
+     *
+     * @return 天数（1 基）；没有任何活动时返回 -1
+     */
+    public static int leastLoadedDay(List<Map<String, Object>> activities) {
+        if (activities == null || activities.isEmpty()) {
+            return -1;
+        }
+        Map<Integer, List<Map<String, Object>>> byDay = new LinkedHashMap<>();
+        for (Map<String, Object> a : activities) {
+            byDay.computeIfAbsent(dayOf(a), k -> new ArrayList<>()).add(a);
+        }
+        int best = -1;
+        double bestRatio = Double.MAX_VALUE;
+        for (Map.Entry<Integer, List<Map<String, Object>>> e : byDay.entrySet()) {
+            double ratio = ((Number) analyze(e.getValue()).get("ratio")).doubleValue();
+            if (ratio < bestRatio) {
+                bestRatio = ratio;
+                best = e.getKey();
+            }
+        }
+        return best;
+    }
+
+    /**
      * 取某一天的活动（1 基）。
      *
      * <p>放这里而不是各服务自己写循环：两个服务都要"按天取活动"，

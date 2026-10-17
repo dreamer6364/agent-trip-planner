@@ -49,12 +49,14 @@ class AgentControllerPlanContractTest {
     private IntentParserService intentParserService;
     @Mock
     private PlaceRecommendService placeRecommendService;
+    @Mock
+    private com.tripplanner.plan.agent.chat.AgentChatService agentChatService;
     private AgentController controller;
 
     @BeforeEach
     void setUp() {
         controller = new AgentController(tripPlanningAgent, reActAgent, poiClarifyService,
-                intentParserService, placeRecommendService);
+                intentParserService, placeRecommendService, agentChatService);
     }
 
     private ApiResponse<Map<String, Object>> callPlanItinerary(Map<String, Object> agentResult) {

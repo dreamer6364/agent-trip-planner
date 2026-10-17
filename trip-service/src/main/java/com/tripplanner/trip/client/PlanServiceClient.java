@@ -48,6 +48,23 @@ public interface PlanServiceClient {
     );
 
     /**
+     * 对话助手：改稿指令之外的话在这里聊（v1.44.0 功能 3）。
+     *
+     * <p>只有改稿意图解析返回 {@code action=null} 时才调这里 ——
+     * 「你好」「给我推荐一个博物馆」这类话不是改稿指令，但也不该吃一句
+     * "没能理解"。求推荐的轮次会附一批真实候选（{@code candidates}），
+     * 用户点一张卡就走 {@link #chooseChatPlace} 同一条落地链路加进行程。
+     *
+     * <p>返回值用 Map 而不是 plan-service 的 DTO：trip-service 不依赖 plan-service
+     * （模块边界），字段按 {@code reply / candidates / candidateSource / notice / fallback} 读。
+     */
+    @PostMapping("/chat")
+    ApiResponse<Map<String, Object>> chat(
+            @RequestHeader("Authorization") String authHeader,
+            @RequestBody Map<String, Object> request
+    );
+
+    /**
      * 按"类别/需求"推荐真实地点（v1.42.0 功能 2A）。
      *
      * <p>用户说「加个咖啡馆」时 plan-service 会标 {@code needChoice}，trip-service

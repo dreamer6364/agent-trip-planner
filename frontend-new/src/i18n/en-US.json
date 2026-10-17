@@ -578,13 +578,13 @@
     "backToMyTrips": "Back to My Trips"
   },
   "chat": {
-    "open": "Open edit chat",
-    "title": "Edit by chat",
-    "subtitle": "Describe a change in one sentence — it becomes a new version",
+    "open": "Open trip assistant",
+    "title": "Trip Assistant",
+    "subtitle": "Chat or edit — changes become a new version",
     "loading": "Loading conversation…",
-    "empty": "No messages yet. Tell me what you want to change.",
+    "empty": "No messages yet. Chat away, or tell me what to change.",
     "trySaying": "Try saying:",
-    "placeholder": "e.g. Replace the Palace Museum with the Summer Palace",
+    "placeholder": "e.g. Replace the Palace Museum, or ask for a museum tip",
     "send": "Send",
     "sending": "Working…",
     "sendFailed": "Failed to send. Please try again later.",
