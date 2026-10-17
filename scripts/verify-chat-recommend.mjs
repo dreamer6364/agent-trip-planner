@@ -235,6 +235,11 @@ await check('抽屉渲染候选卡片，点击真的发请求', () => {
   // 卡片要点得了：v-for 渲染 + click 绑定
   assert(/v-for="c in candidatesOf\(msg\)"/.test(drawer), '没有遍历渲染候选卡片')
   assert(/@click="choose\(msg, c\)"/.test(drawer), '卡片没有绑定点击')
+  // 与 2B 同款教训：只匹配"调了 candidatesOf"拦不住把函数体退化成 `return []`
+  const fn = drawer.slice(drawer.indexOf('function candidatesOf('))
+  const body = fn.slice(0, fn.indexOf('\n}'))
+  assert(/parsed\.candidates/.test(body),
+    'candidatesOf 没有真的读 resultJson.candidates，退化成 return [] 时没有任何测试会红')
   return '卡片可点'
 })
 
@@ -249,7 +254,9 @@ await check('点选请求走 scope.run（防 ISSUE-050 幽灵任务）', () => {
 
 await check('候选只显示一次（点过之后不再重复给卡片）', () => {
   const drawer = read('components/trip/ChatDrawer.vue')
-  assert(/shouldShowCandidates/.test(drawer), '没有"是否还该显示候选"的判断')
+  // 2A 候选与 2B 建议共用同一个判据（shouldShowCards）：两处口径必须一致，
+  // 各写一份必然出现"建议点过了还挂着卡片"这种不对称行为
+  assert(/shouldShowCards/.test(drawer), '没有"是否还该显示卡片"的判断')
   assert(/选：/.test(drawer), '没有按"选："前缀识别用户已选过')
   return '不重复打扰'
 })

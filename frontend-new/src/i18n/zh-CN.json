@@ -591,7 +591,8 @@
     "notApplied": "这次没有改动行程",
     "appliedToast": "已按你说的改好行程",
     "pickOne": "挑一个就行：",
-    "picking": "安排中…"
+    "picking": "安排中…",
+    "pickSuggestion": "挑一条建议，我直接改："
   },
   "tripDetail": {
     "versionCurrent": " (当前)",

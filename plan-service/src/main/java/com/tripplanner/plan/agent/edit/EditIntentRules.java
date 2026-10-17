@@ -4,7 +4,6 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.tripplanner.plan.dto.request.EditIntentRequest;
 import com.tripplanner.plan.dto.response.EditIntent;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.regex.Matcher;
@@ -23,6 +22,8 @@ import java.util.regex.Pattern;
  *       改错行程比没改更糟。</li>
  *   <li><b>不追求覆盖所有说法</b>：覆盖不到就返回不完整的意图（confidence 低），
  *       由落地侧请用户再说清楚。</li>
+ *   <li><b>不把"太赶了"翻译成魔法比例</b>：只抱怨赶/满而不给时长的说法解析为
+ *       {@code diagnose}（v1.43.0 功能 2B），由落地侧算负荷、给可执行建议。</li>
  * </ul>
  */
 public final class EditIntentRules {
@@ -45,7 +46,7 @@ public final class EditIntentRules {
 
     /** 只认"明显在说时间/强度"的说法；"故宫"这种名字不会命中 */
     private static final Pattern RETIME = Pattern.compile(
-            "太赶|太紧|太累|别那么赶|不那么赶|紧凑|时间太长|时间太短|延长|缩短|多留|少留|晚点|早点");
+            "太赶|太紧|太累|太满|太密|别那么赶|不那么赶|紧凑|时间太长|时间太短|延长|缩短|多留|少留|晚点|早点");
 
     private static final Pattern DAY = Pattern.compile("第\\s*([一二三四五六七八九十两]|\\d+)\\s*天");
 
@@ -90,17 +91,27 @@ public final class EditIntentRules {
             out.setAction("add");
             out.setNewName(clean(m.group(1)));
             out.setConfidence(0.7);
-        } else if (RETIME.matcher(text).find() || extractDurationMin(text) != null) {
-            // 两类信号都算"在调时间"：① 明确说了太赶/延长这类词；
-            // ② 直接给了具体时长（"故宫待 2 小时"）—— 只说时长也是常见的改法。
-            // 这类说法常常不点名景点，只带天或时段，故 isComplete() 认可 day != null。
-            out.setAction("retime");
-            out.setTargetName(nearestName(text));
-            out.setConfidence(0.55);
         } else {
-            out.setNotice("没能理解这句改稿指令");
-            out.setConfidence(0.0);
-            return out;
+            // 没有 replace/remove/add 动词时，才看"是不是在说时间/强度"：
+            // ① 明确说了太赶/延长这类词；② 直接给了具体时长（"故宫待 2 小时"）。
+            // 只抱怨赶/满而不给时长的说法解析为 diagnose（v1.43.0 功能 2B）——
+            // 让系统算负荷给建议，而不是硬猜一个"缩短 20%"之类的魔法比例。
+            Integer durationMin = extractDurationMin(text);
+            boolean retimeWord = RETIME.matcher(text).find();
+            if (!retimeWord && durationMin == null) {
+                out.setNotice("没能理解这句改稿指令");
+                out.setConfidence(0.0);
+                return out;
+            }
+            if (retimeWord && durationMin == null) {
+                out.setAction("diagnose");
+                out.setConfidence(0.6);
+            } else {
+                // 这类说法常常不点名景点，只带天或时段，故 isComplete() 认可 day != null
+                out.setAction("retime");
+                out.setTargetName(nearestName(text));
+                out.setConfidence(0.55);
+            }
         }
 
         out.setDay(extractDay(text));
@@ -167,7 +178,8 @@ public final class EditIntentRules {
     public static String buildPrompt(EditIntentRequest request) {
         StringBuilder sb = new StringBuilder();
         sb.append("你是行程编辑助手。用户会对已生成的行程说一句修改指令，请把它转成结构化意图。\n\n");
-        sb.append("允许的动作（action）只有四种：replace（替换）、remove（删除）、add（新增）、retime（调整时间/时长）。\n");
+        sb.append("允许的动作（action）只有五种：replace（替换）、remove（删除）、add（新增）、")
+                .append("retime（调整时间/时长）、diagnose（只抱怨赶/满，让系统算负荷给建议）。\n");
         sb.append("字段：action, targetName（要改的景点名，原文照抄）, newName（replace/add 的目标名）, ");
         sb.append("day（第几天，整数，没说就 null）, timeOfDay（morning|afternoon|evening，没说就 null）, ");
         sb.append("durationMin（retime 的目标时长或 add 的期望时长，没说就 null）, ");
@@ -175,7 +187,9 @@ public final class EditIntentRules {
         sb.append("要求：\n");
         sb.append("1. 只输出一个 JSON 对象，不要任何解释文字。\n");
         sb.append("2. targetName / newName 必须是当前行程里真实存在的名字，或用户原话里写的名字，不要自己编造。\n");
-        sb.append("3. 认不出动作就返回 {\"action\": null}，不要猜。\n\n");
+        sb.append("3. 认不出动作就返回 {\"action\": null}，不要猜。\n");
+        sb.append("4. 用户只说「太赶了」「第二天太满」这类感受、没有给出具体时长时，action=diagnose")
+                .append("（系统会自己算负荷并给删减/缩时长建议）；只有明确给了目标时长才是 retime。\n\n");
 
         if (request.getCity() != null && !request.getCity().isBlank()) {
             sb.append("目标城市：").append(request.getCity()).append('\n');
@@ -228,8 +242,8 @@ public final class EditIntentRules {
         }
         out.setSummary(textOrNull(root.get("summary")));
 
-        // 动作必须是四种之一，否则视为没解析出来 —— 不能让未知动作流到落地侧
-        if (out.getAction() == null || !List.of("replace", "remove", "add", "retime").contains(out.getAction())) {
+        // 动作必须是五种之一，否则视为没解析出来 —— 不能让未知动作流到落地侧
+        if (out.getAction() == null || !List.of("replace", "remove", "add", "retime", "diagnose").contains(out.getAction())) {
             return null;
         }
         if (out.getSummary() == null) {
@@ -251,6 +265,8 @@ public final class EditIntentRules {
             case "add" -> "新增 " + it.getNewName() + day;
             case "retime" -> "调整 " + (it.getTargetName() == null ? "当天安排" : it.getTargetName())
                     + " 的时间" + day;
+            case "diagnose" -> "看看" + (it.getDay() == null ? "行程" : "第 " + it.getDay() + " 天")
+                    + "的安排合不合理";
             default -> "未知动作";
         };
     }
@@ -346,20 +362,5 @@ public final class EditIntentRules {
             }
         }
         return null;
-    }
-
-    /** 当前行程里第 N 天的活动时间顺序列表（供落地侧使用） */
-    public static List<Map<String, Object>> activitiesOfDay(List<Map<String, Object>> activities, Integer day) {
-        List<Map<String, Object>> out = new ArrayList<>();
-        if (activities == null || day == null) {
-            return out;
-        }
-        for (Map<String, Object> act : activities) {
-            Object d = act.get("day");
-            if (d instanceof Number n && n.intValue() == day) {
-                out.add(act);
-            }
-        }
-        return out;
     }
 }

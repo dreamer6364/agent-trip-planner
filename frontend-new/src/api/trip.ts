@@ -113,6 +113,20 @@ export const tripApi = {
     return apiPost<TripChatMessage>(`/api/trips/${id}/chat/${messageId}/choose`, choice)
   },
 
+  /**
+   * 挑一条诊断建议完成改稿（功能 2B）。
+   *
+   * <p>用户说「太赶了」，系统算出当天负荷后给几条可执行建议（删哪个、谁缩到多少分钟）；
+   * 点一张卡片就带着建议 id 来落地。只传 id —— 命令以服务端算出的建议为准，
+   * 客户端不拼指令，也就没有"伪造一条删除指令"的空间。
+   */
+  applySuggestion(id: string, messageId: string, suggestionId: string) {
+    return apiPost<TripChatMessage>(
+      `/api/trips/${id}/chat/${messageId}/apply-suggestion`,
+      { suggestionId },
+    )
+  },
+
   // 替换
   getAlternatives(tripId: string, data: {
     activityId?: string

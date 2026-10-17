@@ -60,13 +60,31 @@ class EditIntentRulesTest {
     }
 
     @Test
-    @DisplayName("TC-05 调时间：太赶 / 延长两小时")
-    void parsesRetime() {
+    @DisplayName("TC-05 诊断：只说太赶/太满 → diagnose（不猜魔法比例）")
+    void parsesDiagnose() {
         EditIntent it = parse("第二天下午太赶了");
 
-        assertThat(it.getAction()).isEqualTo("retime");
+        assertThat(it.getAction()).isEqualTo("diagnose");
         assertThat(it.getDay()).isEqualTo(2);
         assertThat(it.getTimeOfDay()).isEqualTo("afternoon");
+        assertThat(it.isComplete()).isTrue();
+        assertThat(it.getDurationMin()).isNull();
+        assertThat(it.getTargetName()).isNull();
+
+        // 没提哪天也要能诊断（由落地侧挑最满的一天）
+        EditIntent noDay = parse("太满了");
+        assertThat(noDay.getAction()).isEqualTo("diagnose");
+        assertThat(noDay.getDay()).isNull();
+        assertThat(noDay.isComplete()).isTrue();
+    }
+
+    @Test
+    @DisplayName("TC-05b 给了时长仍是 retime：诊断不抢明确指令的活")
+    void explicitDurationStaysRetime() {
+        EditIntent it = parse("第二天下午太赶了，故宫延长两小时");
+
+        assertThat(it.getAction()).isEqualTo("retime");
+        assertThat(it.getDurationMin()).isEqualTo(120);
 
         EditIntent dur = parse("故宫延长两小时");
         assertThat(dur.getAction()).isEqualTo("retime");
@@ -159,6 +177,32 @@ class EditIntentRulesTest {
         assertThat(it.getDay()).isEqualTo(2);
         assertThat(it.isFallback()).isFalse();
         assertThat(it.isComplete()).isTrue();
+    }
+
+    @Test
+    @DisplayName("TC-14 LLM 也可以给 diagnose（抱怨赶/满时提示词要求走诊断）")
+    void parsesDiagnoseFromLlm() throws Exception {
+        String json = "{\"action\":\"diagnose\",\"day\":2,\"confidence\":0.85,"
+                + "\"summary\":\"第二天安排太满\"}";
+        EditIntent it = EditIntentRules.fromJson(new com.fasterxml.jackson.databind.ObjectMapper()
+                .readTree(json), "第二天太满了");
+
+        assertThat(it).isNotNull();
+        assertThat(it.getAction()).isEqualTo("diagnose");
+        assertThat(it.isComplete()).isTrue();
+        assertThat(it.getSummary()).isEqualTo("第二天安排太满");
+    }
+
+    @Test
+    @DisplayName("TC-15 提示词里写明 diagnose 的用法（LLM 才知道该走诊断）")
+    void promptDocumentsDiagnose() {
+        com.tripplanner.plan.dto.request.EditIntentRequest req =
+                new com.tripplanner.plan.dto.request.EditIntentRequest();
+        req.setRawInput("太赶了");
+        String prompt = EditIntentRules.buildPrompt(req);
+
+        assertThat(prompt).contains("diagnose");
+        assertThat(prompt).contains("算负荷");
     }
 
     // ==================== 工具 ====================

@@ -4,6 +4,7 @@ import com.tripplanner.common.annotation.RequirePermission;
 import com.tripplanner.common.response.ApiResponse;
 import com.tripplanner.common.security.JwtAuthenticationToken;
 import com.tripplanner.trip.dto.request.PlaceChoiceRequest;
+import com.tripplanner.trip.dto.request.SuggestionPickRequest;
 import com.tripplanner.trip.dto.request.TripChatSendRequest;
 import com.tripplanner.trip.entity.TripChatMessage;
 import com.tripplanner.trip.service.TripChatService;
@@ -69,6 +70,27 @@ public class TripChatController {
     ) {
         log.info("收到候选选择: tripId={}, messageId={}, name={}", tripId, messageId, request.getName());
         TripChatMessage reply = chatService.choose(tripId, auth.getUserId(), messageId, request);
+        return ResponseEntity.ok(ApiResponse.success(reply));
+    }
+
+    /**
+     * 挑一条诊断建议执行改稿（v1.43.0 功能 2B）。
+     *
+     * <p>用户说「太赶了」，系统算出负荷后给几条可执行建议；点一张卡片就带着
+     * {@code suggestionId} 来落地。{@code messageId} 就是那条诊断结论的助手回复。
+     */
+    @Operation(summary = "执行诊断建议", description = "从诊断结论里挑一条建议（删景点/缩时长）并落地")
+    @PostMapping("/{tripId}/chat/{messageId}/apply-suggestion")
+    @RequirePermission(value = "trip:write", resourceId = "#tripId")
+    public ResponseEntity<ApiResponse<TripChatMessage>> applySuggestion(
+            @AuthenticationPrincipal JwtAuthenticationToken auth,
+            @PathVariable String tripId,
+            @PathVariable String messageId,
+            @RequestBody SuggestionPickRequest request
+    ) {
+        log.info("收到诊断建议选择: tripId={}, messageId={}, suggestionId={}",
+                tripId, messageId, request.getSuggestionId());
+        TripChatMessage reply = chatService.applySuggestion(tripId, auth.getUserId(), messageId, request);
         return ResponseEntity.ok(ApiResponse.success(reply));
     }
 

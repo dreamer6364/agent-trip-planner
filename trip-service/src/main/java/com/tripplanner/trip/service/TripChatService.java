@@ -6,6 +6,7 @@ import com.tripplanner.common.util.JsonUtils;
 import com.tripplanner.trip.client.PlanServiceClient;
 import com.tripplanner.trip.dto.request.ItineraryEditCommand;
 import com.tripplanner.trip.dto.request.PlaceChoiceRequest;
+import com.tripplanner.trip.dto.request.SuggestionPickRequest;
 import com.tripplanner.trip.entity.Trip;
 import com.tripplanner.trip.entity.TripChatMessage;
 import com.tripplanner.trip.entity.TripVersion;
@@ -103,9 +104,11 @@ public class TripChatService {
         assistant.setIntentJson(jsonUtils.toJson(intent));
         assistant.setResultJson(jsonUtils.toJson(applied));
         boolean ok = Boolean.TRUE.equals(applied.get("success"));
+        // 诊断结论不是"改动"：行程没变，applied 必须是 false（v1.43.0 功能 2B）
+        boolean diagnosed = Boolean.TRUE.equals(applied.get("diagnosed"));
         assistant.setApplied(ok);
-        assistant.setContent(buildReply(intent, applied, ok));
-        if (!ok) {
+        assistant.setContent(buildReply(intent, applied, ok, diagnosed));
+        if (!ok && !diagnosed) {
             Object msg = applied.get("message");
             assistant.setErrorMsg(msg == null ? "未能完成这次修改" : String.valueOf(msg));
         }
@@ -175,13 +178,137 @@ public class TripChatService {
         assistant.setResultJson(jsonUtils.toJson(applied));
         boolean ok = Boolean.TRUE.equals(applied.get("success"));
         assistant.setApplied(ok);
-        assistant.setContent(buildReply(intent, applied, ok));
+        assistant.setContent(buildReply(intent, applied, ok, false));
         if (!ok) {
             Object msg = applied.get("message");
             assistant.setErrorMsg(msg == null ? "未能完成这次修改" : String.valueOf(msg));
         }
         chatRepository.insert(assistant);
         return assistant;
+    }
+
+    /**
+     * 用户从诊断建议卡片里挑了一条，拿着服务端算好的命令重新落地（v1.43.0 功能 2B）。
+     *
+     * <p>与 2A 的 {@link #choose} 是同一个套路：回读那条助手消息里存的东西
+     * （这里存的是诊断结论），把用户的选择补进去再落地。区别是建议本身就是
+     * 一条完整的改稿指令，所以只按 {@code suggestionId} 找到它、原样执行，
+     * <b>不让客户端传动作/目标名</b> —— 建议是照着当时那个版本算的，
+     * 客户端手里的字段可能早已过期，传过来反而是错的信息。
+     *
+     * <p>同样会另记一条用户消息（"选：XX"）和一条助手消息，历史读起来连贯。
+     *
+     * @return 本轮助手消息
+     */
+    public TripChatMessage applySuggestion(String tripId, String userId, String messageId,
+                                           SuggestionPickRequest pick) {
+        if (pick == null || pick.getSuggestionId() == null || pick.getSuggestionId().isBlank()) {
+            throw new IllegalArgumentException("要选一条建议");
+        }
+        TripChatMessage pending = chatRepository.selectById(messageId);
+        if (pending == null || !tripId.equals(pending.getTripId())) {
+            throw new IllegalArgumentException("找不到对应的对话");
+        }
+        if (!"assistant".equals(pending.getRole())) {
+            throw new IllegalArgumentException("只能在诊断结论上挑选建议");
+        }
+        Map<String, Object> intent = jsonUtils.fromJson(pending.getIntentJson(), Map.class);
+        if (intent == null || !"diagnose".equals(String.valueOf(intent.get("action")))) {
+            throw new IllegalArgumentException("这条回复没有可执行的诊断建议");
+        }
+        Map<String, Object> suggestion = findSuggestion(pending.getResultJson(), pick.getSuggestionId());
+        if (suggestion == null) {
+            throw new IllegalArgumentException("这条建议已经失效了，请重新问一次");
+        }
+
+        // 1) 记下用户选了什么
+        TripChatMessage pickMsg = new TripChatMessage();
+        pickMsg.setTripId(tripId);
+        pickMsg.setUserId(userId);
+        pickMsg.setRole("user");
+        pickMsg.setContent("选：" + suggestion.get("label"));
+        pickMsg.setApplied(false);
+        chatRepository.insert(pickMsg);
+
+        // 2) 建议 → 改稿指令：动作/目标/时长全部用服务端算的那份，只把天次补上
+        //    （建议就是照着诊断那天的活动算出来的）
+        ItineraryEditCommand cmd = toCommand(intent);
+        cmd.setAction(String.valueOf(suggestion.get("action")));
+        cmd.setNewName(null);
+        cmd.setTargetName(str(suggestion.get("targetName")));
+        Object dur = suggestion.get("durationMin");
+        cmd.setDurationMin(dur instanceof Number n ? n.intValue() : null);
+        Object day = readField(pending.getResultJson(), "day");
+        if (day instanceof Number n) {
+            cmd.setDay(n.intValue());
+        }
+
+        Map<String, Object> applied;
+        try {
+            applied = alternativeService.applyEditIntent(tripId, userId, cmd);
+        } catch (Exception e) {
+            log.warn("执行诊断建议失败: tripId={}, suggestion={}, err={}", tripId, suggestion, e.toString());
+            applied = new LinkedHashMap<>();
+            applied.put("success", false);
+            applied.put("message", "改稿失败：" + e.getMessage());
+        }
+
+        TripChatMessage assistant = new TripChatMessage();
+        assistant.setTripId(tripId);
+        assistant.setUserId(userId);
+        assistant.setRole("assistant");
+        assistant.setIntentJson(jsonUtils.toJson(intent));
+        assistant.setResultJson(jsonUtils.toJson(applied));
+        boolean ok = Boolean.TRUE.equals(applied.get("success"));
+        assistant.setApplied(ok);
+        assistant.setContent(buildReply(intent, applied, ok, false));
+        if (!ok) {
+            Object msg = applied.get("message");
+            assistant.setErrorMsg(msg == null ? "未能完成这次修改" : String.valueOf(msg));
+        }
+        chatRepository.insert(assistant);
+        return assistant;
+    }
+
+    /**
+     * 从诊断结论里按 id 找一条建议。
+     *
+     * <p>找不到一律返回 null 让上层拒绝：建议不存在说明这条消息不是诊断结论、
+     * 或用户传了瞎编的 id —— 两种情况都不该执行任何改动。
+     */
+    private Map<String, Object> findSuggestion(String resultJson, String id) {
+        if (resultJson == null || resultJson.isBlank()) {
+            return null;
+        }
+        try {
+            Map<String, Object> result = jsonUtils.fromJson(resultJson, Map.class);
+            Object list = result == null ? null : result.get("suggestions");
+            if (list instanceof List<?> l) {
+                for (Object o : l) {
+                    if (o instanceof Map<?, ?> m && id.equals(String.valueOf(m.get("id")))) {
+                        @SuppressWarnings("unchecked")
+                        Map<String, Object> s = (Map<String, Object>) m;
+                        return s;
+                    }
+                }
+            }
+        } catch (Exception e) {
+            log.warn("解析诊断结论失败: err={}", e.toString());
+        }
+        return null;
+    }
+
+    /** 读结果 JSON 里的一个顶层字段（读不出来返回 null，不抛） */
+    private Object readField(String resultJson, String field) {
+        if (resultJson == null || resultJson.isBlank()) {
+            return null;
+        }
+        try {
+            Map<String, Object> result = jsonUtils.fromJson(resultJson, Map.class);
+            return result == null ? null : result.get(field);
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     /**
@@ -357,7 +484,20 @@ public class TripChatService {
     }
 
     /** 助手回复文案：说清楚"理解成了什么"与"结果如何"，便于用户判断要不要换个说法 */
-    private static String buildReply(Map<String, Object> intent, Map<String, Object> applied, boolean ok) {
+    private static String buildReply(Map<String, Object> intent, Map<String, Object> applied,
+                                     boolean ok, boolean diagnosed) {
+        if (diagnosed) {
+            // 诊断轮不改行程：回复就是诊断结论本身（含"点一条建议我就改"的下一步）
+            Object message = applied.get("message");
+            if (message != null && !String.valueOf(message).isBlank()) {
+                return String.valueOf(message);
+            }
+            Object diagnosis = applied.get("diagnosis");
+            if (diagnosis != null && !String.valueOf(diagnosis).isBlank()) {
+                return String.valueOf(diagnosis);
+            }
+            return "看了下行程，没能算出这一天的安排。";
+        }
         String summary = str(intent.get("summary"));
         Object message = applied.get("message");
         if (ok) {

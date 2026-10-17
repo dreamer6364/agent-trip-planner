@@ -4,6 +4,7 @@ import com.tripplanner.common.exception.BizException;
 import com.tripplanner.common.model.ActivityAlternative;
 import com.tripplanner.common.response.ApiResponse;
 import com.tripplanner.common.security.AccessGuards;
+import com.tripplanner.common.util.DayLoadRules;
 import com.tripplanner.common.util.GeoUtils;
 import com.tripplanner.common.util.JsonUtils;
 import com.tripplanner.common.util.PlacePhraseRules;
@@ -736,6 +737,7 @@ public class AlternativeService {
             case "remove" -> removeByCommand(trip, currentVersion, activities, cmd, city);
             case "add" -> addByCommand(trip, currentVersion, activities, cmd, city);
             case "retime" -> retimeByCommand(trip, currentVersion, activities, cmd, city);
+            case "diagnose" -> diagnoseByCommand(trip, activities, cmd);
             default -> {
                 Map<String, Object> r = new LinkedHashMap<>();
                 r.put("tripId", tripId);
@@ -888,6 +890,72 @@ public class AlternativeService {
         return commitVersion(trip, currentVersion, activities,
                 "调整时长: " + nameOf(target) + " -> " + cmd.getDurationMin() + "分钟",
                 "把 " + nameOf(target) + " 的时长调整为 " + cmd.getDurationMin() + " 分钟");
+    }
+
+    /**
+     * 诊断一天安排得满不满，并给出<b>可执行</b>的减负建议（v1.43.0 功能 2B）。
+     *
+     * <p>用户说「太赶了」「第二天太满了」，以前只能回一句"请说清想要多长"——
+     * 把该自己算的账推回给用户。这里把"赶"算成数字（几项、游览多久、路上多久、
+     * 排到几点），再变成两条能直接落地的建议（删哪个、谁缩到多少分钟）。
+     *
+     * <p>刻意<b>不写新版本</b>：用户还没挑建议，什么都没定。返回
+     * {@code success=false + diagnosed=true + suggestions}，由上层渲染成卡片；
+     * 用户点一条建议（{@code applySuggestion}）才真的落地。
+     *
+     * <p>选天口径：用户说了第几天就听他的；没说就挑<b>占比最高</b>的一天
+     * （{@link DayLoadRules#mostLoadedDay}），并如实告诉用户看的是哪天。
+     */
+    private Map<String, Object> diagnoseByCommand(Trip trip, List<Map<String, Object>> activities,
+                                                  ItineraryEditCommand cmd) {
+        boolean userPickedDay = cmd.getDay() != null;
+        int day = userPickedDay ? cmd.getDay() : DayLoadRules.mostLoadedDay(activities);
+        if (day < 0) {
+            return fail(trip.getId(), "没能算出哪一天安排得最满");
+        }
+        List<Map<String, Object>> dayActs = DayLoadRules.ofDay(activities, day);
+        if (dayActs.isEmpty()) {
+            return fail(trip.getId(), "第 " + day + " 天还没有安排任何活动");
+        }
+
+        // 用户说了「下午太赶」就只算下午那几项的账；过滤后为空则退回全天
+        String scope = null;
+        if (cmd.getTimeOfDay() != null) {
+            List<Map<String, Object>> part = DayLoadRules.ofTimeOfDay(dayActs, cmd.getTimeOfDay());
+            if (!part.isEmpty()) {
+                dayActs = part;
+                scope = switch (cmd.getTimeOfDay()) {
+                    case "morning" -> "上午";
+                    case "afternoon" -> "下午";
+                    default -> "晚上";
+                };
+            }
+        }
+
+        Map<String, Object> load = DayLoadRules.analyze(dayActs);
+        List<Map<String, Object>> suggestions = DayLoadRules.suggestions(dayActs);
+        StringBuilder head = new StringBuilder();
+        if (!userPickedDay) {
+            head.append("你没说哪天，看了下安排最满的这天。");
+        }
+        if (scope != null) {
+            head.append("只算").append(scope).append("这一段的账。");
+        }
+        String diagnosis = head + DayLoadRules.describe(day, load);
+
+        Map<String, Object> r = new LinkedHashMap<>();
+        r.put("tripId", trip.getId());
+        r.put("success", false); // 诊断本身不改行程
+        r.put("diagnosed", true);
+        r.put("day", day);
+        r.put("level", load.get("level"));
+        r.put("diagnosis", diagnosis);
+        r.put("suggestions", suggestions);
+        // 有建议就说清下一步；安排合理就只给结论（不劝删）
+        r.put("message", suggestions.isEmpty() ? diagnosis : diagnosis + " 点下面一条建议，我就直接改。");
+        log.info("行程诊断: tripId={}, day={}, level={}, 建议 {} 条",
+                trip.getId(), day, load.get("level"), suggestions.size());
+        return r;
     }
 
     /**

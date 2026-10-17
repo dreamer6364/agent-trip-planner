@@ -116,6 +116,7 @@ const suggestions = [
   '去掉第二天下午的活动',
   '加个咖啡馆',
   '故宫只留 1 小时',
+  '太赶了',
 ]
 
 /** 候选地点卡片（功能 2A）：从助手消息的 resultJson 里解析出来 */
@@ -128,6 +129,15 @@ interface PlaceCandidate {
   /** 候选坐标：带上可让后端省一次地理编码 */
   lat?: number
   lng?: number
+}
+
+/** 诊断建议卡片（功能 2B）：系统算完负荷后给的可执行建议 */
+interface DaySuggestion {
+  id: string
+  label: string
+  action?: string
+  targetName?: string
+  durationMin?: number
 }
 
 /**
@@ -159,11 +169,43 @@ function candidatesOf(msg: TripChatMessage): PlaceCandidate[] {
   }
 }
 
+/**
+ * 解析一条助手消息里的诊断建议（功能 2B）。
+ *
+ * <p>与候选地点同一个套路：只在「抱怨赶/满 → 系统算完负荷」那一轮存在。
+ * 解析失败一律当没有建议 —— 卡片是增强项，不能因为它把消息流搞崩。
+ */
+function suggestionsOf(msg: TripChatMessage): DaySuggestion[] {
+  if (msg.role !== 'assistant' || !msg.resultJson) return []
+  try {
+    const parsed = JSON.parse(msg.resultJson) as { suggestions?: unknown }
+    const list = Array.isArray(parsed.suggestions) ? parsed.suggestions : []
+    return list
+      .filter((s): s is Record<string, unknown> => !!s && typeof s === 'object')
+      .map((s) => ({
+        id: String(s.id ?? ''),
+        label: String(s.label ?? ''),
+        action: s.action == null ? undefined : String(s.action),
+        targetName: s.targetName == null ? undefined : String(s.targetName),
+        durationMin: typeof s.durationMin === 'number' ? s.durationMin : undefined,
+      }))
+      .filter((s) => s.id.length > 0 && s.label.length > 0)
+  } catch {
+    return []
+  }
+}
+
 /** 正在落地的那条消息 id：同一批卡片只让点一次，连点不会并发请求 */
 const choosingId = ref<string | null>(null)
+const applyingId = ref<string | null>(null)
 
-/** 候选卡片是否还该显示：落地过的、或已选过的都不再显示 */
-function shouldShowCandidates(msg: TripChatMessage, index: number): boolean {
+/**
+ * 「这批卡片还该不该显示」的唯一判据（2A 候选与 2B 建议共用）。
+ *
+ * <p>抽成一个是为了两处口径永远一致：漏改任何一处，就会出现
+ * "建议点过了还挂着卡片"或"候选被落地结果藏掉"这种不对称行为。
+ */
+function shouldShowCards(msg: TripChatMessage, index: number): boolean {
   if (msg.applied) return false
   const hasPickAfter = messages.value
     .slice(index + 1)
@@ -205,6 +247,43 @@ async function choose(msg: TripChatMessage, candidate: PlaceCandidate) {
     },
   )
   choosingId.value = null
+}
+
+/**
+ * 点一条诊断建议，让后端按服务端算好的命令落地（功能 2B）。
+ *
+ * <p>与 {@link choose} 同款异步收口：乐观插入「选：…」、scope.run 判活、
+ * applyingId 防连点。只传建议 id，动作/目标/时长都以服务端存的为准。
+ */
+async function applySuggestion(msg: TripChatMessage, suggestion: DaySuggestion) {
+  if (!msg.id || applyingId.value) return
+  applyingId.value = msg.id
+  messages.value.push({ role: 'user', content: `选：${suggestion.label}` })
+  scrollToBottom()
+
+  await scope.run(
+    () => tripApi.applySuggestion(props.tripId, msg.id as string, suggestion.id),
+    {
+      onSuccess: (reply) => {
+        if (reply) {
+          messages.value.push(reply)
+          if (reply.applied) {
+            emit('applied')
+          }
+        }
+        scrollToBottom()
+      },
+      onError: () => {
+        messages.value.push({
+          role: 'assistant',
+          content: t('chat.sendFailed'),
+          applied: false,
+        })
+        scrollToBottom()
+      },
+    },
+  )
+  applyingId.value = null
 }
 </script>
 
@@ -282,7 +361,7 @@ async function choose(msg: TripChatMessage, candidate: PlaceCandidate) {
                   <p class="whitespace-pre-wrap break-words">{{ msg.content }}</p>
                   <!-- 候选地点卡片：泛指词被拦下时，让用户点一个真实地名（功能 2A） -->
                   <div
-                    v-if="msg.role === 'assistant' && shouldShowCandidates(msg, index)"
+                    v-if="msg.role === 'assistant' && shouldShowCards(msg, index) && candidatesOf(msg).length > 0"
                     class="mt-2 space-y-1.5"
                   >
                     <p class="text-xs font-medium text-surface-500 dark:text-surface-400">
@@ -309,6 +388,27 @@ async function choose(msg: TripChatMessage, candidate: PlaceCandidate) {
                         v-if="c.type || c.address"
                         class="mt-0.5 block truncate text-xs text-surface-500 dark:text-surface-400"
                       >{{ [c.type, c.address].filter(Boolean).join(' · ') }}</span>
+                    </button>
+                  </div>
+                  <!-- 诊断建议卡片：算完负荷后，点一条就直接改（功能 2B） -->
+                  <div
+                    v-if="msg.role === 'assistant' && shouldShowCards(msg, index) && suggestionsOf(msg).length > 0"
+                    class="mt-2 space-y-1.5"
+                  >
+                    <p class="text-xs font-medium text-surface-500 dark:text-surface-400">
+                      {{ t('chat.pickSuggestion') }}
+                    </p>
+                    <button
+                      v-for="s in suggestionsOf(msg)"
+                      :key="s.id"
+                      type="button"
+                      :disabled="applyingId !== null"
+                      class="block w-full rounded-xl border border-surface-200 bg-white px-3 py-2 text-left transition-colors hover:border-brand-300 hover:bg-brand-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-surface-600 dark:bg-surface-700 dark:hover:border-brand-500 dark:hover:bg-surface-600"
+                      @click="applySuggestion(msg, s)"
+                    >
+                      <span class="text-sm font-semibold text-surface-900 dark:text-white">
+                        {{ s.label }}
+                      </span>
                     </button>
                   </div>
                   <!-- 落地结果：让用户一眼看出这次改成功了没有 -->

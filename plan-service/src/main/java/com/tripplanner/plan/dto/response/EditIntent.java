@@ -9,18 +9,20 @@ import lombok.Data;
  * 由 trip-service 落地。目的是让"改行程"这件事有唯一的解释口径 ——
  * 否则同一个意思在不同服务里各解析一遍，必然出现"前端以为改了、后端没改"的漂移。
  *
- * <p>四类动作：
+ * <p>四类动作 + 一类诊断：
  * <ul>
  *   <li>{@code replace}：把某个景点换成另一个（"把故宫换成颐和园"）</li>
  *   <li>{@code remove}：去掉某个景点（"第二天下午那个不要了"）</li>
  *   <li>{@code add}：新增一个景点（"加个咖啡馆"）</li>
  *   <li>{@code retime}：调整时间/时长（"别那么赶"、"第二天延长到 4 小时"）</li>
+ *   <li>{@code diagnose}：只说"太赶了/第二天太满"这类感受，让系统自己算负荷、
+ *       给可执行建议（v1.43.0 功能 2B）。它不改行程，落地侧返回诊断结论 + 建议列表</li>
  * </ul>
  */
 @Data
 public class EditIntent {
 
-    /** replace | remove | add | retime；解析不出来时为 null */
+    /** replace | remove | add | retime | diagnose；解析不出来时为 null */
     private String action;
 
     /** 要改动的目标景点名（replace/remove/retime 用；add 无） */
@@ -76,6 +78,9 @@ public class EditIntent {
             case "remove" -> notBlank(targetName);
             case "add" -> notBlank(newName);
             case "retime" -> notBlank(targetName) || day != null;
+            // diagnose 只需要"用户想看看安排合不合理"这一个信息就成立：
+            // 说没说第几天都行（没说就由落地侧挑最满的那天）
+            case "diagnose" -> true;
             default -> false;
         };
     }

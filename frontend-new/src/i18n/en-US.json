@@ -591,7 +591,8 @@
     "notApplied": "Nothing was changed this time",
     "appliedToast": "Itinerary updated as you asked",
     "pickOne": "Pick one:",
-    "picking": "Arranging…"
+    "picking": "Arranging…",
+    "pickSuggestion": "Pick a suggestion and I'll apply it:"
   },
   "tripDetail": {
     "versionCurrent": " (current)",
