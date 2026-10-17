@@ -1,0 +1,252 @@
+#!/usr/bin/env node
+/**
+ * v1.42.0 校验脚本：功能 2A「地点推荐」。
+ *
+ * 沿用两段式写法：
+ *
+ *  1) **契约测试（跨服务）**：确认「泛指词 → 候选 → 点选落地」这条链路的每一环
+ *     都真实接上了 —— 判定规则是单一来源、解析层会标 needChoice、落地侧有硬闸门、
+ *     plan-service 有推荐端点、trip-service 有点选端点、前端有卡片且点了真的发请求。
+ *  2) **反向契约**：专门拦"看起来做了其实没做"的写法 ——
+ *     比如闸门被 `false &&` 短路、兜底级被跳过、点选请求没走 scope.run。
+ *
+ * 为什么这些必须跨服务看：硬闸门在 trip-service、判定规则在 common-module、
+ * 候选来自 plan-service，任何一环没接上，现象都是"用户说了话但行程没变"，
+ * 单看任何一个服务的单测都发现不了。
+ *
+ * 用法：node scripts/verify-chat-recommend.mjs
+ * 退出码 0 = 全部通过；1 = 有失败项。
+ */
+
+import { readFileSync, existsSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { dirname, resolve } from 'node:path'
+
+const here = dirname(fileURLToPath(import.meta.url))
+const root = resolve(here, '..')
+const src = resolve(root, 'frontend-new/src')
+
+const results = []
+async function check(name, fn) {
+  try {
+    const detail = await fn()
+    results.push({ name, ok: true, detail })
+  } catch (err) {
+    results.push({ name, ok: false, detail: err.message })
+  }
+}
+function assert(cond, msg) {
+  if (!cond) throw new Error(msg)
+}
+function readJava(rel) {
+  return readFileSync(resolve(root, rel), 'utf8')
+}
+function read(rel) {
+  return readFileSync(resolve(src, rel), 'utf8')
+}
+
+// ==================== 1. 判定规则：单一来源 ====================
+
+await check('泛指判定放在 common-module（两个服务共用同一份判据，不各抄一遍）', () => {
+  const p = resolve(root, 'common-module/src/main/java/com/tripplanner/common/util/PlacePhraseRules.java')
+  assert(existsSync(p), 'common-module 下没有 PlacePhraseRules')
+  const rules = readJava('common-module/src/main/java/com/tripplanner/common/util/PlacePhraseRules.java')
+  assert(/public static boolean isVague\(/.test(rules), '缺少 isVague 判定入口')
+  assert(/public static String searchKeyword\(/.test(rules), '缺少 searchKeyword 抽取入口')
+  return '单一来源就位'
+})
+
+await check('两个服务都引用同一份判据（没有本地副本）', () => {
+  const plan = readJava('plan-service/src/main/java/com/tripplanner/plan/agent/edit/IntentParserService.java')
+  const trip = readJava('trip-service/src/main/java/com/tripplanner/trip/service/AlternativeService.java')
+  assert(/import com\.tripplanner\.common\.util\.PlacePhraseRules/.test(plan),
+    'plan-service 没有引用公共判据')
+  assert(/import com\.tripplanner\.common\.util\.PlacePhraseRules/.test(trip),
+    'trip-service 没有引用公共判据')
+  // 本地副本判据：出现自定义的 vague/isGeneric 之类的方法定义就是抄了一份
+  assert(!/private static boolean (isVague|looksVague|isGeneric)\(/.test(plan),
+    'plan-service 里出现了本地副本的判定方法')
+  assert(!/private static boolean (isVague|looksVague|isGeneric)\(/.test(trip),
+    'trip-service 里出现了本地副本的判定方法')
+  return '两处共用，无副本'
+})
+
+// ==================== 2. 解析层：标 needChoice ====================
+
+await check('解析层在唯一出口标记 needChoice（LLM 与规则兜底两条路都覆盖）', () => {
+  const svc = readJava('plan-service/src/main/java/com/tripplanner/plan/agent/edit/IntentParserService.java')
+  assert(/setNeedChoice\(true\)/.test(svc), '没有设置 needChoice')
+  // 唯一出口判据：LLM 路径与兜底路径都必须经过同一个 markNeedChoice
+  assert(/markNeedChoice\(intent, request\)/.test(svc), 'LLM 路径没有过统一标记')
+  assert(/markNeedChoice\(fallback, request\)/.test(svc), '规则兜底路径没有过统一标记')
+  assert(/private static EditIntent markNeedChoice\(/.test(svc), '缺少统一标记方法')
+  // 只认 add/replace：remove/retime 不写新地名，不该弹候选
+  const gate = svc.slice(svc.indexOf('private static EditIntent markNeedChoice('))
+  assert(/"add"\.equals\(action\)/.test(gate) && /"replace"\.equals\(action\)/.test(gate),
+    '标记范围应只含 add/replace')
+  return '统一出口覆盖两条路径'
+})
+
+await check('EditIntent 带上了 needChoice / placeQuery 字段', () => {
+  const dto = readJava('plan-service/src/main/java/com/tripplanner/plan/dto/response/EditIntent.java')
+  assert(/private boolean needChoice;/.test(dto), '缺少 needChoice 字段')
+  assert(/private String placeQuery;/.test(dto), '缺少 placeQuery 字段')
+  return '字段齐备'
+})
+
+// ==================== 3. 落地侧：硬闸门 ====================
+
+await check('落地侧有硬闸门，且放在唯一入口（四类动作都过它）', () => {
+  const svc = readJava('trip-service/src/main/java/com/tripplanner/trip/service/AlternativeService.java')
+  const entry = svc.slice(svc.indexOf('public Map<String, Object> applyEditIntent('))
+  assert(/vagueNameGate\(cmd, trip\)/.test(entry),
+    '唯一入口 applyEditIntent 里没有调用硬闸门')
+  // 闸门必须真的判定，不能是空壳
+  const gate = svc.slice(svc.indexOf('private Map<String, Object> vagueNameGate('))
+  assert(/PlacePhraseRules\.isVague\(/.test(gate), '闸门没有调用公共判定')
+  assert(/"needChoice", true/.test(gate), '闸门未标记 needChoice，上层不知道要去拉候选')
+  return '闸门在唯一入口'
+})
+
+await check('硬闸门没有被 false && 短路（拦不住就等于没有）', () => {
+  const svc = readJava('trip-service/src/main/java/com/tripplanner/trip/service/AlternativeService.java')
+  const lines = svc.split('\n').filter((l) => /vagueNameGate\(cmd, trip\)/.test(l))
+  assert(lines.length > 0, '找不到闸门调用')
+  const alive = lines.filter((l) => !/^\s*\/\//.test(l) && !/false\s*&&/.test(l))
+  assert(alive.length > 0, `闸门调用被短路或注释掉了：${lines.join(' | ')}`)
+  return '闸门有效'
+})
+
+await check('闸门不误伤真地名（判据宁可保守）', () => {
+  const rules = readJava('common-module/src/main/java/com/tripplanner/common/util/PlacePhraseRules.java')
+  // 没有判据的兜底：拿不准必须放行，否则用户说"中山公园"也要被拦一次
+  assert(/return false;\s*}\s*$/m.test(rules.split('public static boolean isVague')[1] || ''),
+    'isVague 末尾应有"拿不准判具体地名"的兜底 return false')
+  return '保守取向'
+})
+
+// ==================== 4. plan-service：推荐端点 ====================
+
+await check('plan-service 提供 POST /api/agent/recommend-places', () => {
+  const ctl = readJava('plan-service/src/main/java/com/tripplanner/plan/controller/AgentController.java')
+  assert(/@PostMapping\("\/recommend-places"\)/.test(ctl), '缺少 recommend-places 端点')
+  assert(/placeRecommendService\.recommend\(/.test(ctl), '端点没有调推荐服务')
+  return '端点存在'
+})
+
+await check('推荐有三级兜底（高德一抖用户也不能什么都看不到）', () => {
+  const svc = readJava('plan-service/src/main/java/com/tripplanner/plan/service/PlaceRecommendService.java')
+  assert(/searchByKeyword\(/.test(svc), '缺少第一级：类别关键词检索')
+  assert(/searchCityDiverse\(/.test(svc), '缺少第二级：该城多元热门')
+  assert(/ClarifySupport\.builtinLandmarks\(/.test(svc), '缺少第三级：内置地标兜底')
+  // 每一级都不能被短路
+  for (const kw of ['searchByKeyword(', 'searchCityDiverse(', 'builtinLandmarks(']) {
+    const line = svc.split('\n').find((l) => l.includes(kw) && !/^\s*\/\//.test(l))
+    assert(line !== undefined, `${kw} 的调用行不存在或是注释`)
+    assert(!/false\s*&&/.test(line), `${kw} 被 false && 短路了：${line.trim()}`)
+  }
+  // 检索失败要按空结果处理，不能把推荐失败冒泡成 500
+  assert(/catch \(Exception e\)/.test(svc), '推荐没有兜异常，一次检索失败会搞崩整轮对话')
+  return '三级兜底齐备'
+})
+
+await check('兜底来源如实标注（用户有权知道是不是在线检索的结果）', () => {
+  const svc = readJava('plan-service/src/main/java/com/tripplanner/plan/service/PlaceRecommendService.java')
+  assert(/source = "amap";/.test(svc), '在线结果未标注 amap')
+  assert(/source = "builtin";/.test(svc), '兜底结果未标注 builtin')
+  // 每个候选也要带自己的来源标记，前端才能逐个说明
+  assert(/one\.put\("source", sourceTag\)/.test(svc), '候选条目未标注来源')
+  return '来源可辨'
+})
+
+// ==================== 5. trip-service：点选端点 ====================
+
+await check('trip-service 提供 POST /{tripId}/chat/{messageId}/choose', () => {
+  const ctl = readJava('trip-service/src/main/java/com/tripplanner/trip/controller/TripChatController.java')
+  assert(/@PostMapping\("\/\{tripId\}\/chat\/\{messageId\}\/choose"\)/.test(ctl),
+    '缺少 choose 端点')
+  assert(/RequirePermission\(value = "trip:write"/.test(ctl), 'choose 端点没有权限校验')
+  return '端点存在且受权限保护'
+})
+
+await check('点选落地复用原意图，只把 newName 换成真实地名', () => {
+  const svc = readJava('trip-service/src/main/java/com/tripplanner/trip/service/TripChatService.java')
+  assert(/cmd\.setNewName\(choice\.getName\(\)\.trim\(\)\)/.test(svc),
+    '点选后没有把 newName 换成用户挑的地点')
+  assert(/cmd\.setLat\(choice\.getLat\(\)\)/.test(svc), '候选坐标没有带上，白白多一次地理编码')
+  assert(/chatRepository\.selectById\(messageId\)/.test(svc), '点选没有回读原消息里的意图')
+  // 用户选了什么必须留痕
+  assert(/"选：" \+/.test(svc), '点选没有记录用户选了什么')
+  return '复用意图 + 留痕'
+})
+
+await check('拉候选失败能降级，不会让整轮对话崩掉', () => {
+  const svc = readJava('trip-service/src/main/java/com/tripplanner/trip/service/TripChatService.java')
+  const fill = svc.slice(svc.indexOf('private void fillCandidates('))
+  assert(/catch \(Exception e\)/.test(fill), 'fillCandidates 没有兜异常')
+  assert(/recommendPlaces\(/.test(fill), 'fillCandidates 没有真的去调推荐接口')
+  // 兜底之后要给用户可操作的下一步，不能只说"失败了"
+  assert(/直接说出想去的名字/.test(fill), '降级文案没有告诉用户下一步怎么做')
+  return '降级可用'
+})
+
+await check('Feign 客户端声明了 recommend-places', () => {
+  const client = readJava('trip-service/src/main/java/com/tripplanner/trip/client/PlanServiceClient.java')
+  assert(/@PostMapping\("\/recommend-places"\)/.test(client), '缺少 recommend-places 的 Feign 方法')
+  return '客户端接上了'
+})
+
+// ==================== 6. 前端：候选卡片 ====================
+
+await check('抽屉渲染候选卡片，点击真的发请求', () => {
+  const drawer = read('components/trip/ChatDrawer.vue')
+  assert(/candidatesOf\(/.test(drawer), '没有解析候选的逻辑')
+  assert(/tripApi\.chooseChatPlace\(/.test(drawer), '点选没有调 choose 接口')
+  assert(/chooseChatPlace/.test(read('api/trip.ts')), 'api 层没有 chooseChatPlace')
+  // 卡片要点得了：v-for 渲染 + click 绑定
+  assert(/v-for="c in candidatesOf\(msg\)"/.test(drawer), '没有遍历渲染候选卡片')
+  assert(/@click="choose\(msg, c\)"/.test(drawer), '卡片没有绑定点击')
+  return '卡片可点'
+})
+
+await check('点选请求走 scope.run（防 ISSUE-050 幽灵任务）', () => {
+  const drawer = read('components/trip/ChatDrawer.vue')
+  assert(/scope\.run\(\s*\(\) => tripApi\.chooseChatPlace/.test(drawer),
+    '点选请求没有走 scope.run')
+  // 乐观插入的用户消息也不能绕开作用域：点选同样要判活
+  assert(/choosingId/.test(drawer), '没有防连点标记，快速点两张卡会并发落地两次')
+  return '异步收口'
+})
+
+await check('候选只显示一次（点过之后不再重复给卡片）', () => {
+  const drawer = read('components/trip/ChatDrawer.vue')
+  assert(/shouldShowCandidates/.test(drawer), '没有"是否还该显示候选"的判断')
+  assert(/选：/.test(drawer), '没有按"选："前缀识别用户已选过')
+  return '不重复打扰'
+})
+
+await check('i18n 双语齐备（新键都要有中英两版）', () => {
+  const zh = JSON.parse(readFileSync(resolve(src, 'i18n/zh-CN.json'), 'utf8'))
+  const en = JSON.parse(readFileSync(resolve(src, 'i18n/en-US.json'), 'utf8'))
+  const need = ['pickOne', 'picking']
+  for (const k of need) {
+    assert(zh?.chat?.[k] !== undefined, `zh-CN 缺少 chat.${k}`)
+    assert(en?.chat?.[k] !== undefined, `en-US 缺少 chat.${k}`)
+  }
+  return `${need.length} 个新键双语齐备`
+})
+
+// ---------- 汇总 ----------
+const failed = results.filter((r) => !r.ok)
+console.log('\nv1.42.0 · 地点推荐（功能2A）校验\n' + '='.repeat(64))
+for (const r of results) {
+  console.log(`${r.ok ? '  PASS' : '✗ FAIL'}  ${r.name}`)
+  if (!r.ok) console.log(`        ↳ ${r.detail}`)
+}
+console.log('='.repeat(64))
+console.log(`${results.length - failed.length}/${results.length} 通过`)
+if (failed.length > 0) {
+  console.log(`\n${failed.length} 项失败：`)
+  for (const f of failed) console.log(`  - ${f.name}: ${f.detail}`)
+}
+process.exit(failed.length > 0 ? 1 : 0)

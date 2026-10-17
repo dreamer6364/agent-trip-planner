@@ -3,6 +3,7 @@ package com.tripplanner.trip.controller;
 import com.tripplanner.common.annotation.RequirePermission;
 import com.tripplanner.common.response.ApiResponse;
 import com.tripplanner.common.security.JwtAuthenticationToken;
+import com.tripplanner.trip.dto.request.PlaceChoiceRequest;
 import com.tripplanner.trip.dto.request.TripChatSendRequest;
 import com.tripplanner.trip.entity.TripChatMessage;
 import com.tripplanner.trip.service.TripChatService;
@@ -48,6 +49,26 @@ public class TripChatController {
     ) {
         log.info("收到改稿指令: tripId={}, message={}", tripId, request.getMessage());
         TripChatMessage reply = chatService.send(tripId, auth.getUserId(), request.getMessage());
+        return ResponseEntity.ok(ApiResponse.success(reply));
+    }
+
+    /**
+     * 从候选里挑一个地点完成改稿（v1.42.0 功能 2A）。
+     *
+     * <p>用户说「加个咖啡馆」这类需求时，上一轮助手回复会带一批候选；
+     * 点一张卡片就带着真实地名来落地。{@code messageId} 就是那条待选择的助手回复。
+     */
+    @Operation(summary = "选择候选地点", description = "从候选卡片里挑一个具体地点，完成这次改稿")
+    @PostMapping("/{tripId}/chat/{messageId}/choose")
+    @RequirePermission(value = "trip:write", resourceId = "#tripId")
+    public ResponseEntity<ApiResponse<TripChatMessage>> choose(
+            @AuthenticationPrincipal JwtAuthenticationToken auth,
+            @PathVariable String tripId,
+            @PathVariable String messageId,
+            @RequestBody PlaceChoiceRequest request
+    ) {
+        log.info("收到候选选择: tripId={}, messageId={}, name={}", tripId, messageId, request.getName());
+        TripChatMessage reply = chatService.choose(tripId, auth.getUserId(), messageId, request);
         return ResponseEntity.ok(ApiResponse.success(reply));
     }
 

@@ -589,7 +589,9 @@
     "sending": "Working…",
     "sendFailed": "Failed to send. Please try again later.",
     "notApplied": "Nothing was changed this time",
-    "appliedToast": "Itinerary updated as you asked"
+    "appliedToast": "Itinerary updated as you asked",
+    "pickOne": "Pick one:",
+    "picking": "Arranging…"
   },
   "tripDetail": {
     "versionCurrent": " (current)",

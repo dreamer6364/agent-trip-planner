@@ -4,6 +4,7 @@ import com.tripplanner.common.response.ApiResponse;
 import com.tripplanner.common.util.JsonUtils;
 import com.tripplanner.trip.client.PlanServiceClient;
 import com.tripplanner.trip.dto.request.ItineraryEditCommand;
+import com.tripplanner.trip.dto.request.PlaceChoiceRequest;
 import com.tripplanner.trip.entity.Trip;
 import com.tripplanner.trip.entity.TripChatMessage;
 import com.tripplanner.trip.entity.TripVersion;
@@ -87,6 +88,12 @@ public class TripChatService {
             applied.put("message", "改稿失败：" + e.getMessage());
         }
 
+        // 3.5) 泛指词被硬闸门拦下：去拿一批真实候选，让用户挑（v1.42.0 功能 2A）
+        // 这一步失败不该影响对话本身 —— 照样回一句"没找到，你可以直接说名字"
+        if (Boolean.TRUE.equals(applied.get("needChoice"))) {
+            fillCandidates(applied, trip, intent);
+        }
+
         // 4) 记下助手回复
         TripChatMessage assistant = new TripChatMessage();
         assistant.setTripId(tripId);
@@ -103,6 +110,121 @@ public class TripChatService {
         }
         chatRepository.insert(assistant);
         return assistant;
+    }
+
+    /**
+     * 用户从候选卡片里挑了一个地点，拿着真实地名重新落地（v1.42.0 功能 2A）。
+     *
+     * <p>复用 {@code needChoice} 那条助手消息里存的意图：动作、目标、天次都原样保留，
+     * 只把 {@code newName} 换成用户挑的真实地名（连坐标一起带上）。
+     *
+     * <p>会另记一条用户消息（"选：XX"）和一条助手消息，对话历史读起来是连贯的 ——
+     * 不静默改历史消息，用户翻记录时能看到自己到底选了什么。
+     *
+     * @return 本轮助手消息
+     */
+    public TripChatMessage choose(String tripId, String userId, String messageId, PlaceChoiceRequest choice) {
+        if (choice == null || choice.getName() == null || choice.getName().isBlank()) {
+            throw new IllegalArgumentException("要选一个地点");
+        }
+        TripChatMessage pending = chatRepository.selectById(messageId);
+        if (pending == null || !tripId.equals(pending.getTripId())) {
+            throw new IllegalArgumentException("找不到对应的对话");
+        }
+        if (!"assistant".equals(pending.getRole())) {
+            throw new IllegalArgumentException("只能在待选择的回复上挑选地点");
+        }
+        Map<String, Object> intent = jsonUtils.fromJson(pending.getIntentJson(), Map.class);
+        if (intent == null || intent.get("action") == null) {
+            throw new IllegalArgumentException("这条回复没有可执行的改稿意图");
+        }
+
+        // 1) 记下用户选了什么
+        TripChatMessage pickMsg = new TripChatMessage();
+        pickMsg.setTripId(tripId);
+        pickMsg.setUserId(userId);
+        pickMsg.setRole("user");
+        pickMsg.setContent("选：" + choice.getName().trim());
+        pickMsg.setApplied(false);
+        chatRepository.insert(pickMsg);
+
+        // 2) 原意图 + 用户挑的真实地名 → 重新落地
+        ItineraryEditCommand cmd = toCommand(intent);
+        cmd.setNewName(choice.getName().trim());
+        cmd.setLat(choice.getLat());
+        cmd.setLng(choice.getLng());
+        if (choice.getDurationMin() != null) {
+            cmd.setDurationMin(choice.getDurationMin());
+        }
+        Map<String, Object> applied;
+        try {
+            applied = alternativeService.applyEditIntent(tripId, userId, cmd);
+        } catch (Exception e) {
+            log.warn("选择候选后落地失败: tripId={}, name={}, err={}", tripId, choice.getName(), e.toString());
+            applied = new LinkedHashMap<>();
+            applied.put("success", false);
+            applied.put("message", "改稿失败：" + e.getMessage());
+        }
+
+        TripChatMessage assistant = new TripChatMessage();
+        assistant.setTripId(tripId);
+        assistant.setUserId(userId);
+        assistant.setRole("assistant");
+        assistant.setIntentJson(jsonUtils.toJson(intent));
+        assistant.setResultJson(jsonUtils.toJson(applied));
+        boolean ok = Boolean.TRUE.equals(applied.get("success"));
+        assistant.setApplied(ok);
+        assistant.setContent(buildReply(intent, applied, ok));
+        if (!ok) {
+            Object msg = applied.get("message");
+            assistant.setErrorMsg(msg == null ? "未能完成这次修改" : String.valueOf(msg));
+        }
+        chatRepository.insert(assistant);
+        return assistant;
+    }
+
+    /**
+     * 泛指词被拦下后，去 plan-service 拿一批真实候选塞进结果里（v1.42.0 功能 2A）。
+     *
+     * <p>调用失败只降级 message，绝不让它冒泡成 500 ——
+     * 推荐是"锦上添花"，对话本身必须完整。
+     */
+    private void fillCandidates(Map<String, Object> applied, Trip trip, Map<String, Object> intent) {
+        Map<String, Object> request = new LinkedHashMap<>();
+        request.put("city", cityOf(trip));
+        // 优先用解析侧给的 placeQuery（原话信息量最大）；老版本没有这个字段时退回 newName
+        Object placeQuery = intent.get("placeQuery");
+        request.put("query", placeQuery == null ? intent.get("newName") : placeQuery);
+        request.put("exclude", currentActivities(trip).stream()
+                .map(a -> a.get("poi_name") == null ? null : String.valueOf(a.get("poi_name")))
+                .filter(java.util.Objects::nonNull)
+                .toList());
+        request.put("limit", 5);
+        try {
+            ApiResponse<Map<String, Object>> resp = planServiceClient.recommendPlaces(AUTH_HEADER, request);
+            if (resp != null && resp.isSuccess() && resp.getData() != null) {
+                Object candidates = resp.getData().get("candidates");
+                applied.put("candidates", candidates == null ? List.of() : candidates);
+                Object source = resp.getData().get("source");
+                if (source != null) {
+                    applied.put("candidateSource", source);
+                }
+                Object notice = resp.getData().get("notice");
+                if (notice != null) {
+                    applied.put("candidateNotice", notice);
+                }
+            }
+        } catch (Exception e) {
+            log.warn("拉取地点候选失败: tripId={}, err={}", trip.getId(), e.toString());
+        }
+        if (!applied.containsKey("candidates")) {
+            applied.put("candidates", List.of());
+            applied.put("message", "没找到合适的地方，你可以直接说出想去的名字");
+        } else if (applied.get("candidates") instanceof List<?> l && l.isEmpty()) {
+            applied.put("message", "没找到合适的地方，你可以直接说出想去的名字");
+        } else {
+            applied.put("message", "给你找了这几个地方，点一个就行");
+        }
     }
 
     /** 取一段行程的完整对话（时间正序） */

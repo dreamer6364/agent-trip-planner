@@ -6,6 +6,7 @@ import com.tripplanner.common.response.ApiResponse;
 import com.tripplanner.common.security.AccessGuards;
 import com.tripplanner.common.util.GeoUtils;
 import com.tripplanner.common.util.JsonUtils;
+import com.tripplanner.common.util.PlacePhraseRules;
 import com.tripplanner.trip.client.PlanMapClient;
 import com.tripplanner.trip.dto.request.GetAlternativesRequest;
 import com.tripplanner.trip.dto.request.ItineraryEditCommand;
@@ -722,6 +723,14 @@ public class AlternativeService {
         }
         String city = extractCityFromTrip(trip);
 
+        // ---- 硬闸门：泛指词绝不落地（v1.42.0 功能 2A） ----
+        // 放在唯一入口而不是 add/replace 各自分支里：两个分支各判一次，必然漏一处
+        // （ISSUE-052 的教训）。闸门之后，"咖啡馆"这种词不可能变成行程里的活动。
+        Map<String, Object> gate = vagueNameGate(cmd, trip);
+        if (gate != null) {
+            return gate;
+        }
+
         return switch (cmd.getAction()) {
             case "replace" -> replaceByCommand(tripId, userId, cmd);
             case "remove" -> removeByCommand(trip, currentVersion, activities, cmd, city);
@@ -735,6 +744,32 @@ public class AlternativeService {
                 yield r;
             }
         };
+    }
+
+    /**
+     * 硬闸门：newName 是"一类需求"而不是地名时，一律不落地（v1.42.0 功能 2A）。
+     *
+     * <p>用户说「加个咖啡馆」「换成别的博物馆」时给的是需求。v1.41.x 把它当人名直接
+     * 写进版本，行程里就多出一个没有坐标、没有营业时间的假活动，<b>而且全程不报错</b>。
+     *
+     * <p>这里不是"劝退"而是"转交"：返回 {@code needChoice=true}，让上层去拿候选
+     * 给用户挑，挑完拿着真实地名再来落地。真地名（故宫、中山公园）一律放行。
+     *
+     * @return 需要用户先挑地点时的拒绝结果；放行则返回 {@code null}
+     */
+    private Map<String, Object> vagueNameGate(ItineraryEditCommand cmd, Trip trip) {
+        if (cmd.getNewName() == null || cmd.getNewName().isBlank()) {
+            return null; // 名字缺失是各分支自己的校验职责，不归闸门管
+        }
+        if (!PlacePhraseRules.isVague(cmd.getNewName())) {
+            return null;
+        }
+        Map<String, Object> r = new LinkedHashMap<>();
+        r.put("tripId", trip.getId());
+        r.put("success", false);
+        r.put("needChoice", true);
+        r.put("message", "「" + cmd.getNewName() + "」是一类需求而不是具体地点，先挑一个再落地");
+        return r;
     }
 
     /** replace 复用已经过实战检验的替换链路，不另写一份 */

@@ -8,8 +8,10 @@ import com.tripplanner.plan.agent.clarify.PoiClarifyService;
 import com.tripplanner.plan.agent.edit.IntentParserService;
 import com.tripplanner.plan.dto.request.ClarifyRequest;
 import com.tripplanner.plan.dto.request.EditIntentRequest;
+import com.tripplanner.plan.dto.request.PlaceRecommendRequest;
 import com.tripplanner.plan.dto.response.ClarifyResponse;
 import com.tripplanner.plan.dto.response.EditIntent;
+import com.tripplanner.plan.service.PlaceRecommendService;
 import dev.langchain4j.model.chat.ChatLanguageModel;
 import dev.langchain4j.model.openai.OpenAiChatModel;
 import io.swagger.v3.oas.annotations.Operation;
@@ -47,6 +49,7 @@ public class AgentController {
     private final ReActAgent reActAgent;
     private final PoiClarifyService poiClarifyService;
     private final IntentParserService intentParserService;
+    private final PlaceRecommendService placeRecommendService;
 
     @Value("${zhipu.api-key:${llm.api-key:}}")
     private String apiKey;
@@ -266,6 +269,29 @@ public class AgentController {
             log.warn("改稿意图不完整: action={}, notice={}", result.getAction(), result.getNotice());
         }
         return ResponseEntity.ok(ApiResponse.success(result));
+    }
+
+    /**
+     * 按类别/需求推荐真实地点（v1.42.0 功能 2A）。
+     *
+     * <p>用户说「加个咖啡馆」「换个别的博物馆」时给的是需求而不是地名，
+     * 这里把它换成一批真实候选供用户挑选。候选可能来自高德检索，也可能来自
+     * 内置地标兜底（{@code source} 字段如实标注），前端据此决定要不要提示
+     * "这些是通用推荐"。
+     *
+     * <p>HTTP 恒为 200：一条候选都找不到也是正常业务结果 —— 宁可返回空候选让上游
+     * 请用户说出具体名字，也不能把"咖啡馆"这种泛指词当地名返回。
+     */
+    @PostMapping("/recommend-places")
+    @Operation(summary = "推荐地点", description = "按「咖啡馆/博物馆」这类类别词给出真实候选地点供用户挑选")
+    public ResponseEntity<ApiResponse<Map<String, Object>>> recommendPlaces(@RequestBody PlaceRecommendRequest request) {
+        if (request == null) {
+            request = new PlaceRecommendRequest();
+        }
+        log.info("收到地点推荐请求: city={}, query={}, exclude={}",
+                request.getCity(), request.getQuery(),
+                request.getExclude() == null ? 0 : request.getExclude().size());
+        return ResponseEntity.ok(ApiResponse.success(placeRecommendService.recommend(request)));
     }
 
     @GetMapping("/health")

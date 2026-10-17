@@ -1,6 +1,7 @@
 package com.tripplanner.plan.agent.edit;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.tripplanner.common.util.PlacePhraseRules;
 import com.tripplanner.plan.agent.ZhipuChatModel;
 import com.tripplanner.plan.agent.clarify.ClarifySupport;
 import com.tripplanner.plan.dto.request.EditIntentRequest;
@@ -65,7 +66,7 @@ public class IntentParserService {
     public EditIntent parse(EditIntentRequest request) {
         EditIntent intent = callLlm(request);
         if (intent != null) {
-            return intent;
+            return markNeedChoice(intent, request);
         }
         EditIntent fallback = EditIntentRules.parse(request);
         fallback.setFallback(true);
@@ -73,7 +74,38 @@ public class IntentParserService {
         if (!fallback.isComplete()) {
             fallback.setNotice("没能理解这句改稿指令");
         }
-        return fallback;
+        return markNeedChoice(fallback, request);
+    }
+
+    /**
+     * 判定"要不要先给用户候选"，是解析的<b>唯一出口</b>（v1.42.0 功能 2A）。
+     *
+     * <p>LLM 路径和规则兜底路径都必须从这里出去。写成两条分支各判一次，
+     * 必然出现"LLM 那条忘了判"的漏项（ISSUE-052 的教训）；放在唯一出口，
+     * 漏判在结构上就不可能发生。
+     *
+     * <p>只认 add / replace：只有这两个动作会往行程里<b>写入新地名</b>，
+     * remove / retime 改的是已有的东西，不存在"造出一个假地点"的问题。
+     */
+    private static EditIntent markNeedChoice(EditIntent intent, EditIntentRequest request) {
+        if (intent == null) {
+            return intent;
+        }
+        String action = intent.getAction();
+        if (!"add".equals(action) && !"replace".equals(action)) {
+            return intent;
+        }
+        String newName = intent.getNewName();
+        if (newName == null || newName.isBlank()) {
+            return intent;
+        }
+        if (!PlacePhraseRules.isVague(newName)) {
+            return intent;
+        }
+        intent.setNeedChoice(true);
+        // 推荐服务会自己从原话里抽类别关键词；原话信息量最大，别在这里提前裁剪
+        intent.setPlaceQuery(request.getRawInput());
+        return intent;
     }
 
     EditIntent callLlm(EditIntentRequest request) {

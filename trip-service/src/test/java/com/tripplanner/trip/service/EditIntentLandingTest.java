@@ -101,13 +101,15 @@ class EditIntentLandingTest {
     @Test
     @DisplayName("TC-03 新增：目标景点出现在新版本里，且标为 must（用户点名要加的）")
     void addPutsNewActivityIntoVersion() {
-        Map<String, Object> result = service.applyEditIntent("t1", "u1", cmd("add", null, "咖啡馆", 60));
+        // 用真实地名：泛指词（咖啡馆/安静的地方）会被硬闸门拦下走候选流程，
+        // 那是 VagueNameGateTest 的职责，这里验的是"点名一个真地方时该怎么落地"
+        Map<String, Object> result = service.applyEditIntent("t1", "u1", cmd("add", null, "天坛", 60));
 
         assertTrue((Boolean) result.get("success"), "新增应成功: " + result);
         List<Map<String, Object>> acts = persistedActivities();
         Map<String, Object> added = acts.stream()
-                .filter(a -> "咖啡馆".equals(nameOf(a))).findFirst().orElse(null);
-        assertNotNull(added, "咖啡馆 未出现在新版本；实际 " + namesOf(acts));
+                .filter(a -> "天坛".equals(nameOf(a))).findFirst().orElse(null);
+        assertNotNull(added, "天坛 未出现在新版本；实际 " + namesOf(acts));
         assertEquals("must", String.valueOf(added.get("priority")),
                 "用户点名新增的应标 must");
         assertEquals(60, ((Number) added.get("duration_min")).intValue());
@@ -116,11 +118,11 @@ class EditIntentLandingTest {
     @Test
     @DisplayName("TC-04 新增不指定天：落到最后一天")
     void addWithoutDayGoesToLastDay() {
-        service.applyEditIntent("t1", "u1", cmd("add", null, "咖啡馆", null));
+        service.applyEditIntent("t1", "u1", cmd("add", null, "天坛", null));
 
         List<Map<String, Object>> acts = persistedActivities();
         Map<String, Object> added = acts.stream()
-                .filter(a -> "咖啡馆".equals(nameOf(a))).findFirst().orElse(null);
+                .filter(a -> "天坛".equals(nameOf(a))).findFirst().orElse(null);
         assertNotNull(added);
         assertEquals(2, ((Number) added.get("day")).intValue(), "未指定天时应落到最后一天");
     }

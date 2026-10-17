@@ -38,6 +38,19 @@ public class EditIntent {
     /** retime 的目标时长（分钟）；add 的期望时长（分钟） */
     private Integer durationMin;
 
+    /**
+     * 是否需要用户先从候选里挑一个具体地点（v1.42.0 功能 2A）。
+     *
+     * <p>用户说的是"一类需求"而不是地名时（「加个咖啡馆」「换成别的博物馆」）为 true。
+     * 此时 {@link #newName} 是"咖啡馆"这类泛指词，<b>绝不能直接落库</b> ——
+     * 否则行程里会凭空出现一个没有坐标、没有营业时间的假活动。
+     * 落地侧必须先拿候选让用户选，把 newName 换成真实地名再执行。
+     */
+    private boolean needChoice;
+
+    /** 需要候选时送给推荐接口的查询词（用户原话或抽出的类别词） */
+    private String placeQuery;
+
     /** 用户原始输入，落库与复盘用 */
     private String rawInput;
 

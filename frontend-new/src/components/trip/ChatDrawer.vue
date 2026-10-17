@@ -117,6 +117,95 @@ const suggestions = [
   '加个咖啡馆',
   '故宫只留 1 小时',
 ]
+
+/** 候选地点卡片（功能 2A）：从助手消息的 resultJson 里解析出来 */
+interface PlaceCandidate {
+  name: string
+  type?: string
+  address?: string
+  rating?: number
+  source?: string
+  /** 候选坐标：带上可让后端省一次地理编码 */
+  lat?: number
+  lng?: number
+}
+
+/**
+ * 解析一条助手消息里的候选地点。
+ *
+ * <p>候选只在"泛指词被硬闸门拦下"那一轮存在，且只显示一次 ——
+ * 用户点过之后这条消息就不再给卡片（{@code shouldShowCandidates} 判）。
+ * 解析失败一律当没有候选：卡片是增强项，不能因为它把消息流搞崩。
+ */
+function candidatesOf(msg: TripChatMessage): PlaceCandidate[] {
+  if (msg.role !== 'assistant' || !msg.resultJson) return []
+  try {
+    const parsed = JSON.parse(msg.resultJson) as { candidates?: unknown }
+    const list = Array.isArray(parsed.candidates) ? parsed.candidates : []
+    return list
+      .filter((c): c is Record<string, unknown> => !!c && typeof c === 'object')
+      .map((c) => ({
+        name: String(c.name ?? ''),
+        type: c.type == null ? undefined : String(c.type),
+        address: c.address == null ? undefined : String(c.address),
+        rating: typeof c.rating === 'number' ? c.rating : undefined,
+        source: c.source == null ? undefined : String(c.source),
+        lat: typeof c.lat === 'number' ? c.lat : undefined,
+        lng: typeof c.lng === 'number' ? c.lng : undefined,
+      }))
+      .filter((c) => c.name.length > 0)
+  } catch {
+    return []
+  }
+}
+
+/** 正在落地的那条消息 id：同一批卡片只让点一次，连点不会并发请求 */
+const choosingId = ref<string | null>(null)
+
+/** 候选卡片是否还该显示：落地过的、或已选过的都不再显示 */
+function shouldShowCandidates(msg: TripChatMessage, index: number): boolean {
+  if (msg.applied) return false
+  const hasPickAfter = messages.value
+    .slice(index + 1)
+    .some((m) => m.role === 'user' && m.content.startsWith('选：'))
+  return !hasPickAfter
+}
+
+async function choose(msg: TripChatMessage, candidate: PlaceCandidate) {
+  if (!msg.id || choosingId.value) return
+  choosingId.value = msg.id
+  // 先乐观显示"选：XX"，和后端落库的那条对得上；失败时下面会补一条说明
+  messages.value.push({ role: 'user', content: `选：${candidate.name}` })
+  scrollToBottom()
+
+  await scope.run(
+    () => tripApi.chooseChatPlace(props.tripId, msg.id as string, {
+      name: candidate.name,
+      lat: candidate.lat,
+      lng: candidate.lng,
+    }),
+    {
+      onSuccess: (reply) => {
+        if (reply) {
+          messages.value.push(reply)
+          if (reply.applied) {
+            emit('applied')
+          }
+        }
+        scrollToBottom()
+      },
+      onError: () => {
+        messages.value.push({
+          role: 'assistant',
+          content: t('chat.sendFailed'),
+          applied: false,
+        })
+        scrollToBottom()
+      },
+    },
+  )
+  choosingId.value = null
+}
 </script>
 
 <template>
@@ -191,6 +280,37 @@ const suggestions = [
                   ]"
                 >
                   <p class="whitespace-pre-wrap break-words">{{ msg.content }}</p>
+                  <!-- 候选地点卡片：泛指词被拦下时，让用户点一个真实地名（功能 2A） -->
+                  <div
+                    v-if="msg.role === 'assistant' && shouldShowCandidates(msg, index)"
+                    class="mt-2 space-y-1.5"
+                  >
+                    <p class="text-xs font-medium text-surface-500 dark:text-surface-400">
+                      {{ t('chat.pickOne') }}
+                    </p>
+                    <button
+                      v-for="c in candidatesOf(msg)"
+                      :key="c.name"
+                      type="button"
+                      :disabled="choosingId !== null"
+                      class="block w-full rounded-xl border border-surface-200 bg-white px-3 py-2 text-left transition-colors hover:border-brand-300 hover:bg-brand-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-surface-600 dark:bg-surface-700 dark:hover:border-brand-500 dark:hover:bg-surface-600"
+                      @click="choose(msg, c)"
+                    >
+                      <span class="flex items-baseline justify-between gap-2">
+                        <span class="text-sm font-semibold text-surface-900 dark:text-white">
+                          {{ c.name }}
+                        </span>
+                        <span
+                          v-if="c.rating != null"
+                          class="shrink-0 text-xs text-amber-500"
+                        >★ {{ c.rating.toFixed(1) }}</span>
+                      </span>
+                      <span
+                        v-if="c.type || c.address"
+                        class="mt-0.5 block truncate text-xs text-surface-500 dark:text-surface-400"
+                      >{{ [c.type, c.address].filter(Boolean).join(' · ') }}</span>
+                    </button>
+                  </div>
                   <!-- 落地结果：让用户一眼看出这次改成功了没有 -->
                   <p
                     v-if="msg.role === 'assistant' && msg.applied === false"

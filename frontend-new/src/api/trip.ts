@@ -98,6 +98,21 @@ export const tripApi = {
     return apiGet<TripChatMessage[]>(`/api/trips/${id}/chat`)
   },
 
+  /**
+   * 从候选里挑一个地点完成改稿（功能 2A）。
+   *
+   * <p>用户说「加个咖啡馆」这类需求时，上一轮助手回复会带一批真实候选；
+   * 点一张卡片就带着地名（和坐标）来落地，不用再打字。
+   */
+  chooseChatPlace(id: string, messageId: string, choice: {
+    name: string
+    lat?: number
+    lng?: number
+    durationMin?: number
+  }) {
+    return apiPost<TripChatMessage>(`/api/trips/${id}/chat/${messageId}/choose`, choice)
+  },
+
   // 替换
   getAlternatives(tripId: string, data: {
     activityId?: string

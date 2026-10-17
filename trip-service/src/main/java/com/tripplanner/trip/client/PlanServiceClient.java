@@ -47,6 +47,19 @@ public interface PlanServiceClient {
             @RequestBody Map<String, Object> request
     );
 
+    /**
+     * 按"类别/需求"推荐真实地点（v1.42.0 功能 2A）。
+     *
+     * <p>用户说「加个咖啡馆」时 plan-service 会标 {@code needChoice}，trip-service
+     * 落地侧硬闸门拦住之后，用这个接口拿一批真实候选给用户挑。
+     * 候选可能来自高德检索，也可能是内置地标兜底（{@code source} 如实标注）。
+     */
+    @PostMapping("/recommend-places")
+    ApiResponse<Map<String, Object>> recommendPlaces(
+            @RequestHeader("Authorization") String authHeader,
+            @RequestBody Map<String, Object> request
+    );
+
     @GetMapping("/health")
     ApiResponse<Map<String, Object>> health();
 }
