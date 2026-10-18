@@ -64,7 +64,7 @@
 - [x] `trip-service.TripChatServiceTest` +2（解析请求带历史、历史不含当前这句）
 - [x] `scripts/verify-anaphora.mjs` 12 项契约全绿
 - [x] 反向验证：6 组语义退化全部变红，恢复后全绿
-- [x] 全仓 `mvn -B clean test` **1163 全绿**（1130 + 33）
+- [x] 全仓 `mvn -B clean test` **1164 全绿**（1130 + 34）
 
 ## 反向验证记录
 

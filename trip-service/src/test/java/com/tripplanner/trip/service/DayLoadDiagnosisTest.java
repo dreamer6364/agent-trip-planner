@@ -225,6 +225,18 @@ class DayLoadDiagnosisTest {
                 "要点名说「行程里没有它」，别假装在看最满那天: " + result.get("message"));
     }
 
+    @Test
+    @DisplayName("TC-10 又说了第几天又点名了景点：听第几天的，但不能说景点不存在")
+    void diagnoseHonorsDayWhenTargetAlsoNamed() {
+        // E2E 抓到的缺陷：day 已给时早先的写法压根不去按名字找，
+        // 于是「第二天灵隐寺太赶了」会回「行程里没有「灵隐寺」」—— 明明排着
+        Map<String, Object> result = service.applyEditIntent("t1", "u1", cmd("diagnose", "故宫", null, 2));
+
+        assertEquals(2, ((Number) result.get("day")).intValue(), "用户说了第 2 天就该看第 2 天: " + result);
+        assertFalse(String.valueOf(result.get("message")).contains("行程里没有"),
+                "景点排在第 1 天但确实存在，不能报「行程里没有」: " + result.get("message"));
+    }
+
     // ------------------------------------------------------------------ fixture
 
     private static ItineraryEditCommand cmd(String action, String target, String newName, Integer day) {

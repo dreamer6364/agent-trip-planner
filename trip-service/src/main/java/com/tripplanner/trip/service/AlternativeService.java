@@ -912,10 +912,17 @@ public class AlternativeService {
         // 用户点名说了景点（「故宫太赶了」）→ 就看它所在那天。
         // 以前只有"说了第几天"和"挑最满的一天"两条路，点名说了故宫却在汇报另一天的负荷，
         // 用户会觉得助手根本没听见他说的是什么。
+        // 点名查找与"说了第几天"是两件独立的事：
+        // E2E 抓到过 —— 说「第二天灵隐寺太赶了」时 day 已经给了，早先的写法只在
+        // day 为空时才去按名字找，于是明明找得到也走进"行程里没有它"的分支，
+        // 用户点名的景点被说成不存在。查找必须无条件做，只是**选天**才分优先级。
+        String targetName = cmd.getTargetName();
+        boolean named = targetName != null && !targetName.isBlank();
+        Map<String, Object> namedAct = null;
         Integer dayOfTarget = null;
-        if (cmd.getDay() == null && cmd.getTargetName() != null && !cmd.getTargetName().isBlank()) {
-            Map<String, Object> act = findActivityByNameInVersion(activities, cmd.getTargetName());
-            Object d = act == null ? null : act.get("day");
+        if (named) {
+            namedAct = findActivityByNameInVersion(activities, targetName);
+            Object d = namedAct == null ? null : namedAct.get("day");
             if (d instanceof Number n) {
                 dayOfTarget = n.intValue();
             }
@@ -949,11 +956,11 @@ public class AlternativeService {
         Map<String, Object> load = DayLoadRules.analyze(dayActs);
         List<Map<String, Object>> suggestions = DayLoadRules.suggestions(dayActs);
         StringBuilder head = new StringBuilder();
-        if (dayOfTarget != null) {
-            head.append("看了下「").append(cmd.getTargetName()).append("」所在的这天。");
-        } else if (cmd.getTargetName() != null && !cmd.getTargetName().isBlank()) {
+        if (named && namedAct == null) {
             // 点名了但行程里没有：如实说，别假装用户在问"最满的一天"
-            head.append("行程里没有「").append(cmd.getTargetName()).append("」，先看安排最满的这天。");
+            head.append("行程里没有「").append(targetName).append("」，先看安排最满的这天。");
+        } else if (dayOfTarget != null) {
+            head.append("看了下「").append(targetName).append("」所在的这天。");
         } else if (!userPickedDay) {
             head.append("你没说哪天，看了下安排最满的这天。");
         }
