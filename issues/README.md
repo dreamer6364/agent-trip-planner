@@ -66,6 +66,7 @@
 | [ISSUE-057](closed/ISSUE-057.md) | P1 | plan-service | PlanEventConsumer 同类缺陷：catch 吞异常 + 无重试上限 + 无死信，null 消息体直接 NPE（**已关闭**，1.38.57） |
 | [ISSUE-058](closed/ISSUE-058.md) | P2 | gateway（测试） | ActuatorSecurityTest 的 health 端点用例依赖真实下游，WebTestClient 默认 5s 超时下必然偶发失败，污染全仓回归结果（**已关闭**，1.38.58） |
 | [ISSUE-059](closed/ISSUE-059.md) | P0 | 全模块（父 POM + 6 个服务） | 依赖版本线混装：mybatis-plus 用了 Boot 2 线构件（带进 mybatis-spring 2.1.2）、planning-worker 写死 httpclient5 5.3.1，jar 一启动就崩；单测全绿也照样起不来（**已关闭**，1.39.1） |
+| [ISSUE-061](closed/ISSUE-061.md) | P1 | common-module / plan-service / trip-service | 「把所有的行程的工具 都换成地铁」被解析成「把「都」换成地铁」：交通方式改稿不存在 + 量词被当地名 + 语音转写丢字（**已关闭**，1.46.0） |
 | [ISSUE-060](closed/ISSUE-060.md) | P2 | common-module / plan-service / trip-service | 助手听不懂"半句话"：解析不带对话历史，且缺「删了」等口语说法与把字句/倒装句/复述句，指代与省略一律落空（**已关闭**，1.45.0） |
 
 ## 统计

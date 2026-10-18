@@ -8,6 +8,7 @@ import com.tripplanner.common.util.DayLoadRules;
 import com.tripplanner.common.util.GeoUtils;
 import com.tripplanner.common.util.JsonUtils;
 import com.tripplanner.common.util.PlacePhraseRules;
+import com.tripplanner.common.util.TransportModeRules;
 import com.tripplanner.trip.client.PlanMapClient;
 import com.tripplanner.trip.dto.request.GetAlternativesRequest;
 import com.tripplanner.trip.dto.request.ItineraryEditCommand;
@@ -738,6 +739,7 @@ public class AlternativeService {
             case "add" -> addByCommand(trip, currentVersion, activities, cmd, city);
             case "retime" -> retimeByCommand(trip, currentVersion, activities, cmd, city);
             case "diagnose" -> diagnoseByCommand(trip, activities, cmd);
+            case "transport" -> transportByCommand(trip, currentVersion, activities, cmd, city);
             default -> {
                 Map<String, Object> r = new LinkedHashMap<>();
                 r.put("tripId", tripId);
@@ -907,6 +909,71 @@ public class AlternativeService {
      * （v1.45.0「故宫太赶了」）就看它所在那天；③ 都不成立才挑<b>占比最高</b>的一天
      * （{@link DayLoadRules#mostLoadedDay}），并如实告诉用户看的是哪天、为什么是这天。
      */
+    /**
+     * 把交通方式统一换成某一种（v1.46.0 ISSUE-061）：「把所有的交通都换成地铁」。
+     *
+     * <p>做法：给选中的每一段交通写 {@code forced_mode}，再全量重算邻接段 ——
+     * {@link #applyLeg} 会尊重 forced_mode（真实路线请求按该模式发、估算也按该模式算、
+     * 结果里写回该模式）。跨天交界段（多为回酒店/城际移动）与指定天以外的段一律不动。
+     *
+     * <p>forced_mode 留在新版本 JSON 里是<b>故意的</b>：它记录了用户的偏好，
+     * 之后再删景点/换景点触发局部重算时，这段交通不会被悄悄改回默认的公交。
+     */
+    private Map<String, Object> transportByCommand(Trip trip, TripVersion currentVersion,
+                                                   List<Map<String, Object>> activities,
+                                                   ItineraryEditCommand cmd, String city) {
+        String canonical = TransportModeRules.normalize(cmd.getNewName());
+        if (canonical == null) {
+            return fail(trip.getId(), "交通方式目前支持 地铁/公交、驾车/打车、步行、骑行，"
+                    + "例如「把所有的交通都换成地铁」");
+        }
+        Integer day = cmd.getDay();
+        java.util.Set<Integer> affectedDays = new java.util.LinkedHashSet<>();
+        int legs = 0;
+        for (int i = 0; i < activities.size() - 1; i++) {
+            Map<String, Object> from = activities.get(i);
+            Map<String, Object> to = activities.get(i + 1);
+            int fromDay = numToInt(from.get("day"), 1);
+            // 跨天交界段不动：那多半是回酒店或城际移动，「地铁」罩不住它
+            if (fromDay != numToInt(to.get("day"), 1)) {
+                continue;
+            }
+            if (day != null && fromDay != day) {
+                continue;
+            }
+            from.put("forced_mode", canonical);
+            affectedDays.add(fromDay);
+            legs++;
+        }
+        if (legs == 0) {
+            return fail(trip.getId(), day == null
+                    ? "行程里没有可调整的交通段"
+                    : "第 " + day + " 天没有可调整的交通段");
+        }
+        recomputeAllTravel(activities, city);
+        // 交通时长变了，受影响当天的后续起点要顺延（与单点改动同一套口径）
+        for (Integer d : affectedDays) {
+            for (int i = 0; i < activities.size(); i++) {
+                if (numToInt(activities.get(i).get("day"), 1) == d) {
+                    resequenceDayByTravel(activities, i);
+                    break;
+                }
+            }
+        }
+        String label = TransportModeRules.label(canonical);
+        String scope = day == null ? "全程" : "第 " + day + " 天";
+        return commitVersion(trip, currentVersion, activities,
+                "交通方式改为 " + label + " (" + scope + ", " + legs + " 段)",
+                "已把 " + scope + " " + legs + " 段交通都改成了" + label);
+    }
+
+    /** 全量重算所有邻接段：交通方式改稿是逐段动作，局部重算（单点两段）罩不住 */
+    private void recomputeAllTravel(List<Map<String, Object>> activities, String city) {
+        for (int i = 0; i < activities.size() - 1; i++) {
+            applyLeg(activities.get(i), activities.get(i + 1), city);
+        }
+    }
+
     private Map<String, Object> diagnoseByCommand(Trip trip, List<Map<String, Object>> activities,
                                                   ItineraryEditCommand cmd) {
         // 用户点名说了景点（「故宫太赶了」）→ 就看它所在那天。
@@ -1217,6 +1284,14 @@ public class AlternativeService {
         int minutes = Math.max(5, (int) Math.ceil(straightKm / 20.0 * 60.0));
         String mode = straightKm < 1.0 ? "walk" : "transit";
 
+        // 用户明确指定过交通方式（transportByCommand 写入的 forced_mode）→ 一票优先。
+        // 否则这里算出的默认/真实路线返回的模式都会把它覆盖掉，「换成地铁」就不生效。
+        Object forced = from.get("forced_mode");
+        boolean forcedMode = forced != null && !String.valueOf(forced).isBlank();
+        if (forcedMode) {
+            mode = String.valueOf(forced);
+        }
+
         // 优先真实路网（plan-service → 高德）
         try {
             Map<String, Object> body = new HashMap<>();
@@ -1238,7 +1313,8 @@ public class AlternativeService {
                 if (dur instanceof Number n && n.intValue() > 0) {
                     minutes = (int) Math.ceil(n.doubleValue() / 60.0);
                 }
-                if (m != null && !String.valueOf(m).isBlank()) {
+                // 用户指定了方式就不再被路线接口的返回覆盖（接口可能回 "transit" 之类的通用值）
+                if (!forcedMode && m != null && !String.valueOf(m).isBlank()) {
                     mode = String.valueOf(m);
                 }
                 log.info("邻接段真实路线: {}→{} {}km {}min {}", nameOf(from), nameOf(to), roadKm, minutes, mode);

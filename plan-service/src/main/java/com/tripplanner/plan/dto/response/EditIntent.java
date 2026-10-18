@@ -81,6 +81,9 @@ public class EditIntent {
             // diagnose 只需要"用户想看看安排合不合理"这一个信息就成立：
             // 说没说第几天都行（没说就由落地侧挑最满的那天）
             case "diagnose" -> true;
+            // transport 只要说了换成哪种方式就成立：目标永远是"交通段"本身，
+            // 说没说第几天都行（没说就是全程，由落地侧逐段处理）
+            case "transport" -> notBlank(newName);
             default -> false;
         };
     }

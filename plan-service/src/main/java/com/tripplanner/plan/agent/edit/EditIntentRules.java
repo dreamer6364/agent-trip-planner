@@ -1,6 +1,7 @@
 package com.tripplanner.plan.agent.edit;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.tripplanner.common.util.TransportModeRules;
 import com.tripplanner.common.util.UtteranceRules;
 import com.tripplanner.plan.dto.request.EditIntentRequest;
 import com.tripplanner.plan.dto.response.EditIntent;
@@ -137,14 +138,27 @@ public final class EditIntentRules {
 
         String prefixName = removePrefixName(text);
         Matcher m = REPLACE.matcher(text);
-        if (m.find()) {
+        // v1.46.0：交通方式改稿必须抢在 REPLACE 之前 —— 「把所有的行程的工具都换成地铁」
+        // 走 REPLACE 会被懒惰匹配抽成「把「都」换成地铁」，报出「没找到要替换的景点「都」」
+        // 这种鬼话（ISSUE-061 截图）。判据三件套：话题词（交通/坐车/出行）+ 方式词（地铁…）
+        // + 动作词（换成/改成…），缺一件都不算 —— 「去地铁站附近的咖啡馆」只是句 add。
+        String modeWord = TransportModeRules.mentioned(text);
+        if (modeWord != null && TransportModeRules.isTransportTopic(text)
+                && TransportModeRules.CHANGE_VERB.matcher(text).find()) {
+            out.setAction("transport");
+            out.setNewName(modeWord);
+            out.setConfidence(0.75);
+        } else if (m.find()) {
+            // 量词防御：「把所有的都删了」的懒惰匹配会把「都」抽成目标景点。
+            // 剥掉量词后剩不下任何真名 → targetName 置空走不完整路径，请用户说清楚，
+            // 绝不拿「都」当地名去行程里找（找不到就回「没找到「都」」更莫名其妙）。
             out.setAction("replace");
-            out.setTargetName(clean(m.group(1)));
+            out.setTargetName(stripQuantifier(clean(m.group(1))));
             out.setNewName(clean(m.group(2)));
             out.setConfidence(0.8);
         } else if ((m = REMOVE_BA.matcher(text)).find()) {
             out.setAction("remove");
-            out.setTargetName(clean(m.group(1)));
+            out.setTargetName(stripQuantifier(clean(m.group(1))));
             out.setConfidence(0.75);
         } else if (prefixName != null) {
             out.setAction("remove");
@@ -255,7 +269,9 @@ public final class EditIntentRules {
         String action = intent.getAction();
         List<Map<String, Object>> history = request.getHistory();
 
-        if (!"add".equals(action)) {
+        // transport 的目标是"交通段"本身而不是某个景点，targetName 恒为 null 是正常形态，
+        // 不能进指代补全（否则「把交通换成地铁」会被塞一个上一轮的景点名）
+        if (!"add".equals(action) && !"transport".equals(action)) {
             String target = intent.getTargetName();
             // 「第二天延长两小时」说的是整天，本来就是完整意图，缺的是"没名字"而不是
             // "名字是个代词"——这种不能补，硬塞一个景点会把改整天变成改单个景点。
@@ -378,8 +394,9 @@ public final class EditIntentRules {
     public static String buildPrompt(EditIntentRequest request) {
         StringBuilder sb = new StringBuilder();
         sb.append("你是行程编辑助手。用户会对已生成的行程说一句修改指令，请把它转成结构化意图。\n\n");
-        sb.append("允许的动作（action）只有五种：replace（替换）、remove（删除）、add（新增）、")
-                .append("retime（调整时间/时长）、diagnose（只抱怨赶/满，让系统算负荷给建议）。\n");
+        sb.append("允许的动作（action）只有六种：replace（替换）、remove（删除）、add（新增）、")
+                .append("retime（调整时间/时长）、diagnose（只抱怨赶/满，让系统算负荷给建议）、")
+                .append("transport（把交通方式换成指定的一种，如地铁/公交/打车/驾车/步行/骑行）。\n");
         sb.append("字段：action, targetName（要改的景点名，原文照抄）, newName（replace/add 的目标名）, ");
         sb.append("day（第几天，整数，没说就 null）, timeOfDay（morning|afternoon|evening，没说就 null）, ");
         sb.append("durationMin（retime 的目标时长或 add 的期望时长，没说就 null）, ");
@@ -392,7 +409,10 @@ public final class EditIntentRules {
                 .append("（系统会自己算负荷并给删减/缩时长建议）；只有明确给了目标时长才是 retime。\n");
         sb.append("5. 用户说「把它删了」「这个不要了」「再来一个」这类指代或省略时，")
                 .append("必须结合下面最近对话与当前行程，把 targetName / newName 补成")
-                .append("行程里真实存在（或用户原话里写过）的名字；补不出来就返回 {\"action\": null}，不要猜。\n\n");
+                .append("行程里真实存在（或用户原话里写过）的名字；补不出来就返回 {\"action\": null}，不要猜。\n");
+        sb.append("6. 用户说「把所有的交通都换成地铁」这类交通方式改稿时，action=transport，")
+                .append("newName 填用户原话里的方式词（地铁/公交/打车/驾车/步行/骑行等），")
+                .append("targetName 留空 —— 它的目标是交通段本身，不是某个景点。\n\n");
 
         List<Map<String, Object>> hist = request.getHistory();
         if (hist != null && !hist.isEmpty()) {
@@ -493,6 +513,8 @@ public final class EditIntentRules {
                     + " 的时间" + day;
             case "diagnose" -> "看看" + (it.getDay() == null ? "行程" : "第 " + it.getDay() + " 天")
                     + "的安排合不合理";
+            case "transport" -> "把" + (it.getDay() == null ? "全程" : "第 " + it.getDay() + " 天的")
+                    + "交通换成 " + TransportModeRules.labelOrName(it.getNewName());
             default -> "未知动作";
         };
     }
@@ -503,6 +525,21 @@ public final class EditIntentRules {
         }
         String s = node.asText().trim();
         return s.isEmpty() ? null : s;
+    }
+
+    private static final Pattern QUANTIFIER = Pattern.compile("(?:所有的?|全部的?|全都|全部|都)");
+
+    /**
+     * 剥掉名字片段里混进来的全称量词：「所有的行程的工具都」→「行程的工具」。
+     * 剥完剩不下东西返回 {@code null} —— 那说明用户根本没点名对象，
+     * 上层会走"请说清楚"的路径，绝不拿「都」当地名去行程里找。
+     */
+    private static String stripQuantifier(String s) {
+        if (s == null) {
+            return null;
+        }
+        String out = QUANTIFIER.matcher(s).replaceAll("").trim();
+        return out.isEmpty() ? null : out;
     }
 
     /** 去掉名字尾部常见的语气词/量词，例如「加个咖啡馆吧」→「咖啡馆」 */

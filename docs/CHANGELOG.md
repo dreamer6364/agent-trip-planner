@@ -11,6 +11,44 @@ TripForge 的所有重要变更都会记录在此文件中。
 
 ---
 
+## [1.46.0] - 2026-10-18
+
+### 功能：交通方式改稿 ——「把所有的行程的工具 都换成地铁」不再报「没找到要替换的景点「都」」
+
+线上截图事故：用户说「请你帮我把所有的行程的工具 都换成地铁」，REPLACE 的懒惰匹配
+把量词「都」抽成了目标景点，回复「没找到要替换的景点「都」」。这句话其实是两条
+能力缺口叠加：① 交通方式改稿整个动作不存在；② 量词混进名字没人拦。
+
+**解析层**（`EditIntentRules` + 新增 `common-module.TransportModeRules`）
+
+- 新动作 `transport`：话题词（交通/坐车/出行/**行程的工具** —— 语音输入常把
+  「交通工具」转写掉「交通」二字，只认「交通」会漏）+ 方式词（地铁/公交/打车/
+  驾车/步行/骑行）+ 动作词（换成/改成…）三件套同时在场才判 transport，
+  且**必须抢在 REPLACE 之前**。说第几天就带上 day。
+- `TransportModeRules` 是解析与落地共用的单一真源：原词 → 规范模式
+  （transit/drive/walk/bike，与路线服务的四种支持对齐）；认不出返回 null，绝不蒙默认值。
+- 量词防御：replace/remove 抽到的目标先 `stripQuantifier`（所有的/全部/都），
+  剥完剩不下真名 → 走不完整路径请用户说清楚，绝不拿「都」当地名。
+- `isComplete`/`describe`/`resolveAnaphora`/LLM 提示词同步认 transport。
+
+**落地层**（`AlternativeService`）
+
+- 新分支 `transportByCommand`：给选中的每段交通写 `forced_mode`，再全量重算
+  邻接段并顺延受影响当天的后续起点，走统一 `commitVersion` 出口。
+- `applyLeg` 尊重 `forced_mode`（一票优先）：真实路线请求按该模式发、
+  估算按该模式算、**路线接口的返回不再覆盖用户指定的方式**。
+  `forced_mode` 留在新版本 JSON 里，之后的删/换触发局部重算时不会被悄悄改回默认。
+- 跨天交界段（多为回酒店/城际移动）与指定天以外的段一律不动；认不出的方式
+  明确拒绝并列出支持的选项。
+
+**守卫**：`TransportModeRulesTest` 7 + `EditIntentTransportTest` 7 +
+`TransportCommandTest` 4 + `scripts/verify-transport.mjs` 27 项契约。
+**反向验证 5 组语义退化全红**（不认交通改稿 3 / applyLeg 忽略 forced_mode 2 /
+不写 forced_mode 3 / 不剥量词 1 / 契约反向 1）。
+全仓 `mvn -o clean test` **1182 全绿**（1164 + 18）。
+
+---
+
 ## [1.45.0] - 2026-10-18
 
 ### 功能：助手听得懂「半句话」—— 指代、省略与中文口语变体
