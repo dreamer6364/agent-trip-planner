@@ -11,6 +11,44 @@ TripForge 的所有重要变更都会记录在此文件中。
 
 ---
 
+## [1.47.0] - 2026-10-18
+
+### 优化：行程助手抽屉体验 —— 打开定位最新消息、Esc 关闭、自动聚焦、回到底部
+
+行程详情页「行程助手」（`ChatDrawer`）打开时停在历史顶部，用户要手动滚才看得见最新
+回复（缺陷根因与修复见 `docs/BUGFIX.md` 同版本条目）。这一轮把抽屉的滚动与键盘体验
+一并补齐：
+
+- **打开即定位最新消息**：`loadHistory` 的滚动时机后移到 `loadingHistory = false`
+  渲染完整列表之后，并用 `scope.isActive()` 防护（时序细节见 BUGFIX 同版条目）。
+- **Esc 关闭**：`onMounted`/`onUnmounted` 成对注册与移除 `keydown` 监听，仅在打开时响应。
+- **焦点管理**：打开后 `nextTick` 聚焦输入框（打开即打字）；关闭后焦点还给悬浮按钮，
+  键盘用户不丢位。
+- **「回到底部」按钮**：离底超过 `BACK_TO_BOTTOM_THRESHOLD`（48px）浮出，点击平滑回底
+  并立即收掉；`@scroll` 维护显隐，滚回底部自动隐藏。
+- **消息 key 稳定化**：`:key="msg.id ?? index"`，历史重渲染不再错位。
+- **重开不闪加载占位**：占位条件收敛为 `loadingHistory && messages.length === 0`，
+  已有消息时重开直接见列表。
+- i18n 新增 `chat.backToBottom`（中「回到底部」/ 英「Back to bottom」）。
+
+**涉及文件**：`frontend-new/src/components/trip/ChatDrawer.vue`、
+`frontend-new/src/i18n/{zh-CN,en-US}.json`、`scripts/verify-chat-scroll.mjs`（新增）。
+
+**验证方式与结果**
+
+| 验证项 | 结果 |
+|--------|------|
+| `scripts/verify-chat-scroll.mjs`（Vue 调度器时序模拟 + 契约断言） | **11/11 通过** |
+| 时序模拟：修复前停在占位高度 → 修复后落底 | scrollTop=40/900 → 900/900 |
+| 反向验证：ChatDrawer.vue 还原 HEAD → 恢复修复版 | **4/11（7 项红）→ 11/11 全绿** |
+| `npm run build`（vue-tsc + vite，299 模块） | 通过 |
+| robocopy dist → gateway static `/MIR` | exit=3（成功，35 复制 / 242 清旧） |
+| 后端全仓重打包（停服后 `-Build`） | BUILD SUCCESS（23.4s） |
+| restart 后 6 服务 `/actuator/health`（8081–8086） | 全部 UP（手工核验） |
+| gateway 首页产物指向 | `index-BRxDoWPz.js`（与本次 vite 产物一致） |
+
+---
+
 ## [1.46.0] - 2026-10-18
 
 ### 功能：交通方式改稿 ——「把所有的行程的工具 都换成地铁」不再报「没找到要替换的景点「都」」

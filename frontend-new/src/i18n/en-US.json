@@ -592,7 +592,8 @@
     "appliedToast": "Itinerary updated as you asked",
     "pickOne": "Pick one:",
     "picking": "Arranging…",
-    "pickSuggestion": "Pick a suggestion and I'll apply it:"
+    "pickSuggestion": "Pick a suggestion and I'll apply it:",
+    "backToBottom": "Back to bottom"
   },
   "tripDetail": {
     "versionCurrent": " (current)",

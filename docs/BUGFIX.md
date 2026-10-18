@@ -11,6 +11,46 @@ TripForge 的所有 Bug 修复都会记录在此文件中。
 
 ---
 
+## [1.47.0] - 2026-10-18
+
+### 修复：行程助手抽屉打开后停在历史顶部，看不到最新消息
+
+**问题描述**
+
+行程详情页点开「行程助手」悬浮按钮后，消息列表停在最早的历史记录（顶部），
+要看最新对话必须手动滚到底 —— 与用户期望「每次都可以直接跳转到上次的聊天位置」相反。
+
+**原因分析**
+
+`ChatDrawer.vue` 的 `loadHistory()` 在 `onSuccess` 回调里直接调用 `scrollToBottom()`。
+此刻 `loadingHistory` 仍为 `true`，模板走 `v-if/v-else` 链只渲染「加载中」占位符，
+真正的消息列表**尚未挂载** → 滚动作用在占位元素上（高度 40px），滚动位置停在占位底部。
+随后 `loadingHistory = false`，完整列表（15 条 × 60px = 900px）渲染出来，
+滚动位置仍停在 40px → 视口留在顶部且再无人滚动，缺陷成立。
+
+**修复方案**
+
+- 滚动后移到 `loadingHistory.value = false` **之后**执行 —— Vue 调度器在微任务末尾
+  flush 更新，此时列表 DOM 已挂载；以 `scope.isActive()` 防护组件卸载/关闭后的越界滚动。
+- `onSuccess` 只写 `messages`，不再碰滚动（契约断言显式禁止其出现在 onSuccess 片段）。
+- 滚动行为收口到 `scrollToBottom(smooth)`：顺带同步收掉「回到底部」按钮，
+  恢复/重开场景共用同一条路径。
+
+**验证方式**
+
+- 新增 `scripts/verify-chat-scroll.mjs`（1:1 复刻 Vue 调度器 queueJob/flushJobs/nextTick）：
+  - 修复前时序**精确复现**：scrollTop=40 / scrollHeight=900（停在占位高度）；
+  - 修复后：scrollTop=900 / scrollHeight=900（到底）；
+  - 重开场景（读历史时上滚 → 关闭 → 再打开）仍回到底部。
+- 契约断言 11 项全绿：滚动晚于 `loadingHistory = false`、onSuccess 不越位、
+  阈值常量与离底公式同源（48px）、焦点/Esc/回到底部/key/占位条件/i18n。
+- **反向验证**：还原 HEAD 版 ChatDrawer.vue → **4/11（7 项红）**，核心契约如实报
+  「滚动调用在 loadingHistory 落回之前 —— 缺陷复发」；恢复修复版 → **11/11 全绿**。
+- 构建与部署：`npm run build` 通过 → robocopy 同步 static → 后端重打包 BUILD SUCCESS →
+  重启后 6 服务 health 全 UP，gateway 已托管新产物（`index-BRxDoWPz.js`）。
+
+---
+
 ## [1.41.1] - 2026-10-16
 
 ### 修复：改稿对话表建表脚本排序规则与全库不一致，导致迁移中断

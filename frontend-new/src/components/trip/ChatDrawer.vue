@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch, onUnmounted, nextTick } from 'vue'
+import { ref, watch, onMounted, onUnmounted, nextTick } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { tripApi } from '@/api/trip'
 import type { TripChatMessage } from '@/api/types'
@@ -34,7 +34,11 @@ const emit = defineEmits<{
 const { t } = useI18n()
 
 const scope = createTaskScope()
-onUnmounted(() => scope.dispose())
+onMounted(() => window.addEventListener('keydown', handleEscapeKey))
+onUnmounted(() => {
+  scope.dispose()
+  window.removeEventListener('keydown', handleEscapeKey)
+})
 
 const open = ref(false)
 const messages = ref<TripChatMessage[]>([])
@@ -42,20 +46,36 @@ const draft = ref('')
 const sending = ref(false)
 const loadingHistory = ref(false)
 const messageListRef = ref<HTMLElement | null>(null)
+const textareaRef = ref<HTMLTextAreaElement | null>(null)
+const fabRef = ref<HTMLButtonElement | null>(null)
+/** 列表离底是否超过阈值：决定「回到底部」按钮显隐 */
+const showBackToBottom = ref(false)
 
 /** 打开抽屉时拉一次历史；对话是后端持久化的，刷新页面也还在 */
 watch(open, (isOpen) => {
   if (isOpen) {
     void loadHistory()
+    // 打开即可输入：焦点直接落在输入框，键盘用户不用 Tab 一路找
+    void nextTick(() => textareaRef.value?.focus())
+  } else {
+    // 关闭后焦点还给悬浮按钮，键盘用户不至于迷路在页面深处
+    void nextTick(() => fabRef.value?.focus())
   }
 })
 
+/**
+ * 打开抽屉时拉历史；对话是后端持久化的，刷新页面也还在。
+ *
+ * <p>滚动必须发生在 `loadingHistory` 落回 false、消息列表真正渲染之后。
+ * 曾经的写法在 `onSuccess` 里就 `scrollToBottom()`，那一刻模板还在渲染
+ * 「加载中」占位符，列表的 scrollHeight 还没长出来，滚动落在占位高度上，
+ * 等列表渲染完已没人再滚第二次 —— 于是每次打开抽屉都停在历史顶部。
+ */
 async function loadHistory() {
   loadingHistory.value = true
   await scope.run(() => tripApi.getChatHistory(props.tripId), {
     onSuccess: (list) => {
       messages.value = Array.isArray(list) ? list : []
-      scrollToBottom()
     },
     onError: () => {
       // 历史拉不到不影响继续改稿，静默降级为空列表
@@ -63,6 +83,9 @@ async function loadHistory() {
     },
   })
   loadingHistory.value = false
+  if (scope.isActive()) {
+    scrollToBottom()
+  }
 }
 
 async function send() {
@@ -98,13 +121,39 @@ async function send() {
   sending.value = false
 }
 
-function scrollToBottom() {
+/** 距底部多少像素内算「贴底」（handleListScroll 与 scrollToBottom 共用同一口径） */
+const BACK_TO_BOTTOM_THRESHOLD = 48
+
+function scrollToBottom(smooth = false) {
   void nextTick(() => {
     const el = messageListRef.value
     if (el) {
-      el.scrollTop = el.scrollHeight
+      if (smooth) {
+        el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
+      } else {
+        el.scrollTop = el.scrollHeight
+      }
+      showBackToBottom.value = false
     }
   })
+}
+
+/** 列表滚动时维护「回到底部」按钮显隐：只有真的离底了才出现 */
+function handleListScroll() {
+  const el = messageListRef.value
+  if (!el) return
+  showBackToBottom.value = el.scrollHeight - el.scrollTop - el.clientHeight > BACK_TO_BOTTOM_THRESHOLD
+}
+
+function jumpToBottom() {
+  scrollToBottom(true)
+}
+
+/** Esc 关闭抽屉：与背景点击、右上角按钮同一个出口 */
+function handleEscapeKey(event: KeyboardEvent) {
+  if (event.key === 'Escape' && open.value) {
+    open.value = false
+  }
 }
 
 function handleKeydown(event: KeyboardEvent) {
@@ -297,6 +346,7 @@ async function applySuggestion(msg: TripChatMessage, suggestion: DaySuggestion) 
 <template>
   <!-- 悬浮按钮 -->
   <button
+    ref="fabRef"
     type="button"
     class="fixed bottom-6 right-6 z-40 flex h-14 w-14 items-center justify-center rounded-full bg-gradient-to-r from-brand-600 to-accent-600 text-white shadow-lg shadow-brand-500/30 transition-all hover:scale-105 hover:shadow-xl active:scale-95"
     :aria-label="t('chat.open')"
@@ -340,8 +390,13 @@ async function applySuggestion(msg: TripChatMessage, suggestion: DaySuggestion) 
           </header>
 
           <!-- 消息流 -->
-          <div ref="messageListRef" class="flex-1 overflow-y-auto px-5 py-4">
-            <p v-if="loadingHistory" class="text-center text-sm text-surface-400">
+          <div class="relative flex-1 overflow-hidden">
+            <div
+              ref="messageListRef"
+              class="h-full overflow-y-auto px-5 py-4"
+              @scroll="handleListScroll"
+            >
+            <p v-if="loadingHistory && messages.length === 0" class="text-center text-sm text-surface-400">
               {{ t('chat.loading') }}
             </p>
             <p v-else-if="messages.length === 0" class="text-center text-sm text-surface-400">
@@ -351,7 +406,7 @@ async function applySuggestion(msg: TripChatMessage, suggestion: DaySuggestion) 
             <ul v-else class="space-y-3">
               <li
                 v-for="(msg, index) in messages"
-                :key="index"
+                :key="msg.id ?? index"
                 :class="[
                   'flex',
                   msg.role === 'user' ? 'justify-end' : 'justify-start',
@@ -444,12 +499,27 @@ async function applySuggestion(msg: TripChatMessage, suggestion: DaySuggestion) 
                 {{ s }}
               </button>
             </div>
+            </div>
+
+            <!-- 回到底部：只有真的离底了才出现（读长历史时无需求助滚动条） -->
+            <button
+              v-if="showBackToBottom"
+              type="button"
+              class="absolute bottom-3 left-1/2 z-10 flex -translate-x-1/2 items-center gap-1 rounded-full border border-surface-200 bg-white px-3 py-1.5 text-xs font-medium text-surface-600 shadow-md transition-colors hover:bg-surface-50 dark:border-surface-600 dark:bg-surface-700 dark:text-surface-300 dark:hover:bg-surface-600"
+              @click="jumpToBottom"
+            >
+              <svg class="h-3.5 w-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 14l-7 7m0 0l-7-7m7 7V3" />
+              </svg>
+              {{ t('chat.backToBottom') }}
+            </button>
           </div>
 
           <!-- 输入区 -->
           <footer class="border-t border-surface-200 px-5 py-4 dark:border-surface-700">
             <div class="flex items-end gap-2">
               <textarea
+                ref="textareaRef"
                 v-model="draft"
                 rows="2"
                 :placeholder="t('chat.placeholder')"
