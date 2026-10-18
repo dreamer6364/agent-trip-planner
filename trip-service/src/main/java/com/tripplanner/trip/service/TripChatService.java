@@ -688,7 +688,12 @@ public class TripChatService {
             if (Boolean.TRUE.equals(applied.get("needChoice"))) {
                 return m;
             }
-            return m + "换个说法再试试？";
+            // 落地侧的原因常常是一个完整的句子（「第 2 天还没有安排任何活动」），
+            // 直接接上后缀会拼成「…没有安排任何活动换个说法再试试？」这种病句
+            String tail = "换个说法再试试？";
+            char last = m.charAt(m.length() - 1);
+            boolean closed = last == '。' || last == '！' || last == '？' || last == '.' || last == '!';
+            return closed ? m + tail : m + "。" + tail;
         }
         if (summary != null && !summary.isBlank()) {
             return "理解为：" + summary + "，但这次没能落地。换个说法再试试？";
