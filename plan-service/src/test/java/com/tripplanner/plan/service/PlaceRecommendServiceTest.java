@@ -47,7 +47,7 @@ class PlaceRecommendServiceTest {
     @Test
     @DisplayName("TC-01 关键词命中：直接用高德结果，标注来源 amap")
     void keywordHitUsesAmap() {
-        when(poiSearchService.searchByKeyword("咖啡馆", "北京", 8))
+        when(poiSearchService.searchByCategory("咖啡馆", "北京", 8))
                 .thenReturn(List.of(poi("老舍茶馆咖啡", "咖啡馆", 4.6)));
 
         Map<String, Object> out = service.recommend(req("咖啡馆", "北京", null));
@@ -62,7 +62,7 @@ class PlaceRecommendServiceTest {
     @Test
     @DisplayName("TC-02 高德关键词空：退到该城多元热门，不会两手空空")
     void emptyKeywordFallsBackToDiverse() {
-        when(poiSearchService.searchByKeyword(anyString(), anyString(), anyInt())).thenReturn(List.of());
+        when(poiSearchService.searchByCategory(anyString(), anyString(), anyInt())).thenReturn(List.of());
         when(poiSearchService.searchCityDiverse("北京", 8))
                 .thenReturn(List.of(poi("故宫", "景点", 4.8), poi("颐和园", "景点", 4.7)));
 
@@ -78,7 +78,7 @@ class PlaceRecommendServiceTest {
     @Test
     @DisplayName("TC-03 高德全空（超时降级）：用内置地标兜底，标注来源 builtin")
     void allAmapEmptyFallsBackToBuiltin() {
-        when(poiSearchService.searchByKeyword(anyString(), anyString(), anyInt())).thenReturn(List.of());
+        when(poiSearchService.searchByCategory(anyString(), anyString(), anyInt())).thenReturn(List.of());
         when(poiSearchService.searchCityDiverse(anyString(), anyInt())).thenReturn(List.of());
 
         Map<String, Object> out = service.recommend(req("咖啡馆", "北京", null));
@@ -91,7 +91,7 @@ class PlaceRecommendServiceTest {
     @Test
     @DisplayName("TC-04 检索抛异常：按空结果处理，不把推荐失败冒泡成 500")
     void searchExceptionIsSwallowed() {
-        when(poiSearchService.searchByKeyword(anyString(), anyString(), anyInt()))
+        when(poiSearchService.searchByCategory(anyString(), anyString(), anyInt()))
                 .thenThrow(new RuntimeException("高德超时"));
         when(poiSearchService.searchCityDiverse(anyString(), anyInt())).thenReturn(List.of());
 
@@ -106,7 +106,7 @@ class PlaceRecommendServiceTest {
     @DisplayName("TC-05 行程里已有的地点不进候选")
     void existingPlacesAreExcluded() {
         // 「景点」会被归一化成「旅游景点」再送检索，桩要按归一化后的关键词写
-        when(poiSearchService.searchByKeyword("旅游景点", "北京", 8))
+        when(poiSearchService.searchByCategory("旅游景点", "北京", 8))
                 .thenReturn(List.of(poi("故宫博物院", "景点", 4.8), poi("颐和园", "景点", 4.7)));
 
         // exclude 传的是行程里现成的活动名
@@ -119,7 +119,7 @@ class PlaceRecommendServiceTest {
     @Test
     @DisplayName("TC-05b 同名变体（大小写/空格）也能识别为已有")
     void existingPlacesMatchedAfterNormalization() {
-        when(poiSearchService.searchByKeyword("旅游景点", "北京", 8))
+        when(poiSearchService.searchByCategory("旅游景点", "北京", 8))
                 .thenReturn(List.of(poi(" Gugong ", "景点", 4.8), poi("颐和园", "景点", 4.7)));
 
         Map<String, Object> out = service.recommend(req("景点", "北京", List.of("gugong")));
@@ -131,7 +131,7 @@ class PlaceRecommendServiceTest {
     @Test
     @DisplayName("TC-06 说不出类别词：从原话里抽，抽不出就退城市通用推荐")
     void noCategoryFallsBackToCityWide() {
-        when(poiSearchService.searchByKeyword(anyString(), anyString(), anyInt())).thenReturn(List.of());
+        when(poiSearchService.searchByCategory(anyString(), anyString(), anyInt())).thenReturn(List.of());
         when(poiSearchService.searchCityDiverse("北京", 8))
                 .thenReturn(List.of(poi("南锣鼓巷", "步行街", 4.5)));
 
@@ -145,7 +145,7 @@ class PlaceRecommendServiceTest {
     @Test
     @DisplayName("TC-07 limit 边界：不给按默认，超过上限按上限")
     void limitIsClamped() {
-        when(poiSearchService.searchByKeyword(anyString(), anyString(), anyInt())).thenReturn(List.of());
+        when(poiSearchService.searchByCategory(anyString(), anyString(), anyInt())).thenReturn(List.of());
         when(poiSearchService.searchCityDiverse(anyString(), anyInt())).thenReturn(List.of());
 
         assertEquals(5, sizeOf(service.recommend(req("咖啡馆", "北京", null)).get("candidates")),
@@ -157,13 +157,13 @@ class PlaceRecommendServiceTest {
     @Test
     @DisplayName("TC-08 类别词归一化：咖啡厅/咖啡 都搜「咖啡馆」")
     void categoryKeywordIsNormalized() {
-        when(poiSearchService.searchByKeyword("咖啡馆", "北京", 8)).thenReturn(List.of());
+        when(poiSearchService.searchByCategory("咖啡馆", "北京", 8)).thenReturn(List.of());
 
         service.recommend(req("加个咖啡厅", "北京", null));
         service.recommend(req("想喝咖啡", "北京", null));
 
         org.mockito.Mockito.verify(poiSearchService, org.mockito.Mockito.times(2))
-                .searchByKeyword("咖啡馆", "北京", 8);
+                .searchByCategory("咖啡馆", "北京", 8);
     }
 
     // ------------------------------------------------------------------ helper

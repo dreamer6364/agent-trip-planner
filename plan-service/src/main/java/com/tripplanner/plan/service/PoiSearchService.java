@@ -13,6 +13,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -157,6 +158,130 @@ public class PoiSearchService {
     }
 
     /**
+    /**
+     * 类别词 → 高德 POI 大类 types。键与 common-module 的
+     * {@code PlacePhraseRules#searchKeyword} 输出对齐（「景点」→「旅游景点」、
+     * 「商场」→「购物中心」等归一结果）。
+     *
+     * <p><b>只放可靠的顶级大类</b>，不确定的不放 —— 类别检索的相关性来自大类本身
+     * （050000 里全是吃的），不靠精确到小类的编码；写错小类反而漏召。
+     */
+    private static final Map<String, String> CATEGORY_AMAP_TYPES = buildCategoryTypes();
+
+    private static Map<String, String> buildCategoryTypes() {
+        Map<String, String> m = new LinkedHashMap<>();
+        // 餐饮服务 050000：咖啡/茶饮/甜品/正餐/小吃/火锅/夜市/酒吧全在其下
+        for (String k : List.of("咖啡馆", "茶馆", "奶茶", "甜品", "餐厅", "美食",
+                "火锅", "小吃", "夜市", "酒吧",
+                // 菜系/吃法（v1.44.1，与 PlacePhraseRules 新增类别对齐）
+                "涮肉", "烤肉", "烤鸭", "日料", "寿司", "韩餐", "西餐", "川菜", "粤菜",
+                "湘菜", "海鲜", "烧烤", "自助餐", "快餐", "面馆", "饺子", "早茶",
+                "小龙虾", "素菜")) {
+            m.put(k, "050000");
+        }
+        // 风景名胜 110000：公园/湿地/景点/古镇/观景台/海滩/温泉
+        for (String k : List.of("公园", "湿地公园", "旅游景点", "古镇", "古迹",
+                "观景台", "海滩", "温泉")) {
+            m.put(k, "110000");
+        }
+        // 科教文化 140000（寺庙在高德里归风景名胜，两个大类都放）
+        for (String k : List.of("博物馆", "美术馆", "展览馆", "纪念馆", "图书馆")) {
+            m.put(k, "140000");
+        }
+        m.put("寺庙", "140000|110000");
+        // 购物服务 060000
+        m.put("购物中心", "060000");
+        m.put("步行街", "060000");
+        m.put("广场", "060000|110000");
+        m.put("书店", "140000|060000");
+        return m;
+    }
+
+    /** 类别词 → 高德大类 types（包级可见供测试对账） */
+    static String categoryTypes(String keyword) {
+        return keyword == null ? null : CATEGORY_AMAP_TYPES.get(keyword.trim());
+    }
+
+    /**
+     * 按<b>类别</b>检索 POI（用户说「推荐几个特色美食」「加个咖啡馆」时用）。
+     *
+     * <p><b>绝不能走 {@link #searchByKeyword} 的地名模糊检索</b>：那套「单字切片 +
+     * 编辑距离重排」是为专有地名设计的（「西胡」→「西湖」）。拿它搜「美食」，
+     * 原词路召回不足就会拿「美」去查全城，再把「美骆护肤造型」「美廉美超市」
+     * 全放进来 —— 用户要吃的，卡片全是护肤店和超市。
+     * 类别的相关性来自高德大类本身，所以这里直查 types，不做任何名称模糊匹配。
+     *
+     * @param keyword 类别关键词（{@code PlacePhraseRules#searchKeyword} 的输出）
+     * @param city    限定城市（可空）
+     * @param limit   返回条数上限（1-10）
+     * @return POI 列表，字段同 {@link #searchByKeyword}
+     */
+    public List<Map<String, Object>> searchByCategory(String keyword, String city, int limit) {
+        if (keyword == null || keyword.isBlank()) {
+            return List.of();
+        }
+        String kw = keyword.trim();
+        String types = CATEGORY_AMAP_TYPES.get(kw);
+        int lim = Math.max(1, Math.min(limit <= 0 ? 6 : limit, 10));
+        if (types == null) {
+            // 没映射到的类别退化为原词直查（不走切片/编辑距离），相关性靠高德自己的文本匹配
+            List<Map<String, Object>> plain = queryLoose(kw, city);
+            log.info("POI 类别检索(无类型映射): keyword={}, city={}, 返回 {} 条", kw, city, plain.size());
+            return limit(plain, lim);
+        }
+        List<Map<String, Object>> hits = queryByTypes(kw, types, city, lim + 8);
+        if (hits.isEmpty()) {
+            // 关键词+类型组合查不到 → 退到纯类型检索（大类里全是这个类，相关性不丢）
+            hits = queryByTypes(null, types, city, lim + 8);
+        }
+        hits = filterByDistance(hits, city);
+        log.info("POI 类别检索完成: keyword={}, city={}, types={}, 返回 {} 条", kw, city, types, hits.size());
+        return limit(hits, lim);
+    }
+
+    /** 单次 types 检索（可带关键词收窄；keyword 为 null 时纯类型检索） */
+    private List<Map<String, Object>> queryByTypes(String keyword, String types, String city, int offset) {
+        StringBuilder url = new StringBuilder(mapApiConfig.getAmapPlaceUrl()
+                + "?key=" + mapApiConfig.getAmapApiKey()
+                + "&types=" + encode(types)
+                + "&offset=" + Math.max(offset, 10) + "&page=1");
+        if (keyword != null && !keyword.isBlank()) {
+            url.append("&keywords=").append(encode(keyword));
+        }
+        if (city != null && !city.isBlank()) {
+            url.append("&city=").append(encode(AmapCityAlias.toAmapCity(city))).append("&citylimit=true");
+        }
+        try {
+            Map<String, Object> response = amapWebClient.get()
+                    .uri(URI.create(url.toString()))
+                    .retrieve()
+                    .bodyToMono(Map.class)
+                    .block(QUERY_TIMEOUT);
+            if (response == null || !"1".equals(String.valueOf(response.get("status")))) {
+                log.debug("POI 类型检索返回异常: types={}, keyword={}, city={}, info={}",
+                        types, keyword, city, response == null ? "null" : response.get("info"));
+                return List.of();
+            }
+            @SuppressWarnings("unchecked")
+            List<Map<String, Object>> pois = (List<Map<String, Object>>) response.get("pois");
+            if (pois == null || pois.isEmpty()) {
+                return List.of();
+            }
+            List<Map<String, Object>> out = new ArrayList<>();
+            for (Map<String, Object> poi : pois) {
+                Map<String, Object> item = toSearchItem(poi);
+                if (item != null) {
+                    out.add(item);
+                }
+            }
+            return out;
+        } catch (Exception e) {
+            log.debug("POI 类型检索失败: types={}, err={}", types, e.getMessage());
+            return List.of();
+        }
+    }
+
+    /**
      * 按用户自由关键词检索 POI（换景点搜索框，支持模糊搜索）
      *
      * 多路召回 + 本地模糊得分重排：
@@ -174,8 +299,7 @@ public class PoiSearchService {
      * @param limit   返回条数上限（1-10）
      * @return POI 列表，每项含 name/type/lat/lng/address/rating/preferredDurationMin/source/matchType/fuzzyScore
      */
-    public List<Map<String, Object>> searchByKeyword(String keyword, String city, int limit) {
-        if (keyword == null || keyword.isBlank()) {
+    public List<Map<String, Object>> searchByKeyword(String keyword, String city, int limit) {        if (keyword == null || keyword.isBlank()) {
             return List.of();
         }
         String kw = normalizeName(keyword);
@@ -563,6 +687,11 @@ public class PoiSearchService {
         if (name.contains("夜市") || name.contains("美食街")) {
             return "shopping";
         }
+        if (rawType.contains("餐饮服务") || rawType.contains("餐厅") || rawType.contains("咖啡")
+                || rawType.contains("茶座") || rawType.contains("小吃") || rawType.contains("火锅")
+                || rawType.contains("糕饼") || rawType.contains("甜品") || rawType.contains("冷饮")) {
+            return "restaurant";
+        }
         if (rawType.contains("博物馆") || rawType.contains("纪念馆")
                 || rawType.contains("展览馆") || rawType.contains("美术馆")
                 || rawType.contains("科技馆") || rawType.contains("图书馆")
@@ -612,6 +741,7 @@ public class PoiSearchService {
             case "park" -> 90;
             case "temple" -> 60;
             case "scenic" -> 120;
+            case "restaurant" -> 90;
             default -> 90;
         };
     }

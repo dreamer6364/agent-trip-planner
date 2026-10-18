@@ -109,6 +109,11 @@ plan:
     timeout-seconds: 60
     temperature: 0.7
     max-tokens: 2048
+  # 改稿意图解析（v1.41.0）：同样是用户正在等的交互动作，且有规则兜底 ——
+  # 默认 30s + 失败重试曾把一次解析拖到 36.5s，前端早早就报了「发送失败」。
+  # LLM 慢了就把机会让给兜底，别让用户干等
+  edit-intent:
+    timeout-seconds: 15
 
 # 百度地图 API
 baidu:

@@ -141,11 +141,11 @@ await check('plan-service 提供 POST /api/agent/recommend-places', () => {
 
 await check('推荐有三级兜底（高德一抖用户也不能什么都看不到）', () => {
   const svc = readJava('plan-service/src/main/java/com/tripplanner/plan/service/PlaceRecommendService.java')
-  assert(/searchByKeyword\(/.test(svc), '缺少第一级：类别关键词检索')
+  assert(/searchByCategory\(/.test(svc), '缺少第一级：类别关键词检索')
   assert(/searchCityDiverse\(/.test(svc), '缺少第二级：该城多元热门')
   assert(/ClarifySupport\.builtinLandmarks\(/.test(svc), '缺少第三级：内置地标兜底')
   // 每一级都不能被短路
-  for (const kw of ['searchByKeyword(', 'searchCityDiverse(', 'builtinLandmarks(']) {
+  for (const kw of ['searchByCategory(', 'searchCityDiverse(', 'builtinLandmarks(']) {
     const line = svc.split('\n').find((l) => l.includes(kw) && !/^\s*\/\//.test(l))
     assert(line !== undefined, `${kw} 的调用行不存在或是注释`)
     assert(!/false\s*&&/.test(line), `${kw} 被 false && 短路了：${line.trim()}`)
@@ -153,6 +153,37 @@ await check('推荐有三级兜底（高德一抖用户也不能什么都看不�
   // 检索失败要按空结果处理，不能把推荐失败冒泡成 500
   assert(/catch \(Exception e\)/.test(svc), '推荐没有兜异常，一次检索失败会搞崩整轮对话')
   return '三级兜底齐备'
+})
+
+await check('类别检索必须走 searchByCategory（高德大类 types），绝不能再当地名模糊搜', () => {
+  const svc = readJava('plan-service/src/main/java/com/tripplanner/plan/service/PlaceRecommendService.java')
+  // 线上事故：把「美食」喂给 searchByKeyword，它的单字切片路拿「美」查全城，
+  // 再用滑窗编辑距离放行「美骆护肤造型」「美廉美超市」—— 用户要吃的，卡片全是护肤店
+  const code = svc.split('\n').filter((l) => !/^\s*\/\//.test(l)).join('\n')
+  assert(!/searchByKeyword/.test(code),
+    '推荐服务还在调 searchByKeyword：类别需求会被当成地名做模糊匹配')
+  const search = readJava('plan-service/src/main/java/com/tripplanner/plan/service/PoiSearchService.java')
+  assert(/public List<Map<String, Object>> searchByCategory\(/.test(search), 'PoiSearchService 缺少 searchByCategory')
+  assert(/queryByTypes\(/.test(search), 'searchByCategory 没有走高德 types 直查')
+  // 类型映射要对齐 PlacePhraseRules 的归一输出（「景点」→「旅游景点」等）
+  assert(/"旅游景点"/.test(search) && /"美食"/.test(search),
+    'CATEGORY_AMAP_TYPES 的键必须用 PlacePhraseRules 归一后的输出词')
+  return '类别归类别、地名归地名'
+})
+
+await check('请求句 + LLM 编地名必须被拒（解析唯一出口的守卫）', () => {
+  const parser = readJava('plan-service/src/main/java/com/tripplanner/plan/agent/edit/IntentParserService.java')
+  // 线上事故：用户说「推荐个老字号涮肉」，LLM 自作主张把已有店名填进 newName 直接 add
+  assert(/hallucinatedNameOnRequest\(llmIntent, request\)/.test(parser),
+    'resolve() 没有走「请求句 + 编地名」守卫')
+  const guard = parser.slice(parser.indexOf('private static boolean hallucinatedNameOnRequest('))
+  assert(/PlacePhraseRules\.isRequestSentence\(/.test(guard), '守卫没有判请求句式')
+  assert(/raw\.contains\(newName/.test(guard), '守卫没有校验新名字是否出自用户原话')
+  // 规则类必须真的有请求句式判据
+  const rules = readJava('common-module/src/main/java/com/tripplanner/common/util/PlacePhraseRules.java')
+  assert(/public static boolean isRequestSentence\(/.test(rules), 'PlacePhraseRules 缺少 isRequestSentence')
+  assert(/"推荐"/.test(rules) && /"帮我找"/.test(rules), '请求句式词表缺失')
+  return '编地名进不了行程'
 })
 
 await check('兜底来源如实标注（用户有权知道是不是在线检索的结果）', () => {

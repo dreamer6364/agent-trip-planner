@@ -674,7 +674,13 @@ public class TripChatService {
             return "已更新行程。";
         }
         if (message != null && !String.valueOf(message).isBlank()) {
-            return String.valueOf(message) + "换个说法再试试？";
+            String m = String.valueOf(message);
+            // needChoice 的 message 本身就是可操作的下一步（「点一个就行」「直接说出名字」），
+            // 再接「换个说法再试试？」会拼成「点一个就行换个说法再试试？」这种病句
+            if (Boolean.TRUE.equals(applied.get("needChoice"))) {
+                return m;
+            }
+            return m + "换个说法再试试？";
         }
         if (summary != null && !summary.isBlank()) {
             return "理解为：" + summary + "，但这次没能落地。换个说法再试试？";

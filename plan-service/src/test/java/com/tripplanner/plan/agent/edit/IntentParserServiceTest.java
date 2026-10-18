@@ -127,6 +127,55 @@ class IntentParserServiceTest {
         assertFalse(intent.isNeedChoice(), "真地名不弹候选");
     }
 
+    // ==================== v1.44.1：请求句式 + LLM 编地名 ====================
+
+    @Test
+    @DisplayName("TC-08 请求句 + LLM 擅自填了用户没说过的店名：拒绝 LLM 结果走兜底"
+            + "（线上「推荐个老字号涮肉」被静默 add 成已有店名）")
+    void requestSentence_withHallucinatedName_rejected() {
+        EditIntent hallucinated = new EditIntent();
+        hallucinated.setAction("add");
+        hallucinated.setNewName("壹条龙涮肉(前门大街店)"); // 用户原话里根本没有这个店名
+        hallucinated.setFallback(false);
+        assertTrue(hallucinated.isComplete(), "前置条件：LLM 结果是完整的，必须靠本条守卫拦下");
+
+        EditIntent intent = service.resolve(hallucinated, request("推荐个老字号涮肉"));
+
+        assertFalse("add".equals(intent.getAction()) && !intent.isFallback(),
+                "编出来的地名不能直接落地: " + intent);
+        // 请求句应该交给对话/推荐链路（action 为空），而不是硬落地
+        assertTrue(intent.isFallback(), "应走规则兜底并如实标记");
+    }
+
+    @Test
+    @DisplayName("TC-09 请求句 + 新名字确实是用户写的词：保留意图，交给泛指出候选")
+    void requestSentence_nameFromUser_kept() {
+        EditIntent literal = new EditIntent();
+        literal.setAction("add");
+        literal.setNewName("老字号涮肉"); // 用户原话里就有这个词
+        literal.setFallback(false);
+
+        EditIntent intent = service.resolve(literal, request("推荐个老字号涮肉"));
+
+        assertEquals("add", intent.getAction(), "用户自己写的词不能丢");
+        assertTrue(intent.isNeedChoice(), "但「老字号涮肉」是需求不是店名，要出候选");
+        assertEquals("推荐个老字号涮肉", intent.getPlaceQuery());
+    }
+
+    @Test
+    @DisplayName("TC-10 不是请求句：LLM 结果照常采用（不能误伤正常改稿）")
+    void nonRequest_llmResultKept() {
+        EditIntent good = new EditIntent();
+        good.setAction("add");
+        good.setNewName("壹条龙涮肉(前门大街店)");
+        good.setFallback(false);
+
+        EditIntent intent = service.resolve(good, request("加个壹条龙涮肉(前门大街店)"));
+
+        assertEquals("壹条龙涮肉(前门大街店)", intent.getNewName());
+        assertFalse(intent.isFallback(), "正常改稿不该被请求句守卫误伤");
+    }
+
     private static EditIntentRequest request(String rawInput) {
         EditIntentRequest r = new EditIntentRequest();
         r.setRawInput(rawInput);

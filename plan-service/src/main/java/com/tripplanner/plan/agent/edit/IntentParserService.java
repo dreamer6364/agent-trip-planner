@@ -75,7 +75,7 @@ public class IntentParserService {
      * 而规则本来能解析出来（实测「加个咖啡馆」就是这样丢的）。
      */
     EditIntent resolve(EditIntent llmIntent, EditIntentRequest request) {
-        if (llmIntent != null && llmIntent.isComplete()) {
+        if (llmIntent != null && llmIntent.isComplete() && !hallucinatedNameOnRequest(llmIntent, request)) {
             return markNeedChoice(llmIntent, request);
         }
         EditIntent fallback = EditIntentRules.parse(request);
@@ -85,6 +85,27 @@ public class IntentParserService {
             fallback.setNotice("没能理解这句改稿指令");
         }
         return markNeedChoice(fallback, request);
+    }
+
+    /**
+     * 「请求句 + 新地名不是用户原话里的词」= LLM 在替用户编地名，必须拒绝（v1.44.1）。
+     *
+     * <p>线上真出过：用户说「推荐个老字号涮肉」，LLM 自作主张把已有店名
+     * 「壹条龙涮肉(前门大街店)」填进 newName 直接 add —— 用户明明在征询，
+     * 行程却被静默塞进一个景点。请求句的 newName 必须是用户<b>自己写出来的词</b>
+     * （那样它会走泛指闸门出候选）；否则宁可当没解析出来，交给对话/推荐链路。
+     */
+    private static boolean hallucinatedNameOnRequest(EditIntent intent, EditIntentRequest request) {
+        String action = intent.getAction();
+        if (!"add".equals(action) && !"replace".equals(action)) {
+            return false; // remove/retime 不写新地名，不存在编造
+        }
+        String raw = request.getRawInput() == null ? "" : request.getRawInput();
+        if (!PlacePhraseRules.isRequestSentence(raw)) {
+            return false;
+        }
+        String newName = intent.getNewName();
+        return newName == null || !raw.contains(newName.trim());
     }
 
     /**

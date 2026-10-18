@@ -126,4 +126,38 @@ class PlacePhraseRulesTest {
         assertTrue(PlacePhraseRules.isVague("安静的地方"));
         assertNull(PlacePhraseRules.searchKeyword("安静的地方"));
     }
+
+    // ==================== v1.44.1：请求句式与菜系词 ====================
+
+    @Test
+    @DisplayName("请求句式 - 「推荐个老字号涮肉」是请求不是地名（线上被整句落过地）")
+    void requestSentencesAreVague() {
+        assertTrue(PlacePhraseRules.isVague("推荐个老字号涮肉"));
+        assertTrue(PlacePhraseRules.isVague("推荐几个特色美食"));
+        assertTrue(PlacePhraseRules.isVague("介绍几家烤鸭"));
+        assertTrue(PlacePhraseRules.isVague("帮我找家面馆"));
+        assertTrue(PlacePhraseRules.isVague("哪里有好吃的烧烤"));
+        assertTrue(PlacePhraseRules.isVague("老字号涮肉"));
+        assertTrue(PlacePhraseRules.isVague("正宗川菜"));
+    }
+
+    @Test
+    @DisplayName("请求句式 - 搜索词要能从请求里提取出来，好去检索真实候选")
+    void requestSentenceKeywordExtracted() {
+        assertEquals("涮肉", PlacePhraseRules.searchKeyword("推荐个老字号涮肉"));
+        assertEquals("美食", PlacePhraseRules.searchKeyword("推荐几个特色美食"));
+        assertEquals("烤鸭", PlacePhraseRules.searchKeyword("介绍几家烤鸭"));
+        assertEquals("面馆", PlacePhraseRules.searchKeyword("帮我找家面馆"));
+        assertEquals("烧烤", PlacePhraseRules.searchKeyword("哪里有好吃的烧烤"));
+    }
+
+    @Test
+    @DisplayName("不误杀 - 带菜系词的真店名不能被拦（宁可保守，不误杀真地名）")
+    void realRestaurantNamesNotVague() {
+        // 「全聚德烤鸭」以前缀「全聚德」结尾带类别词，但前缀不是泛指限定词
+        assertFalse(PlacePhraseRules.isVague("全聚德烤鸭"));
+        assertFalse(PlacePhraseRules.isVague("壹条龙涮肉"));
+        assertFalse(PlacePhraseRules.isVague("海底捞火锅"));
+        assertFalse(PlacePhraseRules.isVague("东来顺"));
+    }
 }

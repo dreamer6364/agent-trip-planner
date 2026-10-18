@@ -70,8 +70,11 @@ public class PlaceRecommendService {
         String notice = null;
 
         // ---- 第一级：类别关键词 ----
+        // 必须走 searchByCategory（高德大类 types 直查）：searchByKeyword 是给
+        // 专有地名设计的模糊检索，召回不足时会拿「美」这种单字去查全城再用编辑距离
+        // 放行 —— 用户要美食，卡片全是「美骆护肤造型」「美廉美超市」（线上真出过）
         if (keyword != null && !keyword.isBlank()) {
-            List<Map<String, Object>> hits = safeSearch(() -> poiSearchService.searchByKeyword(keyword, city, limit + OVER_FETCH), "关键词搜索");
+            List<Map<String, Object>> hits = safeSearch(() -> poiSearchService.searchByCategory(keyword, city, limit + OVER_FETCH), "类别检索");
             take(hits, picked, seen, limit, "amap");
             if (!picked.isEmpty()) {
                 source = "amap";

@@ -58,6 +58,27 @@ public final class PlacePhraseRules {
         CATEGORY_KEYWORD.put("火锅", "火锅");
         CATEGORY_KEYWORD.put("小吃", "小吃");
         CATEGORY_KEYWORD.put("夜市", "夜市");
+        // 菜系/吃法（v1.44.1 补）：「推荐个老字号涮肉」曾被 LLM 整句当成地名落地，
+        // 行程里凭空出现一个叫「推荐个老字号涮肉」的假景点
+        CATEGORY_KEYWORD.put("涮肉", "涮肉");
+        CATEGORY_KEYWORD.put("烤肉", "烤肉");
+        CATEGORY_KEYWORD.put("烤鸭", "烤鸭");
+        CATEGORY_KEYWORD.put("日料", "日料");
+        CATEGORY_KEYWORD.put("寿司", "寿司");
+        CATEGORY_KEYWORD.put("韩餐", "韩餐");
+        CATEGORY_KEYWORD.put("西餐", "西餐");
+        CATEGORY_KEYWORD.put("川菜", "川菜");
+        CATEGORY_KEYWORD.put("粤菜", "粤菜");
+        CATEGORY_KEYWORD.put("湘菜", "湘菜");
+        CATEGORY_KEYWORD.put("海鲜", "海鲜");
+        CATEGORY_KEYWORD.put("烧烤", "烧烤");
+        CATEGORY_KEYWORD.put("自助餐", "自助餐");
+        CATEGORY_KEYWORD.put("快餐", "快餐");
+        CATEGORY_KEYWORD.put("面馆", "面馆");
+        CATEGORY_KEYWORD.put("饺子", "饺子");
+        CATEGORY_KEYWORD.put("早茶", "早茶");
+        CATEGORY_KEYWORD.put("小龙虾", "小龙虾");
+        CATEGORY_KEYWORD.put("素菜", "素菜");
         // 文化 / 观光
         CATEGORY_KEYWORD.put("博物馆", "博物馆");
         CATEGORY_KEYWORD.put("美术馆", "美术馆");
@@ -88,6 +109,16 @@ public final class PlacePhraseRules {
             "别的", "其他", "其它", "另一个", "另外一个", "类似的", "差不多的", "同类的",
             "随便", "任意", "什么", "某个", "任一", "挑一个", "来一个");
 
+    /**
+     * 请求句式标记（v1.44.1）：出现即说明这是<b>一句请求</b>而不是地名。
+     *
+     * <p>「推荐个老字号涮肉」被 LLM 解析成 add、把整句话当地名落地过 ——
+     * 这些词在任何真实 POI 名字里都几乎不出现，判据安全。
+     */
+    private static final List<String> REQUEST_MARKERS = List.of(
+            "推荐", "介绍", "安利", "帮我找", "帮忙找", "帮我推荐", "求推荐",
+            "哪里有", "哪家好", "哪家不错", "有什么好的");
+
     /** 泛指后缀：「安静的地方」「有意思的去处」 */
     private static final Pattern VAGUE_SUFFIX =
             Pattern.compile("(?:地方|去处|场所|馆子|店家|点什么|啥地方)");
@@ -96,7 +127,9 @@ public final class PlacePhraseRules {
     private static final List<String> GENERIC_PREFIX = List.of(
             "附近", "周边", "周围", "旁边", "当地", "本地", "当地", "有名", "著名", "热门",
             "便宜", "安静", "热闹", "特色", "好玩", "有意思", "小众", "网红", "好", "大", "小",
-            "一个", "一家", "个", "些", "那", "这");
+            "一个", "一家", "个", "些", "那", "这",
+            // v1.44.1：「老字号涮肉」「正宗川菜」这类是需求描述，不是店名
+            "老字号", "地道", "正宗", "知名", "老牌");
 
     /** 修饰语长度上限：超过这个长度基本是专名（"中山公园" 的 "中山"） */
     private static final int MAX_GENERIC_PREFIX = 4;
@@ -121,6 +154,11 @@ public final class PlacePhraseRules {
             if (s.contains(marker)) {
                 return true;
             }
+        }
+        // 1.5) 请求句式：「推荐个老字号涮肉」「介绍几家烤鸭」——这是一句请求，
+        // 不是地名。放在最前面是因为这类话可能很长，泛指前缀的长度上限罩不住
+        if (isRequestSentence(s)) {
+            return true;
         }
         // 2) 泛指后缀：安静的地方 / 有意思的去处
         if (VAGUE_SUFFIX.matcher(s).find()) {
@@ -169,6 +207,28 @@ public final class PlacePhraseRules {
             }
         }
         return best == null ? null : CATEGORY_KEYWORD.get(best);
+    }
+
+    /**
+     * 这句话是不是「请求/征询」（推荐、介绍、帮我找……），而不是在指名道姓。
+     *
+     * <p>请求句不该被当成改稿指令落地：LLM 见到「推荐个老字号涮肉」可能自作主张
+     * 挑一个已有店名当 newName 直接 add（线上真出过）——请求要交给推荐/对话链路。
+     *
+     * @param text 用户原话（可为 null）
+     * @return true = 这是一句请求，不能直接按 add/replace 落地
+     */
+    public static boolean isRequestSentence(String text) {
+        if (text == null || text.isBlank()) {
+            return false;
+        }
+        String s = text.trim().replaceAll("[\\s\\u3000]+", "");
+        for (String marker : REQUEST_MARKERS) {
+            if (s.contains(marker)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** 前缀是泛指限定词（且短得不像专名）时，整体视为泛指 */

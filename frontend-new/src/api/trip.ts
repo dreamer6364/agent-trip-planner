@@ -89,9 +89,12 @@ export const tripApi = {
     return apiPost<{ message: string }>(`/api/trips/${id}/activities`, data)
   },
 
-  // 对话改稿（功能 2）：自然语言改行程，消息与落地结果由后端持久化
+  // 对话（功能 2/3）：一句话可能串起「意图解析 + 助手回复」两次 LLM 调用，
+  // 每次最长 30s 且失败会重试一次，实测最坏 60s+ —— 默认 30s 超时会在后端
+  // 还在干活时报「发送失败」（线上真出过：parse 首次超时重试共 36.5s，前端先放弃）。
+  // 与规划接口一样放宽到 300s，慢就慢点，也不能谎报失败。
   sendChatMessage(id: string, message: string) {
-    return apiPost<TripChatMessage>(`/api/trips/${id}/chat`, { message })
+    return apiPost<TripChatMessage>(`/api/trips/${id}/chat`, { message }, { timeout: 300000 })
   },
 
   getChatHistory(id: string) {
@@ -110,7 +113,8 @@ export const tripApi = {
     lng?: number
     durationMin?: number
   }) {
-    return apiPost<TripChatMessage>(`/api/trips/${id}/chat/${messageId}/choose`, choice)
+    return apiPost<TripChatMessage>(
+      `/api/trips/${id}/chat/${messageId}/choose`, choice, { timeout: 300000 })
   },
 
   /**
@@ -123,8 +127,7 @@ export const tripApi = {
   applySuggestion(id: string, messageId: string, suggestionId: string) {
     return apiPost<TripChatMessage>(
       `/api/trips/${id}/chat/${messageId}/apply-suggestion`,
-      { suggestionId },
-    )
+      { suggestionId }, { timeout: 300000 })
   },
 
   // 替换
