@@ -29,6 +29,10 @@ TripForge 的所有重要变更都会记录在此文件中。
   （transit/drive/walk/bike，与路线服务的四种支持对齐）；认不出返回 null，绝不蒙默认值。
 - 量词防御：replace/remove 抽到的目标先 `stripQuantifier`（所有的/全部/都），
   剥完剩不下真名 → 走不完整路径请用户说清楚，绝不拿「都」当地名。
+- **LLM 路径同样要拦**（E2E 真出过）：「把所有的都删了」被 LLM 猜成删第一天的午餐
+  并真删了。`quantifierBatchGuess`：强量词（所有的/全部/全都，刻意不含裸「都」，
+  「成都不要了」会误伤）句子里，删除/替换的目标必须是用户原话里写出来的名字，
+  否则退回规则兜底 —— 猜错了还执行，比没听懂更糟。
 - `isComplete`/`describe`/`resolveAnaphora`/LLM 提示词同步认 transport。
 
 **落地层**（`AlternativeService`）
@@ -42,10 +46,10 @@ TripForge 的所有重要变更都会记录在此文件中。
   明确拒绝并列出支持的选项。
 
 **守卫**：`TransportModeRulesTest` 7 + `EditIntentTransportTest` 7 +
-`TransportCommandTest` 4 + `scripts/verify-transport.mjs` 27 项契约。
-**反向验证 5 组语义退化全红**（不认交通改稿 3 / applyLeg 忽略 forced_mode 2 /
-不写 forced_mode 3 / 不剥量词 1 / 契约反向 1）。
-全仓 `mvn -o clean test` **1182 全绿**（1164 + 18）。
+`TransportCommandTest` 4 + `IntentParserServiceTest` +3 + `scripts/verify-transport.mjs` 31 项契约。
+**反向验证 6 组语义退化全红**（不认交通改稿 3 / applyLeg 忽略 forced_mode 2 /
+不写 forced_mode 3 / 不剥量词 1 / 契约反向 1 / 不拦 LLM 猜目标 1）。
+全仓 `mvn -o clean test` **1185 全绿**（1164 + 21）。
 
 ---
 

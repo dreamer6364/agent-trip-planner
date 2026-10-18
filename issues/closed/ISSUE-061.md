@@ -2,7 +2,7 @@
 
 - **优先级**：P1
 - **模块**：common-module / plan-service / trip-service
-- **状态**：✅ 已关闭（1.46.0）
+- **状态**：✅ 已关闭（1.46.0，含 E2E 追加的量词守卫）
 - **日期**：2026-10-18（发现）→ 2026-10-18（关闭）
 
 ## 现象（用户截图）
@@ -37,7 +37,11 @@
 ## 守卫
 
 `TransportModeRulesTest` 7 + `EditIntentTransportTest` 7 + `TransportCommandTest` 4
-+ `scripts/verify-transport.mjs` 27 项契约。
++ `IntentParserServiceTest` +3 + `scripts/verify-transport.mjs` 31 项契约。
+
+E2E 追加发现：「把所有的都删了」被 LLM 猜成删第一天的午餐并真删了 →
+`IntentParserService.quantifierBatchGuess`（强量词句里删除/替换目标必须在原话里，
+否则退回规则兜底）。
 
 ## 反向验证（5 组语义退化全红）
 
@@ -48,8 +52,9 @@
 | transportByCommand 不写 forced_mode | 3 |
 | stripQuantifier 不剥量词 | 1 |
 | 契约脚本反向（去掉 `from.put("forced_mode", …)`） | 1 |
+| 不拦 LLM 猜目标（`quantifierBatchGuess` 退化为恒 false） | 1 |
 
-恢复后全绿；全仓 `mvn -o clean test` **1182 全绿**（1164 + 18）。
+恢复后全绿；全仓 `mvn -o clean test` **1185 全绿**（1164 + 21）。
 
 ## 教训
 

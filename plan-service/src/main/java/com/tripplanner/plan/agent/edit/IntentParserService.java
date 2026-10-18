@@ -6,6 +6,8 @@ import com.tripplanner.plan.agent.ZhipuChatModel;
 import com.tripplanner.plan.agent.clarify.ClarifySupport;
 import com.tripplanner.plan.dto.request.EditIntentRequest;
 import com.tripplanner.plan.dto.response.EditIntent;
+
+import java.util.regex.Pattern;
 import dev.langchain4j.data.message.UserMessage;
 import dev.langchain4j.model.chat.request.ChatRequest;
 import dev.langchain4j.model.chat.response.ChatResponse;
@@ -76,7 +78,9 @@ public class IntentParserService {
      */
     EditIntent resolve(EditIntent llmIntent, EditIntentRequest request) {
         EditIntent chosen;
-        if (llmIntent != null && llmIntent.isComplete() && !hallucinatedNameOnRequest(llmIntent, request)) {
+        if (llmIntent != null && llmIntent.isComplete()
+                && !hallucinatedNameOnRequest(llmIntent, request)
+                && !quantifierBatchGuess(llmIntent, request)) {
             chosen = llmIntent;
         } else {
             chosen = EditIntentRules.parse(request);
@@ -111,6 +115,31 @@ public class IntentParserService {
         }
         String newName = intent.getNewName();
         return newName == null || !raw.contains(newName.trim());
+    }
+
+    /** 强量词（刻意不含裸「都」：「成都不要了」里就有「都」，会误伤真地名） */
+    private static final Pattern STRONG_QUANTIFIER = Pattern.compile("所有的?|全部的?|全都");
+
+    /**
+     * 「量词批指令 + LLM 猜了一个具体目标」必须拒绝（v1.46.0 ISSUE-061）。
+     *
+     * <p>线上真出过：用户说「把所有的都删了」，LLM 自作主张把第一天的午餐填进
+     * targetName，一条真活动被静默删掉 —— 猜错了还执行，比没听懂更糟。
+     * 带「所有/全部/全都」的句子里，删除/替换的目标必须是用户<b>原话里写出来的
+     * 名字</b>；否则退回规则兜底（量词剥空 → 请用户说清楚），
+     * 绝不拿猜的名字执行破坏性动作。
+     */
+    private static boolean quantifierBatchGuess(EditIntent intent, EditIntentRequest request) {
+        String action = intent.getAction();
+        if (!"remove".equals(action) && !"replace".equals(action)) {
+            return false;
+        }
+        String raw = request.getRawInput() == null ? "" : request.getRawInput();
+        if (!STRONG_QUANTIFIER.matcher(raw).find()) {
+            return false;
+        }
+        String target = intent.getTargetName();
+        return target != null && !target.isBlank() && !raw.contains(target.trim());
     }
 
     /**

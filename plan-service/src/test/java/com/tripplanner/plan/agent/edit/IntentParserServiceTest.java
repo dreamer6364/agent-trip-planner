@@ -176,6 +176,54 @@ class IntentParserServiceTest {
         assertFalse(intent.isFallback(), "正常改稿不该被请求句守卫误伤");
     }
 
+    // ==================== v1.46.0：量词批指令 + LLM 猜目标 ====================
+
+    @Test
+    @DisplayName("TC-11 「把所有的都删了」+ LLM 猜了个真活动：拒绝猜的，退回规则兜底")
+    void quantifierBatch_llmGuessRejected() {
+        // E2E 真出过：LLM 把第一天的午餐填进 targetName，一条真活动被静默删掉
+        EditIntent guessed = new EditIntent();
+        guessed.setAction("remove");
+        guessed.setTargetName("午餐·楼外楼"); // 原话里根本没有这个词
+        guessed.setFallback(false);
+        assertTrue(guessed.isComplete(), "前置条件：LLM 结果本身是完整的");
+
+        EditIntent intent = service.resolve(guessed, request("把所有的都删了"));
+
+        assertTrue(intent.isFallback(), "必须退回规则兜底: " + intent);
+        assertEquals("remove", intent.getAction(), "规则仍认出删除意图");
+        assertTrue(intent.getTargetName() == null || intent.getTargetName().isBlank(),
+                "量词剥空后不能留下猜的名字: " + intent.getTargetName());
+        assertFalse(intent.isComplete(), "剥空后不完整 → 请用户说清楚");
+    }
+
+    @Test
+    @DisplayName("TC-12 量词句但目标确实是原话里的词：不误伤（「把所有的行程里故宫都删了」）")
+    void quantifierBatch_namedInRaw_kept() {
+        EditIntent good = new EditIntent();
+        good.setAction("remove");
+        good.setTargetName("故宫"); // 用户原话里写了故宫
+        good.setFallback(false);
+
+        EditIntent intent = service.resolve(good, request("把所有的行程里故宫都删了"));
+
+        assertFalse(intent.isFallback(), "目标在原话里就不能拦: " + intent);
+        assertEquals("故宫", intent.getTargetName());
+    }
+
+    @Test
+    @DisplayName("TC-13 裸「都」不触发量词守卫：「成都不要了」不能被误拦")
+    void bareDuNotQuantifier() {
+        EditIntent good = new EditIntent();
+        good.setAction("remove");
+        good.setTargetName("宽窄巷子");
+        good.setFallback(false);
+
+        EditIntent intent = service.resolve(good, request("成都不要了，宽窄巷子也删了吧"));
+
+        assertFalse(intent.isFallback(), "裸「都」不是强量词: " + intent);
+    }
+
     private static EditIntentRequest request(String rawInput) {
         EditIntentRequest r = new EditIntentRequest();
         r.setRawInput(rawInput);

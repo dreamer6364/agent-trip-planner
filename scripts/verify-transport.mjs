@@ -85,6 +85,17 @@ try {
 
     // LLM 也要被教过这个动作
     assert(rules.includes('action=transport'), 'buildPrompt 没写 transport，LLM 可用时永远返回不了这个动作');
+
+    // 量词批指令 + LLM 猜目标必须被拦（E2E 真出过「把所有的都删了」被猜删第一天午餐）
+    const parser = readJava('plan-service/src/main/java/com/tripplanner/plan/agent/edit/IntentParserService.java');
+    const qguard = bodyOf(parser, 'private static boolean quantifierBatchGuess');
+    assert(qguard.includes('STRONG_QUANTIFIER.matcher(raw).find()'), 'quantifierBatchGuess 没判强量词');
+    // 强量词表必须排除裸「都」（「成都不要了」里就有「都」，会误伤真地名）
+    const qpattern = parser.match(/STRONG_QUANTIFIER = Pattern\.compile\("([^"]+)"\)/);
+    assert(qpattern && qpattern[1] === '所有的?|全部的?|全都', '强量词表必须是「所有的?|全部的?|全都」（含裸「都」会误伤成都）');
+    assert(/!quantifierBatchGuess\(llmIntent, request\)/.test(parser),
+      'resolve 的采纳条件没挂 quantifierBatchGuess，LLM 猜的目标会直接执行');
+    assert(parser.includes('所有的?|全部的?|全都'), '强量词表退化了');
   }
 
   // ==================== trip-service：forced_mode 全链路 ====================
