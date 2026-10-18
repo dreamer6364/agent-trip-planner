@@ -170,7 +170,51 @@ class TripChatServiceTest {
         verify(chatRepository).findByTripIdOrderByCreatedAt("t1");
     }
 
+    @Test
+    @DisplayName("TC-07 解析请求带上最近对话（「把它删了」能不能接得上全靠它）")
+    void parseRequestCarriesHistory() {
+        when(chatRepository.findByTripIdOrderByCreatedAt("t1"))
+                .thenReturn(List.of(msg("user", "故宫延长两小时")));
+        when(planServiceClient.parseEditIntent(anyString(), anyMap()))
+                .thenReturn(ApiResponse.success(Map.of("action", "remove", "targetName", "故宫")));
+
+        service.send("t1", "u1", "把它删了");
+
+        ArgumentCaptor<Map<String, Object>> captor = ArgumentCaptor.forClass(Map.class);
+        verify(planServiceClient).parseEditIntent(anyString(), captor.capture());
+        Object hist = captor.getValue().get("history");
+        assertTrue(hist instanceof List, "必须把最近对话带给解析服务，否则指代永远补不上");
+        assertFalse(((List<?>) hist).isEmpty(), "历史不能是空的");
+    }
+
+    @Test
+    @DisplayName("TC-08 历史里不能包含正在说的这句（否则「它」会指向自己）")
+    void historyExcludesCurrentMessage() {
+        when(chatRepository.findByTripIdOrderByCreatedAt("t1"))
+                .thenReturn(List.of(msg("user", "故宫延长两小时")));
+        when(planServiceClient.parseEditIntent(anyString(), anyMap()))
+                .thenReturn(ApiResponse.success(Map.of("action", "remove", "targetName", "故宫")));
+
+        service.send("t1", "u1", "把它删了");
+
+        ArgumentCaptor<Map<String, Object>> captor = ArgumentCaptor.forClass(Map.class);
+        verify(planServiceClient).parseEditIntent(anyString(), captor.capture());
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> hist = (List<Map<String, Object>>) captor.getValue().get("history");
+        assertTrue(hist.stream().noneMatch(h -> "把它删了".equals(String.valueOf(h.get("content")))),
+                "历史必须是「这句话之前」说过的话: " + hist);
+    }
+
     // ==================== 夹具 ====================
+
+    private static TripChatMessage msg(String role, String content) {
+        TripChatMessage m = new TripChatMessage();
+        m.setTripId("t1");
+        m.setUserId("u1");
+        m.setRole(role);
+        m.setContent(content);
+        return m;
+    }
 
     private static Trip trip() {
         Trip t = new Trip();

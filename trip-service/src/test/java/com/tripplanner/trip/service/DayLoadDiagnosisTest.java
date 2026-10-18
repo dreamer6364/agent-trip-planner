@@ -198,6 +198,33 @@ class DayLoadDiagnosisTest {
         verify(tripRepository, never()).updateById(any(Trip.class));
     }
 
+    @Test
+    @DisplayName("TC-08 点名说了景点就诊断它所在那天（v1.45.0：「故宫太赶了」≠ 最满那天）")
+    void diagnoseHonorsNamedTarget() {
+        // fixture 里最满的是第 2 天，而故宫在第 1 天 ——
+        // 实现若只认"挑最满"，这条会红
+        Map<String, Object> result = service.applyEditIntent("t1", "u1", cmd("diagnose", "故宫", null, null));
+
+        assertEquals(1, ((Number) result.get("day")).intValue(),
+                "点名故宫就该看第 1 天: " + result);
+        assertTrue(String.valueOf(result.get("message")).contains("故宫"),
+                "要说明看的是哪个景点所在的那天: " + result.get("message"));
+        assertFalse(String.valueOf(result.get("message")).contains("你没说哪天"),
+                "用户点名了就不该再说「你没说哪天」: " + result.get("message"));
+        verify(versionRepository, never()).insert(any(TripVersion.class));
+    }
+
+    @Test
+    @DisplayName("TC-09 点名的景点行程里没有：如实说，再退回落最满那天")
+    void diagnoseFallsBackWhenTargetMissing() {
+        Map<String, Object> result = service.applyEditIntent("t1", "u1", cmd("diagnose", "环球影城", null, null));
+
+        assertEquals(2, ((Number) result.get("day")).intValue(),
+                "找不到就退回最满的第 2 天: " + result);
+        assertTrue(String.valueOf(result.get("message")).contains("环球影城"),
+                "要点名说「行程里没有它」，别假装在看最满那天: " + result.get("message"));
+    }
+
     // ------------------------------------------------------------------ fixture
 
     private static ItineraryEditCommand cmd(String action, String target, String newName, Integer day) {

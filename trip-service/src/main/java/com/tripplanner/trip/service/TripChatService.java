@@ -67,6 +67,11 @@ public class TripChatService {
             throw new IllegalArgumentException("行程不存在");
         }
 
+        // 0) 先取历史：指代消解要的是"用户在这句话之前说过什么"。
+        //    必须在落库当前这句之前取，否则历史里就包含这句本身，
+        //    「把它删了」会被自己污染（句里的「它」永远指向不到上一个话题）。
+        List<Map<String, Object>> history = recentHistory(tripId);
+
         // 1) 用户的话先落库 —— 后面无论解析/落地怎么失败，这句话都留下了
         TripChatMessage userMsg = new TripChatMessage();
         userMsg.setTripId(tripId);
@@ -76,15 +81,15 @@ public class TripChatService {
         userMsg.setApplied(false);
         chatRepository.insert(userMsg);
 
-        // 2) 解析意图
-        Map<String, Object> intent = parseIntent(trip, message.trim());
+        // 2) 解析意图（带上历史：第二轮说「把它删了」才接得上）
+        Map<String, Object> intent = parseIntent(trip, message.trim(), history);
 
         // 2.5) 不是改稿指令 → 交给对话助手聊（v1.44.0 功能 3）
         // 「你好」「给我推荐一个博物馆」在改稿解析里一定是 action=null。
         // 以前到这里只能回一句"没能理解这句改稿指令"，抽屉像个只听指令的机器人；
         // 现在这类话得到一句人话回复（寒暄有人应、求推荐给候选），并且不落版本。
         if (intent.get("action") == null) {
-            return chatTurn(tripId, userId, trip, message.trim());
+            return chatTurn(tripId, userId, trip, message.trim(), history);
         }
 
         // 3) 落地
@@ -141,12 +146,13 @@ public class TripChatService {
      * plan-service 挂了也要给用户一句有用的话（说明现在接不上大脑、能做什么），
      * 而不是把异常抛成 500 —— 对话记录必须完整，用户看得见自己说过什么。
      */
-    private TripChatMessage chatTurn(String tripId, String userId, Trip trip, String message) {
+    private TripChatMessage chatTurn(String tripId, String userId, Trip trip, String message,
+                                     List<Map<String, Object>> history) {
         Map<String, Object> request = new LinkedHashMap<>();
         request.put("message", message);
         request.put("city", cityOf(trip));
         request.put("activities", slimForPrompt(currentActivities(trip)));
-        request.put("history", recentHistory(tripId));
+        request.put("history", history == null ? List.of() : history);
 
         String reply = null;
         Object candidates = null;
@@ -553,11 +559,13 @@ public class TripChatService {
      * <p>解析不出来时返回一个 {@code action} 为空的意图，而不是 null ——
      * 返回 null 会让下游各自判空，迟早漏一处。
      */
-    private Map<String, Object> parseIntent(Trip trip, String message) {
+    private Map<String, Object> parseIntent(Trip trip, String message, List<Map<String, Object>> history) {
         Map<String, Object> request = new LinkedHashMap<>();
         request.put("rawInput", message);
         request.put("city", cityOf(trip));
         request.put("activities", slimForPrompt(currentActivities(trip)));
+        // 带历史是「把它删了」这类指代能不能接上的分界线（v1.45.0）
+        request.put("history", history == null ? List.of() : history);
         request.put("round", 1);
         try {
             ApiResponse<Map<String, Object>> resp = planServiceClient.parseEditIntent(AUTH_HEADER, request);

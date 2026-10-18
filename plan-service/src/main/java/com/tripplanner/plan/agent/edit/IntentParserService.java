@@ -75,16 +75,21 @@ public class IntentParserService {
      * 而规则本来能解析出来（实测「加个咖啡馆」就是这样丢的）。
      */
     EditIntent resolve(EditIntent llmIntent, EditIntentRequest request) {
+        EditIntent chosen;
         if (llmIntent != null && llmIntent.isComplete() && !hallucinatedNameOnRequest(llmIntent, request)) {
-            return markNeedChoice(llmIntent, request);
+            chosen = llmIntent;
+        } else {
+            chosen = EditIntentRules.parse(request);
+            chosen.setFallback(true);
+            chosen.setRawInput(request.getRawInput());
+            if (!chosen.isComplete()) {
+                chosen.setNotice("没能理解这句改稿指令");
+            }
         }
-        EditIntent fallback = EditIntentRules.parse(request);
-        fallback.setFallback(true);
-        fallback.setRawInput(request.getRawInput());
-        if (!fallback.isComplete()) {
-            fallback.setNotice("没能理解这句改稿指令");
-        }
-        return markNeedChoice(fallback, request);
+        // 唯一出口：指代补全（v1.45.0）+ 泛指闸门（v1.42.0）。
+        // LLM 路径里的 targetName 经常就是一个「它」——两条路径都必须从这里出去，
+        // 写成两条 return 必然出现"LLM 那条忘了补"的漏项（ISSUE-052 的教训）。
+        return markNeedChoice(EditIntentRules.resolveAnaphora(chosen, request), request);
     }
 
     /**

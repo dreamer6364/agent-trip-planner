@@ -32,6 +32,7 @@
 
 | 编号 | 优先级 | 模块 | 关闭日期 | 版本 | 验证 |
 |------|--------|------|----------|------|------|
+| [ISSUE-060](ISSUE-060.md) | P2 | common-module / plan-service / trip-service | 2026-10-18 | 1.45.0 | 助手听不懂"半句话"：解析不带对话历史 + 动词表缺「删了」等口语说法 + 把字句/倒装句/复述句全不认，于是「把它删了」「这个不要了」「再来一个」「故宫提前一小时」一律回"没能理解"；「故宫太赶了」诊断的还是全局最满那天。修法：`EditIntentRequest` 带 `history`（在落库当前这句之前取）、`common-module.UtteranceRules` 只在 user 消息里找锚点（助手的话常同时有新旧两个名字）、补全放在**解析唯一出口**（`resolve` 只有一个 return，LLM 与规则兜底两条路径都过，补不出来把代词清掉）、新增 `REMOVE_BA`/`REMOVE_PREFIX`（先 `stripScene`）/ `REPEAT_ADD` 三条句式规则 + `MOVE` 与 `NAME_BEFORE_DURATION`，诊断选天升级为「说了第几天 → 点名的景点所在那天 → 最满那天」。守卫：`UtteranceRulesTest` 11 + `EditIntentAnaphoraTest` 17 + `DayLoadDiagnosisTest` +2 + `TripChatServiceTest` +2 + `scripts/verify-anaphora.mjs` 12 项契约。**反向验证 6 组语义退化全红**（助手的话算锚点红 1 / 不做补全红 4 / 诊断恒挑最满红 1 / 不认倒装句红 3 / 不认搬动红 3 / 出口去补全契约红 1）。全仓 `mvn -o clean test` **1163 全绿**（1130 + 33） |
 | [ISSUE-001](ISSUE-001.md) | P0 | gateway / common-module | 2026-10-08 | 1.38.1 | `mvn -o -pl gateway,common-module -am test` 26/26 通过 |
 | [ISSUE-002](ISSUE-002.md) | P0 | auth-service | 2026-10-08 | 1.38.2 | `mvn -o -pl auth-service -am test` 19/19 通过（含修复前 3/3 失败取证） |
 | [ISSUE-003](ISSUE-003.md) | P0 | notification-service | 2026-10-08 | 1.38.3 | `mvn -o -pl notification-service -am test` 17/17 通过；真实链路对照 修复前 3/6 + 3/7 → 修复后 6/6 + 7/7 |

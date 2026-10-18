@@ -29,6 +29,15 @@ public class EditIntentRequest {
      */
     private List<Map<String, Object>> activities;
 
+    /**
+     * 最近几轮对话（时间正序，含 {@code role} / {@code content}）——指代消解要靠它（v1.45.0）。
+     *
+     * <p>用户第二轮说「把它删了」「这个不要了」时，光看这一句根本定位不到目标，
+     * 必须有上一轮说过什么。这就是为什么这个字段不是可选优化：不带它，
+     * 对话助手每一轮都得让用户把话说全。
+     */
+    private List<Map<String, Object>> history;
+
     /** 第几轮对话（累计），便于提示词做多轮消歧 */
     private Integer round = 1;
 }

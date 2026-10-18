@@ -903,13 +903,27 @@ public class AlternativeService {
      * {@code success=false + diagnosed=true + suggestions}，由上层渲染成卡片；
      * 用户点一条建议（{@code applySuggestion}）才真的落地。
      *
-     * <p>选天口径：用户说了第几天就听他的；没说就挑<b>占比最高</b>的一天
-     * （{@link DayLoadRules#mostLoadedDay}），并如实告诉用户看的是哪天。
+     * <p>选天口径（按优先级）：① 用户说了第几天就听他的；② 用户点名了景点
+     * （v1.45.0「故宫太赶了」）就看它所在那天；③ 都不成立才挑<b>占比最高</b>的一天
+     * （{@link DayLoadRules#mostLoadedDay}），并如实告诉用户看的是哪天、为什么是这天。
      */
     private Map<String, Object> diagnoseByCommand(Trip trip, List<Map<String, Object>> activities,
                                                   ItineraryEditCommand cmd) {
-        boolean userPickedDay = cmd.getDay() != null;
-        int day = userPickedDay ? cmd.getDay() : DayLoadRules.mostLoadedDay(activities);
+        // 用户点名说了景点（「故宫太赶了」）→ 就看它所在那天。
+        // 以前只有"说了第几天"和"挑最满的一天"两条路，点名说了故宫却在汇报另一天的负荷，
+        // 用户会觉得助手根本没听见他说的是什么。
+        Integer dayOfTarget = null;
+        if (cmd.getDay() == null && cmd.getTargetName() != null && !cmd.getTargetName().isBlank()) {
+            Map<String, Object> act = findActivityByNameInVersion(activities, cmd.getTargetName());
+            Object d = act == null ? null : act.get("day");
+            if (d instanceof Number n) {
+                dayOfTarget = n.intValue();
+            }
+        }
+        boolean userPickedDay = cmd.getDay() != null || dayOfTarget != null;
+        int day = userPickedDay
+                ? (cmd.getDay() != null ? cmd.getDay() : dayOfTarget)
+                : DayLoadRules.mostLoadedDay(activities);
         if (day < 0) {
             return fail(trip.getId(), "没能算出哪一天安排得最满");
         }
@@ -935,7 +949,12 @@ public class AlternativeService {
         Map<String, Object> load = DayLoadRules.analyze(dayActs);
         List<Map<String, Object>> suggestions = DayLoadRules.suggestions(dayActs);
         StringBuilder head = new StringBuilder();
-        if (!userPickedDay) {
+        if (dayOfTarget != null) {
+            head.append("看了下「").append(cmd.getTargetName()).append("」所在的这天。");
+        } else if (cmd.getTargetName() != null && !cmd.getTargetName().isBlank()) {
+            // 点名了但行程里没有：如实说，别假装用户在问"最满的一天"
+            head.append("行程里没有「").append(cmd.getTargetName()).append("」，先看安排最满的这天。");
+        } else if (!userPickedDay) {
             head.append("你没说哪天，看了下安排最满的这天。");
         }
         if (scope != null) {
