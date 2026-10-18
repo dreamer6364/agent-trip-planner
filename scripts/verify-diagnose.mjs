@@ -128,9 +128,16 @@ await check('EditIntent.isComplete 认 diagnose（只抱怨赶/满也是完整�
 await check('规则兜底：只说太赶/太满且没给时长 → diagnose；给了时长仍是 retime', () => {
   const rules = readJava('plan-service/src/main/java/com/tripplanner/plan/agent/edit/EditIntentRules.java')
   assert(/setAction\("diagnose"\)/.test(rules), '规则没有产出 diagnose 动作')
-  // 判据：retime 词命中 && 没有时长 才是 diagnose —— 不能把所有带时长的话也吞掉
-  assert(/if \(retimeWord && durationMin == null\)/.test(rules),
-    'diagnose 的触发条件不是"有太赶类词且无时长"，会抢明确改时长指令的活')
+  // 判据：太赶类词命中 && 不是"搬动安排"的说法 && 没有时长 才是 diagnose
+  // —— 不能把所有带时长的话也吞掉（v1.45.0 起还要排除「挪到下午 / 提前一小时」，
+  //    那些是真指令，判成 diagnose 就变成"我看下安排合不合理"）
+  assert(/if \(retimeWord && !moveWord && durationMin == null\)/.test(rules),
+    'diagnose 的触发条件不是"有太赶类词、无搬动说法且无时长"，会抢明确改时长指令的活')
+  // 本脚本没有 assertLive，就地做一次行级活性检查（只匹配文本存在拦不住 `false &&`）
+  const moveLines = rules.split('\n').filter((l) => /boolean moveWord =/.test(l))
+  assert(moveLines.length === 1, '找不到 moveWord 的赋值')
+  assert(!/false\s*&&/.test(moveLines[0]) && !/^\s*\/\//.test(moveLines[0]),
+    '搬动说法的判据被注释或短路了，「挪到下午」会被当成一句抱怨')
   assert(/setAction\("retime"\)/.test(rules), '明确给时长的路径不见了')
   // 词表要覆盖"太满"（用户原话就是「第二天太满了」）
   const retime = rules.slice(rules.indexOf('private static final Pattern RETIME'))

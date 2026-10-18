@@ -76,12 +76,23 @@ await check('两个服务都引用同一份判据（没有本地副本）', () =
 await check('解析层在唯一出口标记 needChoice（LLM 与规则兜底两条路都覆盖）', () => {
   const svc = readJava('plan-service/src/main/java/com/tripplanner/plan/agent/edit/IntentParserService.java')
   assert(/setNeedChoice\(true\)/.test(svc), '没有设置 needChoice')
-  // 唯一出口判据：parse 只调 resolve，resolve 里 LLM 路径与兜底路径都过 markNeedChoice
+  // 唯一出口判据：parse 只调 resolve，resolve 里 LLM 路径与兜底路径都从同一个出口出去。
+  // v1.45.0 起出口收敛成"一个 return"（原先两条 return 各标一次，谁加新逻辑都容易漏一条）
   assert(/return resolve\(callLlm\(request\), request\)/.test(svc),
     'parse 没有把 LLM 结果交给统一的 resolve 出口')
-  assert(/markNeedChoice\(llmIntent, request\)/.test(svc), 'LLM 路径没有过统一标记')
-  assert(/markNeedChoice\(fallback, request\)/.test(svc), '规则兜底路径没有过统一标记')
   assert(/EditIntent resolve\(/.test(svc), '缺少统一出口方法 resolve')
+  // 本脚本没有 bodyOf，就地取 resolve 的方法体（先归一 CRLF，
+  // 否则 `\n    }\n` 永远匹配不上 —— EditIntentRules.java 就是 CRLF）
+  const flat = svc.replace(/\r\n/g, '\n')
+  const start = flat.indexOf('EditIntent resolve(EditIntent llmIntent')
+  assert(start >= 0, '找不到 resolve 方法')
+  const end = flat.indexOf('\n    }\n', start)
+  assert(end > start, 'resolve 方法体没有正常收尾')
+  const resolveBody = flat.slice(start, end)
+  const exits = resolveBody.split('\n').filter((l) => /^\s*return /.test(l))
+  assert(exits.length === 1, `resolve 有 ${exits.length} 个出口，needChoice 会漏掉一条路径`)
+  assert(/markNeedChoice\(/.test(exits[0]), '唯一出口没有过 needChoice 标记')
+  assert(/resolveAnaphora\(/.test(exits[0]), '唯一出口没有做指代补全（LLM 给的「它」会流到落地侧）')
   // LLM 半成品必须走兜底：只判非空不够，抖动时会拿到"有 action 缺 newName"的结果
   assert(/llmIntent != null && llmIntent\.isComplete\(\)/.test(svc),
     'resolve 没有要求 LLM 结果完整，半成品会被直接采用导致整轮改稿失败')

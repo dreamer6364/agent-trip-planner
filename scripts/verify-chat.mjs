@@ -172,7 +172,11 @@ await check('对话请求带行程上下文与最近对话', () => {
   assert(/request\.put\("city", cityOf\(trip\)\)/.test(turn), '对话请求没有带城市')
   assert(/request\.put\("activities", slimForPrompt\(currentActivities\(trip\)\)\)/.test(turn),
     '对话请求没有带行程（提示词侧要瘦身，省 token）')
-  assert(/recentHistory\(/.test(turn), '对话请求没有带最近对话，LLM 接不上指代')
+  // v1.45.0 起历史由 send() 统一取好再传进来（必须在落库当前这句之前取，
+  // 否则历史里带着这句自己，「它」永远指向不到上一话题），chatTurn 只负责塞进请求
+  assert(/request\.put\("history"/.test(turn), '对话请求没有带最近对话，LLM 接不上指代')
+  const send = bodyOf(svc, 'public TripChatMessage send(String tripId')
+  assert(/recentHistory\(/.test(send), 'send() 没有取最近对话')
   return '上下文齐备'
 })
 

@@ -67,8 +67,9 @@ await check('解析失败不臆造动作：返回空意图让调用方提示用�
   const rules = readJava('plan-service/src/main/java/com/tripplanner/plan/agent/edit/EditIntentRules.java')
   assert(/fromJson[\s\S]{0,800}?return null/.test(rules),
     'LLM 输出不合法时应返回 null 让调用方走兜底，而不是原样往下传')
-  assert(/List\.of\("replace", "remove", "add", "retime"\)\.contains/.test(rules),
-    '未校验动作是否在四类之内（未知动作会流到落地侧）')
+  // 白名单随 v1.43.0 扩到五类（多一个 diagnose），判据不能再写死成四类
+  assert(/List\.of\("replace", "remove", "add", "retime", "diagnose"\)\.contains/.test(rules),
+    '未校验动作是否在五类之内（未知动作会流到落地侧）')
   return '未知动作不会流到落地侧'
 })
 
@@ -99,9 +100,14 @@ await check('四类动作共用唯一落库出口（避免"改完忘了重建 ro
   assert(/buildRoutesFromActivities\(activities\)/.test(commit),
     '唯一出口里没有重建 routes（改完行程路线会停留在旧版）')
   assert(/versionRepository\.insert\(newVersion\)/.test(commit), '唯一出口没有落库')
-  // 四类分支都回到 commitVersion 或复用 replaceActivity，没有各自另写一套
+  // 四类分支都回到 commitVersion 或复用 replaceActivity，没有各自另写一套。
+  // 必须定位到**方法定义**（`private Map<String, Object> xxx(`）——
+  // 用 `indexOf(fn)` 取到的第一个出现点是 switch 里的调用，其后的定长窗口
+  // 只是碰巧覆盖到出口，源码一有增删就变成假红/假绿（这次就是这么暴露的）
   for (const fn of ['removeByCommand', 'addByCommand', 'retimeByCommand']) {
-    const body = alt.slice(alt.indexOf(fn), alt.indexOf(fn) + 3000)
+    const def = alt.indexOf('private Map<String, Object> ' + fn + '(')
+    assert(def >= 0, `找不到 ${fn} 的方法定义`)
+    const body = alt.slice(def, def + 4000)
     assert(/commitVersion\(/.test(body), `${fn} 没有走统一出口`)
   }
   return '唯一出口覆盖了全部动作'
