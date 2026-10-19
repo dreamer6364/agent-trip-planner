@@ -169,23 +169,41 @@ class EditIntentAnaphoraTest {
     }
 
     @Test
-    @DisplayName("TC-13 「故宫提前一小时」是 retime，不是 diagnose")
-    void moveWordIsRetimeNotDiagnose() {
+    @DisplayName("TC-13 「故宫提前一小时」是 shift（开始时刻 -60），不是 retime 缩短时长")
+    void moveWordIsShiftNotDiagnose() {
         EditIntent it = parse("故宫提前一小时", false);
 
-        assertThat(it.getAction()).isEqualTo("retime");
+        assertThat(it.getAction()).isEqualTo("shift");
         assertThat(it.getTargetName()).isEqualTo("故宫");
+        assertThat(it.getShiftMin()).isEqualTo(-60);
+        assertThat(it.getDurationMin()).isNull();
     }
 
     @Test
-    @DisplayName("TC-14 「挪到下午」是改时段，不能被当成一句抱怨")
-    void moveToTimeOfDayIsRetime() {
+    @DisplayName("TC-14 「挪到下午」是改时段的 move，不能被当成一句抱怨")
+    void moveToTimeOfDayIsMove() {
         EditIntent it = parse("挪到下午", false);
 
-        assertThat(it.getAction()).isEqualTo("retime");
+        assertThat(it.getAction()).isEqualTo("move");
         assertThat(it.getTimeOfDay()).isEqualTo("afternoon");
         // 没点名景点、也没说第几天 → 不完整，交给落地侧去问，不许自己编一个
         assertThat(it.isComplete()).isFalse();
+    }
+
+    // ==================== 整天平移不补景点名 ====================
+
+    @Test
+    @DisplayName("TC-18 「把第二天整体推迟半小时」是整天平移，不许从历史里补一个景点名")
+    void wholeDayShiftKeepsNullTarget() {
+        // 历史里最近点过名的是故宫（见 HISTORY）——补全逻辑若把它塞进来，
+        // 整天平移就退化成"只挪故宫半小时"，用户看到的又是"改错了地方"
+        EditIntent it = parse("把第二天整体推迟半小时", true);
+
+        assertThat(it.getAction()).isEqualTo("shift");
+        assertThat(it.getDay()).isEqualTo(2);
+        assertThat(it.getShiftMin()).isEqualTo(30);
+        assertThat(it.isComplete()).isTrue();
+        assertThat(it.getTargetName()).isNull();
     }
 
     // ==================== LLM 路径也要补（唯一出口） ====================

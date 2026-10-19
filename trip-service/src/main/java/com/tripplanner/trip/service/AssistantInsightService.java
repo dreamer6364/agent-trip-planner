@@ -57,6 +57,27 @@ public class AssistantInsightService {
     private static final Pattern DAY_REF = Pattern.compile(
             "第\\s*(" + NUM + ")\\s*天|(?i)(?<![a-z])(?:day|d)\\s*(\\d+)");
 
+    /** 「第2天怎么安排」「第二天有什么安排」——问某一天的明细（v1.51.0） */
+    private static final Pattern DAY_INSIGHT = Pattern.compile(
+            "第\\s*(" + NUM + ")\\s*天\\s*(?:的)?\\s*"
+                    + "(?:安排|行程|计划|怎么玩|怎么安排|如何安排|去哪|玩什么|有什么|干点啥)");
+
+    /** 「行程总览」「整体安排怎么样」——问整个行程的负荷分布（v1.51.0） */
+    private static final Pattern OVERVIEW = Pattern.compile(
+            "行程总览|总览|概览|整体安排|整体行程|整个行程|全程安排|行程怎么样|规划得怎么样|安排得怎么样");
+
+    /** 「哪天最松」「哪天安排最少」——找负荷最低的一天（v1.51.0） */
+    private static final Pattern LEAST_LOADED = Pattern.compile(
+            "最松|最闲|最轻松|安排最少|活动最少|哪天.*(?:松|闲|轻松|少)");
+
+    /** 这些是改稿词，不是提问：别把「把第二天安排改一下」答成日程介绍（v1.51.0） */
+    private static final Pattern INSIGHT_EDIT_WORDS = Pattern.compile(
+            "去掉|删除|移除|换成|替换|加上|添加|新增|改到|挪到|提前|推迟|延后|撤销|回滚|恢复到");
+
+    /** 这些是负荷抱怨，不是"介绍安排"：留给 diagnose 链路算负荷给建议（v1.51.0） */
+    private static final Pattern INSIGHT_DIAGNOSE_WORDS = Pattern.compile(
+            "太赶|太满|太紧|太累|太密|赶不赶|合理吗|行不行");
+
     private static final Pattern ROUTE_FROM_TO = Pattern.compile(
             "从\\s*(.{1,30}?)\\s*(?:到|去|→|->)\\s*(.{1,30}?)(?=[，,。；;]|要|需|大概|大约|多久|多长时间|怎么|坐|打|开|骑|步行|$)");
 
@@ -99,7 +120,193 @@ public class AssistantInsightService {
         if (version != null) {
             return version;
         }
+        Map<String, Object> insight = tryInsight(message, activities);
+        if (insight != null) {
+            return insight;
+        }
         return tryTransport(message, activities, city);
+    }
+
+    // ------------------------------------------------------------------ 日程问答（v1.51.0）
+
+    /**
+     * 日程类提问：某天怎么安排 / 整个行程总览 / 哪天最松。
+     *
+     * <p>这几类问题都能直接从当前 activities 算出来，交给 LLM 反而会
+     * 把时间、数量说错（"第2天有 3 个景点"其实有 4 个）。放在交通问答
+     * <b>之前</b>，但先让交通问题通过 —— 「整个行程的交通要多久」问的是
+     * 交通，不是总览。
+     */
+    private Map<String, Object> tryInsight(String message, List<Map<String, Object>> activities) {
+        if (TRANSPORT_WORD.matcher(message).find() && TRANSPORT_QUESTION.matcher(message).find()) {
+            return null;
+        }
+        if (INSIGHT_EDIT_WORDS.matcher(message).find()) {
+            return null;
+        }
+        if (INSIGHT_DIAGNOSE_WORDS.matcher(message).find()) {
+            return null;
+        }
+        Matcher least = LEAST_LOADED.matcher(message);
+        if (least.find()) {
+            return leastLoadedDay(activities);
+        }
+        Matcher day = DAY_INSIGHT.matcher(message);
+        if (day.find()) {
+            return daySummary(numberOf(day.group(1)), activities);
+        }
+        if (OVERVIEW.matcher(message).find()) {
+            return tripOverview(activities);
+        }
+        return null;
+    }
+
+    private static String firstNonNull(String a, String b) {
+        return a != null ? a : b;
+    }
+
+    private Map<String, Object> daySummary(int day, List<Map<String, Object>> activities) {
+        List<Act> acts = toActs(activities).stream()
+                .filter(a -> a.day() == day)
+                .sorted(Comparator.comparingInt(Act::seq))
+                .toList();
+        Map<String, Object> out = base("day_summary");
+        out.put("day", day);
+        out.put("activityCount", acts.size());
+        if (acts.isEmpty()) {
+            out.put("visitMin", 0);
+            out.put("travelMin", 0);
+            out.put("reply", "第" + day + "天还没有安排活动。可以说「第" + day + "天加个西湖」让我补上。");
+            return out;
+        }
+
+        Stats stats = stats(acts);
+        out.put("visitMin", stats.visitMin());
+        out.put("travelMin", stats.travelMin());
+        List<Map<String, Object>> items = new ArrayList<>();
+        StringBuilder sb = new StringBuilder("第").append(day).append("天共 ").append(acts.size())
+                .append(" 项活动，游览约 ").append(durationText(stats.visitMin()));
+        if (stats.travelMin() > 0) {
+            sb.append("，交通约 ").append(durationText(stats.travelMin()));
+        }
+        sb.append("：");
+        for (Act a : acts) {
+            Map<String, Object> one = actDetail(a);
+            items.add(one);
+            sb.append("\n· ");
+            if (!a.start().isBlank() && !a.end().isBlank()) {
+                sb.append(a.start()).append("-").append(a.end()).append(" ");
+            }
+            sb.append(a.name());
+            if (a.durationMin() > 0) {
+                sb.append("（").append(durationText(a.durationMin())).append("）");
+            }
+        }
+        out.put("activities", items);
+        out.put("reply", sb.toString());
+        return out;
+    }
+
+    private Map<String, Object> tripOverview(List<Map<String, Object>> activities) {
+        List<Act> acts = toActs(activities);
+        Map<String, Object> out = base("trip_overview");
+        if (acts.isEmpty()) {
+            out.put("dayCount", 0);
+            out.put("activityCount", 0);
+            out.put("visitMin", 0);
+            out.put("travelMin", 0);
+            out.put("days", List.of());
+            out.put("reply", "当前行程还没有安排活动，暂时没有总览可看。");
+            return out;
+        }
+
+        Stats total = stats(acts);
+        Map<Integer, List<Act>> byDay = new TreeMap<>();
+        acts.forEach(a -> byDay.computeIfAbsent(a.day(), k -> new ArrayList<>()).add(a));
+        List<Map<String, Object>> days = new ArrayList<>();
+        StringBuilder sb = new StringBuilder("整个行程 ").append(byDay.size()).append(" 天、")
+                .append(total.count()).append(" 项活动，游览约 ")
+                .append(durationText(total.visitMin()));
+        if (total.travelMin() > 0) {
+            sb.append("，交通约 ").append(durationText(total.travelMin()));
+        }
+        sb.append("：");
+        for (Map.Entry<Integer, List<Act>> e : byDay.entrySet()) {
+            Stats dayStat = stats(e.getValue());
+            Map<String, Object> one = new LinkedHashMap<>();
+            one.put("day", e.getKey());
+            one.put("activityCount", dayStat.count());
+            one.put("visitMin", dayStat.visitMin());
+            one.put("travelMin", dayStat.travelMin());
+            days.add(one);
+            sb.append("\n· 第").append(e.getKey()).append("天：")
+                    .append(dayStat.count()).append(" 项，游览 ")
+                    .append(durationText(dayStat.visitMin()));
+            if (dayStat.travelMin() > 0) {
+                sb.append("，交通 ").append(durationText(dayStat.travelMin()));
+            }
+        }
+        out.put("dayCount", byDay.size());
+        out.put("activityCount", total.count());
+        out.put("visitMin", total.visitMin());
+        out.put("travelMin", total.travelMin());
+        out.put("days", days);
+        sb.append("\n想细看某一天，可以说「第2天怎么安排」。");
+        out.put("reply", sb.toString());
+        return out;
+    }
+
+    private Map<String, Object> leastLoadedDay(List<Map<String, Object>> activities) {
+        List<Act> acts = toActs(activities);
+        Map<String, Object> out = base("least_loaded_day");
+        if (acts.isEmpty()) {
+            out.put("reply", "当前行程还没有安排活动，暂时判断不了哪天最松。");
+            return out;
+        }
+
+        Map<Integer, List<Act>> byDay = new TreeMap<>();
+        acts.forEach(a -> byDay.computeIfAbsent(a.day(), k -> new ArrayList<>()).add(a));
+        int bestDay = -1;
+        Stats best = null;
+        for (Map.Entry<Integer, List<Act>> e : byDay.entrySet()) {
+            Stats stat = stats(e.getValue());
+            int load = stat.visitMin() + stat.travelMin();
+            if (best == null || load < best.visitMin() + best.travelMin()) {
+                best = stat;
+                bestDay = e.getKey();
+            }
+        }
+        int load = best.visitMin() + best.travelMin();
+        out.put("day", bestDay);
+        out.put("activityCount", best.count());
+        out.put("visitMin", best.visitMin());
+        out.put("travelMin", best.travelMin());
+        out.put("loadMin", load);
+
+        StringBuilder sb = new StringBuilder("第").append(bestDay).append("天最松：")
+                .append(best.count()).append(" 项活动，游览约 ")
+                .append(durationText(best.visitMin()));
+        if (best.travelMin() > 0) {
+            sb.append("，交通约 ").append(durationText(best.travelMin()));
+        }
+        sb.append("，合计约 ").append(durationText(load)).append("。");
+        if (byDay.size() > 1) {
+            sb.append("想把别的天挪松一点，可以说「把故宫挪到第").append(bestDay).append("天」。");
+        }
+        out.put("reply", sb.toString());
+        return out;
+    }
+
+    private static Map<String, Object> actDetail(Act a) {
+        Map<String, Object> one = new LinkedHashMap<>();
+        one.put("name", a.name());
+        one.put("type", a.type());
+        one.put("start", a.start());
+        one.put("end", a.end());
+        one.put("durationMin", a.durationMin());
+        one.put("travelMin", a.travelMin());
+        one.put("mode", a.mode());
+        return one;
     }
 
     // ------------------------------------------------------------------ 版本

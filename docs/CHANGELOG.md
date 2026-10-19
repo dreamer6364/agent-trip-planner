@@ -11,6 +11,81 @@ TripForge 的所有重要变更都会记录在此文件中。
 
 ---
 
+## [1.51.0] - 2026-10-19
+
+### 功能：助手支持「挪到某天/某时段」「整体提前/推迟」「撤销上一步」；新增每日安排/行程总览/哪天最松问答
+
+用户实测「把颐和园挪到第三天」「故宫提前一小时」要么被判失败、要么语义反转——
+后者被当成「游览时长改成 30 分钟」，把 3 小时压成半小时；「撤销上一步」则完全没有入口。
+本轮把改稿动作从七种扩到十种（move/shift/undo），并给「第二天怎么安排 / 行程总览 /
+哪天最松」三类高频问题补上确定性回答（本地规则，不调 LLM）。
+
+- **move 动作（挪到某天/某时段）**：解析侧新增 `MOVE_SENTENCE` 判定与
+  `moveTargetName / extractMoveDay / extractMoveTimeOfDay / extractSourceDay`
+  （目的地天/时段只在谓语之后找；「把第三天的故宫移到第一天」用来源天消歧）；
+  `IntentParserService` 增加 `moveMisreadAsEdit` 守卫——原话是挪动却返回
+  replace/remove 时弃用 LLM（「第三天」会被当成新景点名）。落地侧 `moveByCommand`：
+  同天且没给时段明确拒绝（「已经在第 N 天」）；目的地超过 max(已排最后一天,
+  行程起止天数)+1 拒绝（「行程目前只有 N 天」）；按时段插入边界（morning 06:00 /
+  afternoon 12:00 / evening 17:00），目的地当天无活动时按时段定锚
+  （08:00/13:00/18:00，默认 09:00），日期由 `dateForDay` 按相邻天推算；
+  移动后新旧两天各自重排时间与路线，summary 说明「把 X 从第 N 天移到了第 M 天…」。
+- **shift 动作（整体提前/推迟）**：`SHIFT_VERB`（提前/提早/推迟/延后/往前/往后）+
+  明确时长才成立，提前为负、推迟为正；时长的中文数字表补齐「半、两」
+  （「半小时」= 30 分钟）。`shiftTargetName` 剥「把」与「的时间/安排」尾缀，
+  「整体/全部/当天…」视为整天（targetName 为空）。守卫 `shiftMisreadAsRetime`
+  拦「提前半小时」被当成「只留半小时」。落地侧三种范围：点名景点（提前撞上前一项时
+  压到「前项结束 + 路程」，推迟后按路程顺延后续活动）、某天整天、某天的某个时段
+  （`DayLoadRules.ofTimeOfDay` 切分）。
+- **undo 动作（撤销上一步/回到某版本）**：识别「撤销/回退/恢复到 vN」；守卫
+  `undoMisreadAsEdit` 拦 LLM 把「恢复到 v3」的 v3 当景点删除/替换。落地侧
+  `undoByCommand`：不带版本号回当前版本之前最近的一版；版本不存在/已是当前/
+  已是最早分别给明确提示；恢复是**生成新版本**（历史不删，还能再撤销回来）；
+  仅 undo 允许在空活动行程上执行（其他动作仍拒绝）。
+- **提示词与 JSON 口径**：动作说明从七种扩到「十种」，补第 8/9/10 条（move/shift/
+  undo）与字段说明（sourceDay/shiftMin/versionNum）；`fromJson` 白名单扩到十动作
+  并解析新字段；`ItineraryEditCommand` 与 `TripChatService.toCommand` 同步透传。
+- **确定性问答（AssistantInsightService）**：分流顺序 version → insight → transport。
+  「第二天怎么安排」→ day_summary（每天各项活动、游览/交通耗时与时间区间）；
+  「行程总览」→ trip_overview（每天活动数、游览/交通/合计）；「哪天最松」→
+  least_loaded_day（按游览+交通总负载选最轻的一天）。交通问句、改稿词、负荷抱怨
+  （太赶/太累…）不抢答，仍走原链路。前端无需扩展（新 kind 按普通气泡渲染）。
+- **解析硬化（冒烟发现，详见 BUGFIX 同版本条目）**：① `resolveAnaphora` 对整天范围的
+  shift/retime（target 为空且意图已完整）不再从历史补景点名——否则
+  「把第二天整体推迟半小时」会被补成「把西湖推迟半小时」；② 新增
+  `shiftTargetNotInRaw` 守卫——LLM 给 shift 填了原话里没有的景点名时弃用
+  （实测被填成「杭州动物园」，整天平移悄悄缩成单点平移）。
+
+**涉及文件**：`plan-service/.../agent/edit/EditIntentRules.java`、
+`plan-service/.../agent/edit/IntentParserService.java`、
+`plan-service/.../dto/response/EditIntent.java`、
+`trip-service/.../service/AlternativeService.java`、
+`trip-service/.../service/AssistantInsightService.java`、
+`trip-service/.../service/TripChatService.java`、
+`trip-service/.../dto/request/ItineraryEditCommand.java`；
+测试：`EditIntentRulesTest`（TC-16..22）、`IntentParserServiceTest`（TC-16..21）、
+`EditIntentAnaphoraTest`（TC-13/14 语义更新 + TC-18）、`MoveShiftUndoTest`（新增）、
+`AssistantInsightServiceTest`（TC-09..13）；`scripts/verify-chat-edit.mjs`
+（白名单扩到十动作 + 新增 move/shift/undo 端到端断言）。
+
+**验证方式与结果**
+
+| 验证项 | 结果 |
+|--------|------|
+| 定向测试（plan：`EditIntentRulesTest` / `IntentParserServiceTest` / `EditIntentAnaphoraTest`） | **63/63 通过** |
+| 定向测试（trip：`MoveShiftUndoTest` / `AssistantInsightServiceTest` / `SwapPlacementTest`） | 全部通过 |
+| 后端全仓 `mvn -o test`（8 模块，停服运行） | **1265/1265 通过**（plan 344、trip 297），BUILD SUCCESS |
+| `mvn -o package -DskipTests` | BUILD SUCCESS |
+| `node scripts/verify-chat-edit.mjs` | **15/15 通过** |
+| 重启后 health | 8081–8086 全部 OK |
+| 冒烟「把雷峰塔挪到第二天下午」（smoke 行程 v9） | v10 落地，summary「把 雷峰塔 从第 1 天移到了第 2 天下午」；第二天按下午边界落位，日期跟随 11-02 |
+| 冒烟「西湖提前半小时」 | v11 落地，11:29 → 11:14（撞上灵隐寺 11:00 结束 + 14 分钟路程，按「前项结束+路程」兜底不重叠） |
+| 冒烟「撤销上一步」 | v13 落地：回到 v11 快照，版本号继续增长、历史不删 |
+| 冒烟「把第二天整体推迟半小时」（硬化后复测） | v14 落地，summary「把第 2 天的安排推迟了 30 分钟」；第二天全天 +30（09:30–12:30 / 12:57–14:27 / 14:47–16:47 / 18:39–20:09），第一天不动 |
+| 冒烟三问答：「第二天怎么安排」「行程总览」「哪天最松」 | 分别返回 `day_summary` / `trip_overview` / `least_loaded_day`，含逐项时间区间与负荷汇总，均与行程一致 |
+
+---
+
 ## [1.50.0] - 2026-10-19
 
 ### 功能：行程助手支持「交换两个景点的位置」；改稿链路统一 camelCase/snake_case 双口径

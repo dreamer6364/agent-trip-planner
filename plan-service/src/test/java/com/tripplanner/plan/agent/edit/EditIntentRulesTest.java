@@ -205,6 +205,97 @@ class EditIntentRulesTest {
         assertThat(prompt).contains("算负荷");
     }
 
+    @Test
+    @DisplayName("TC-16 move：把景点挪到另一天，day 是目的地、sourceDay 是来源")
+    void parsesMoveAcrossDays() {
+        EditIntent it = parse("把第三天的故宫移到第一天");
+
+        assertThat(it.getAction()).isEqualTo("move");
+        assertThat(it.getTargetName()).isEqualTo("故宫");
+        assertThat(it.getSourceDay()).isEqualTo(3);
+        assertThat(it.getDay()).isEqualTo(1);
+        assertThat(it.isComplete()).isTrue();
+    }
+
+    @Test
+    @DisplayName("TC-17 move：只改时段时 day 为空、timeOfDay 是目的地")
+    void parsesMoveToTimeOfDay() {
+        EditIntent it = parse("把颐和园挪到下午");
+
+        assertThat(it.getAction()).isEqualTo("move");
+        assertThat(it.getTargetName()).isEqualTo("颐和园");
+        assertThat(it.getDay()).isNull();
+        assertThat(it.getTimeOfDay()).isEqualTo("afternoon");
+        assertThat(it.isComplete()).isTrue();
+    }
+
+    @Test
+    @DisplayName("TC-18 shift：提前半小时是开始时刻 -30 分钟，不是游览时长")
+    void parsesShiftEarlier() {
+        EditIntent it = parse("故宫提前半小时");
+
+        assertThat(it.getAction()).isEqualTo("shift");
+        assertThat(it.getTargetName()).isEqualTo("故宫");
+        assertThat(it.getShiftMin()).isEqualTo(-30);
+        assertThat(it.getDurationMin()).isNull();
+        assertThat(it.isComplete()).isTrue();
+    }
+
+    @Test
+    @DisplayName("TC-19 shift：整天推迟一小时，targetName 为空、day 是作用范围")
+    void parsesWholeDayShift() {
+        EditIntent it = parse("第二天整体推迟一小时");
+
+        assertThat(it.getAction()).isEqualTo("shift");
+        assertThat(it.getTargetName()).isNull();
+        assertThat(it.getDay()).isEqualTo(2);
+        assertThat(it.getShiftMin()).isEqualTo(60);
+        assertThat(it.isComplete()).isTrue();
+    }
+
+    @Test
+    @DisplayName("TC-20 undo：撤销上一步 / 回到指定版本")
+    void parsesUndo() {
+        EditIntent undo = parse("撤销上一步");
+        assertThat(undo.getAction()).isEqualTo("undo");
+        assertThat(undo.getVersionNum()).isNull();
+        assertThat(undo.isComplete()).isTrue();
+
+        EditIntent restore = parse("恢复到 v3");
+        assertThat(restore.getAction()).isEqualTo("undo");
+        assertThat(restore.getVersionNum()).isEqualTo(3);
+        assertThat(restore.isComplete()).isTrue();
+    }
+
+    @Test
+    @DisplayName("TC-21 LLM JSON：move/shift/undo 的新字段能读出来")
+    void parsesNewActionsFromLlm() throws Exception {
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        EditIntent move = EditIntentRules.fromJson(mapper.readTree(
+                "{\"action\":\"move\",\"targetName\":\"故宫\",\"sourceDay\":3,\"day\":1}"), "把第三天的故宫移到第一天");
+        assertThat(move.getSourceDay()).isEqualTo(3);
+        assertThat(move.getDay()).isEqualTo(1);
+
+        EditIntent shift = EditIntentRules.fromJson(mapper.readTree(
+                "{\"action\":\"shift\",\"targetName\":\"故宫\",\"shiftMin\":-30}"), "故宫提前半小时");
+        assertThat(shift.getShiftMin()).isEqualTo(-30);
+
+        EditIntent undo = EditIntentRules.fromJson(mapper.readTree(
+                "{\"action\":\"undo\",\"versionNum\":3}"), "恢复到 v3");
+        assertThat(undo.getVersionNum()).isEqualTo(3);
+    }
+
+    @Test
+    @DisplayName("TC-22 提示词包含 move/shift/undo，避免 LLM 只会旧七种")
+    void promptDocumentsNewActions() {
+        com.tripplanner.plan.dto.request.EditIntentRequest req =
+                new com.tripplanner.plan.dto.request.EditIntentRequest();
+        req.setRawInput("把颐和园挪到第三天");
+        String prompt = EditIntentRules.buildPrompt(req);
+
+        assertThat(prompt).contains("十种", "move", "shift", "undo", "sourceDay", "shiftMin", "versionNum");
+    }
+
     // ==================== 工具 ====================
 
     private static EditIntent parse(String text) {

@@ -11,6 +11,49 @@ TripForge 的所有 Bug 修复都会记录在此文件中。
 
 ---
 
+## [1.51.0] - 2026-10-19
+
+### 修复：整天平移被「补」成单景点平移（历史补名 + LLM 幻觉目标）
+
+**问题描述**
+
+v1.51.0 冒烟时发现「把第二天整体推迟半小时」不会整天平移：
+
+1. 带历史对话时，解析结果被补出一个景点名（「西湖」）——整天范围退化成
+   「只把西湖提前/推迟」，其余活动留在原地；
+2. LLM 抖动时还会填入原话里根本没提的景点名（实测「杭州动物园」），并在真实行程上
+   执行（v12），一次整天平移被悄悄缩成单点平移（该次已用「撤销上一步」恢复）。
+
+两句解析都「成功」且动作是 shift——没有任何报错，错误是静默发生的，这正是最危险的形态。
+
+**原因分析**
+
+1. `EditIntentRules.resolveAnaphora` 只对 retime 排除了「整天意图不补名」
+   （`wholeDayRetime`）；shift 的整天形态（targetName 为空 + day 已定 =
+   意图已完整）没有排除，被当成「没写名字」从历史里补上一个景点。
+2. `IntentParserService` 的 shift 守卫只拦「动作判错」（shift 被 LLM 判成 retime），
+   没有拦「动作对但目标编造」；`hallucinatedNameOnRequest` 只覆盖 add/replace 的
+   newName，且判据是「名字是否在行程里」——填一个行程里真实存在的景点永远能过。
+
+**修复方案**
+
+- `EditIntentRules.resolveAnaphora`：`wholeDayRetime` 推广为 `wholeScopeIntent`
+  —— retime/shift 且 target 为空、意图已完整时不补名（整天范围是完整意图，
+  缺的是「没名字」而不是「名字是代词」）。
+- `IntentParserService` 新增 `shiftTargetNotInRaw` 守卫：原话是 shift 句、且 LLM 给的
+  targetName 不是用户原话里的词时弃用 LLM，退回规则兜底（规则能从原话稳定得出
+  整天/单点范围）。
+
+**验证方式与结果**
+
+| 验证项 | 结果 |
+|--------|------|
+| 单测 `EditIntentAnaphoraTest` TC-18（带历史也不补名）、`IntentParserServiceTest` TC-20/21（拒绝编造目标 / 原话点名不误伤） | 63/63 通过（含 plan 三测试类） |
+| 后端全仓 `mvn -o test`（停服运行） | **1265/1265 通过**，BUILD SUCCESS |
+| 运行态复测（修复后重启，同句、同历史、同活动） | v14：summary「把第 2 天的安排推迟了 30 分钟」，第二天全天 +30、第一天不变 |
+
+---
+
 ## [1.50.1] - 2026-10-19
 
 ### 数据修复：把被误替换破坏的真实行程恢复为 v17

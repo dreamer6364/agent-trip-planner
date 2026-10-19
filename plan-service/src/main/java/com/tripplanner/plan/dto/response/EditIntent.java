@@ -9,29 +9,41 @@ import lombok.Data;
  * 由 trip-service 落地。目的是让"改行程"这件事有唯一的解释口径 ——
  * 否则同一个意思在不同服务里各解析一遍，必然出现"前端以为改了、后端没改"的漂移。
  *
- * <p>六类动作 + 一类诊断：
+ * <p>十类动作（含只诊断不改稿的 {@code diagnose}）：
  * <ul>
  *   <li>{@code replace}：把某个景点换成另一个（"把故宫换成颐和园"）</li>
  *   <li>{@code remove}：去掉某个景点（"第二天下午那个不要了"）</li>
  *   <li>{@code add}：新增一个景点（"加个咖啡馆"）</li>
- *   <li>{@code retime}：调整时间/时长（"别那么赶"、"第二天延长到 4 小时"）</li>
+ *   <li>{@code retime}：调整时长（"故宫只留 1 小时"）</li>
  *   <li>{@code diagnose}：只说"太赶了/第二天太满"这类感受，让系统自己算负荷、
  *       给可执行建议（v1.43.0 功能 2B）。它不改行程，落地侧返回诊断结论 + 建议列表</li>
  *   <li>{@code transport}：把交通方式统一换成某一种（"把所有的交通都换成地铁"）</li>
  *   <li>{@code swap}：交换两个景点的先后位置（"交换颐和园和国家博物馆的位置"，v1.50.0）</li>
+ *   <li>{@code move}：把景点挪到另一天/另一个时段（"把颐和园挪到第三天"，v1.51.0）</li>
+ *   <li>{@code shift}：整体提前/推迟一段时间（"故宫提前半小时"，v1.51.0）</li>
+ *   <li>{@code undo}：撤销上一步/回到某个历史版本（"撤销上一步""恢复到 v3"，v1.51.0）</li>
  * </ul>
  */
 @Data
 public class EditIntent {
 
-    /** replace | remove | add | retime | diagnose | transport | swap；解析不出来时为 null */
+    /** replace | remove | add | retime | diagnose | transport | swap | move | shift | undo；解析不出来时为 null */
     private String action;
 
-    /** 要改动的目标景点名（replace/remove/retime/swap 用；add/transport 无） */
+    /** 要改动的目标景点名（replace/remove/retime/swap/move/shift 用；add/transport/undo 无） */
     private String targetName;
 
     /** 目标景点所在天（1 基）；没说就是 null，由落地侧自行定位 */
     private Integer day;
+
+    /** move：景点当前所在天（用户说了「把第三天的故宫移到第一天」时用于消歧） */
+    private Integer sourceDay;
+
+    /** shift：提前/推迟的分钟数（负数=提前，正数=推迟） */
+    private Integer shiftMin;
+
+    /** undo：要回到的版本号；没指定则回到上一版 */
+    private Integer versionNum;
 
     /** 目标时段：morning | afternoon | evening；没说就是 null */
     private String timeOfDay;
@@ -88,6 +100,14 @@ public class EditIntent {
             case "transport" -> notBlank(newName);
             // swap 必须两个名字都指得出来：交换"谁和谁"缺一个都没法落地
             case "swap" -> notBlank(targetName) && notBlank(newName);
+            // move：要么说了目的地（第几天/上午下午晚上），要么说了目标景点；
+            // 目的地缺失时落地侧会请用户说清楚，而不是当作"没听懂"丢掉
+            case "move" -> notBlank(targetName) && (day != null || notBlank(timeOfDay));
+            // shift：必须给出提前/推迟的具体分钟数，且能定位到景点或某一天
+            case "shift" -> shiftMin != null && shiftMin != 0
+                    && (notBlank(targetName) || day != null);
+            // undo：回上一版不需要额外信息；指定版本号也成立
+            case "undo" -> true;
             default -> false;
         };
     }

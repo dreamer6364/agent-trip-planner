@@ -68,8 +68,8 @@ await check('解析失败不臆造动作：返回空意图让调用方提示用�
   assert(/fromJson[\s\S]{0,800}?return null/.test(rules),
     'LLM 输出不合法时应返回 null 让调用方走兜底，而不是原样往下传')
   // 白名单随功能扩展：v1.43.0 加 diagnose，v1.50.0 补 transport + swap，
-  // 判据不能再写死成最初的五类
-  assert(/List\.of\("replace", "remove", "add", "retime",\s*"diagnose", "transport", "swap"\)\.contains/.test(rules),
+  // v1.51.0 加 move/shift/undo，判据不能再写死成最初的五类
+  assert(/List\.of\("replace", "remove", "add", "retime",\s*"diagnose", "transport", "swap",\s*"move", "shift", "undo"\)\.contains/.test(rules),
     '未校验动作是否在白名单之内（未知动作会流到落地侧）')
   return '未知动作不会流到落地侧'
 })
@@ -128,6 +128,30 @@ await check('swap 动作端到端接通（解析侧认得、落地侧有分支�
   assert(def >= 0, '找不到 swapByCommand 的方法定义')
   assert(/commitVersion\(/.test(alt.slice(def, def + 4000)), 'swapByCommand 没有走统一出口')
   return 'swap 链路齐全'
+})
+
+await check('move/shift/undo 动作端到端接通（解析侧认得、守卫拦误判、落地侧走统一出口）', () => {
+  // v1.51.0：以前「把颐和园挪到第三天」被判 retime（要求给时长）而失败，
+  // 「故宫提前半小时」被当成"游览时长改成 30 分钟"，「恢复到 v3」被 LLM 猜成 remove
+  const rules = readJava('plan-service/src/main/java/com/tripplanner/plan/agent/edit/EditIntentRules.java')
+  for (const kw of ['"move"', '"shift"', '"undo"', 'sourceDay', 'shiftMin', 'versionNum']) {
+    assert(rules.includes(kw), `解析侧白名单/prompt 没写 ${kw}`)
+  }
+  const svc = readJava('plan-service/src/main/java/com/tripplanner/plan/agent/edit/IntentParserService.java')
+  for (const guard of ['undoMisreadAsEdit', 'moveMisreadAsEdit', 'shiftMisreadAsRetime']) {
+    assert(svc.includes(guard), `缺少守卫 ${guard}`)
+  }
+  const alt = readJava('trip-service/src/main/java/com/tripplanner/trip/service/AlternativeService.java')
+  for (const action of ['move', 'shift', 'undo']) {
+    assert(alt.includes(`case "${action}" ->`), `applyEditIntent 没分派 ${action}`)
+  }
+  for (const fn of ['moveByCommand', 'shiftByCommand', 'undoByCommand']) {
+    const def = alt.indexOf('private Map<String, Object> ' + fn + '(')
+    assert(def >= 0, `找不到 ${fn} 的方法定义`)
+  }
+  const undoDef = alt.indexOf('private Map<String, Object> undoByCommand(')
+  assert(/commitVersion\(/.test(alt.slice(undoDef, undoDef + 4000)), 'undoByCommand 没有走统一出口')
+  return 'move/shift/undo 链路齐全'
 })
 
 await check('调时长不接受"太赶"这种没给时长的说法（拒绝瞎猜）', () => {

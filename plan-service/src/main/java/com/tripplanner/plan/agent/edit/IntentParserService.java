@@ -81,7 +81,11 @@ public class IntentParserService {
         if (llmIntent != null && llmIntent.isComplete()
                 && !hallucinatedNameOnRequest(llmIntent, request)
                 && !quantifierBatchGuess(llmIntent, request)
-                && !swapMisreadAsReplace(llmIntent, request)) {
+                && !swapMisreadAsReplace(llmIntent, request)
+                && !undoMisreadAsEdit(llmIntent, request)
+                && !moveMisreadAsEdit(llmIntent, request)
+                && !shiftMisreadAsRetime(llmIntent, request)
+                && !shiftTargetNotInRaw(llmIntent, request)) {
             chosen = llmIntent;
         } else {
             chosen = EditIntentRules.parse(request);
@@ -161,6 +165,60 @@ public class IntentParserService {
         }
         String raw = request.getRawInput() == null ? "" : request.getRawInput();
         return SWAP_VERB.matcher(raw).find();
+    }
+
+    /**
+     * 「原话是撤销/回到历史版本 + LLM 返回了改稿动作」必须拒绝（v1.51.0）。
+     *
+     * <p>撤销是把当前版本指回历史，不是删除/替换某个景点。LLM 偶尔会把
+     * 「恢复到 v3」里的 v3 当成一个地名，或者把「撤销上一步」判成 remove；
+     * 一旦执行，用户想回退却把行程改得更远。
+     */
+    private static boolean undoMisreadAsEdit(EditIntent intent, EditIntentRequest request) {
+        String raw = request.getRawInput() == null ? "" : request.getRawInput();
+        return EditIntentRules.isUndoSentence(raw) && !"undo".equals(intent.getAction());
+    }
+
+    /**
+     * 「原话是把景点挪到另一天/另一个时段 + LLM 返回了其它动作」必须拒绝（v1.51.0）。
+     *
+     * <p>「把故宫改到第三天」里的「第三天」不是新景点名。LLM 若判成
+     * replace(故宫 → 第三天) 或 remove，会把一个真实活动改没。
+     */
+    private static boolean moveMisreadAsEdit(EditIntent intent, EditIntentRequest request) {
+        String raw = request.getRawInput() == null ? "" : request.getRawInput();
+        return EditIntentRules.isMoveSentence(raw) && !"move".equals(intent.getAction());
+    }
+
+    /**
+     * 「原话是提前/推迟一段时间 + LLM 返回 retime」必须拒绝（v1.51.0）。
+     *
+     * <p>「故宫提前半小时」的 30 分钟是<b>开始时刻的位移</b>，不是游览时长。
+     * 当成 retime 落地会把故宫从 3 小时压成 30 分钟 —— 语义正好相反。
+     */
+    private static boolean shiftMisreadAsRetime(EditIntent intent, EditIntentRequest request) {
+        String raw = request.getRawInput() == null ? "" : request.getRawInput();
+        return EditIntentRules.isShiftSentence(raw) && !"shift".equals(intent.getAction());
+    }
+
+    /**
+     * 「原话是提前/推迟 + LLM 却填了原话里没有的景点名」必须拒绝（v1.51.0）。
+     *
+     * <p>线上实测：「把第二天整体推迟半小时」被 LLM 判成"把杭州动物园推迟 30 分钟"——
+     * 杭州动物园确实在行程里，用户却根本没点名，一次整天平移被悄悄缩成单点平移。
+     * shift 的目标必须是用户<b>自己写出来的词</b>；写不出名字时作用范围由天/时段
+     * 决定，规则能从原话里稳定得出这个结果，退回规则即可。
+     */
+    private static boolean shiftTargetNotInRaw(EditIntent intent, EditIntentRequest request) {
+        if (!"shift".equals(intent.getAction())) {
+            return false;
+        }
+        String raw = request.getRawInput() == null ? "" : request.getRawInput();
+        if (!EditIntentRules.isShiftSentence(raw)) {
+            return false;
+        }
+        String target = intent.getTargetName();
+        return target != null && !target.isBlank() && !raw.contains(target.trim());
     }
 
     /**

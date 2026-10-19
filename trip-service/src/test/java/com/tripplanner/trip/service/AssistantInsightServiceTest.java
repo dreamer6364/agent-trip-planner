@@ -223,6 +223,93 @@ class AssistantInsightServiceTest {
         assertThat(out).isNull();
     }
 
+    @Test
+    @DisplayName("TC-09 第 N 天怎么安排：按天汇总活动与时长")
+    void daySummary() {
+        List<Map<String, Object>> acts = List.of(
+                act(1, 1, "西湖", "sight", 120, 30, "walk"),
+                act(1, 2, "午餐", "meal", 60, 0, "walk"),
+                act(2, 1, "灵隐寺", "sight", 90, 0, "transit"));
+
+        Map<String, Object> out = service.tryAnswer(trip(), "第二天怎么安排", acts, "杭州");
+
+        assertThat(out).isNotNull();
+        assertThat(out.get("kind")).isEqualTo("day_summary");
+        assertThat(out.get("day")).isEqualTo(2);
+        assertThat(out.get("activityCount")).isEqualTo(1);
+        assertThat(out.get("visitMin")).isEqualTo(90);
+        assertThat(String.valueOf(out.get("reply"))).contains("灵隐寺", "1 项活动");
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> items = (List<Map<String, Object>>) out.get("activities");
+        assertThat(items).hasSize(1);
+        assertThat(items.get(0).get("name")).isEqualTo("灵隐寺");
+    }
+
+    @Test
+    @DisplayName("TC-10 行程总览：按天给出数量/游览/交通")
+    void tripOverview() {
+        List<Map<String, Object>> acts = List.of(
+                act(1, 1, "西湖", "sight", 120, 30, "walk"),
+                act(1, 2, "午餐", "meal", 60, 0, "walk"),
+                act(2, 1, "灵隐寺", "sight", 90, 0, "transit"));
+
+        Map<String, Object> out = service.tryAnswer(trip(), "行程总览", acts, "杭州");
+
+        assertThat(out).isNotNull();
+        assertThat(out.get("kind")).isEqualTo("trip_overview");
+        assertThat(out.get("dayCount")).isEqualTo(2);
+        assertThat(out.get("activityCount")).isEqualTo(3);
+        assertThat(out.get("visitMin")).isEqualTo(270);
+        assertThat(out.get("travelMin")).isEqualTo(30);
+        assertThat(String.valueOf(out.get("reply"))).contains("第1天", "第2天");
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> days = (List<Map<String, Object>>) out.get("days");
+        assertThat(days).hasSize(2);
+        assertThat(days.get(0).get("activityCount")).isEqualTo(2);
+    }
+
+    @Test
+    @DisplayName("TC-11 哪天最松：按游览+交通合计选出负荷最低的一天")
+    void leastLoadedDay() {
+        List<Map<String, Object>> acts = List.of(
+                act(1, 1, "西湖", "sight", 120, 30, "walk"),
+                act(1, 2, "午餐", "meal", 60, 0, "walk"),
+                act(2, 1, "灵隐寺", "sight", 90, 0, "transit"));
+
+        Map<String, Object> out = service.tryAnswer(trip(), "哪天最松", acts, "杭州");
+
+        assertThat(out).isNotNull();
+        assertThat(out.get("kind")).isEqualTo("least_loaded_day");
+        assertThat(out.get("day")).isEqualTo(2);
+        assertThat(out.get("activityCount")).isEqualTo(1);
+        assertThat(out.get("loadMin")).isEqualTo(90);
+        assertThat(String.valueOf(out.get("reply"))).contains("第2天最松");
+    }
+
+    @Test
+    @DisplayName("TC-12 「整个行程交通要多久」仍走交通统计，不被总览抢答")
+    void transportQuestionNotOverriddenByOverview() {
+        List<Map<String, Object>> acts = List.of(
+                act(1, 1, "西湖", "sight", 120, 30, "walk"),
+                act(2, 1, "灵隐寺", "sight", 90, 0, "transit"));
+
+        Map<String, Object> out = service.tryAnswer(trip(), "整个行程交通要多久", acts, "杭州");
+
+        assertThat(out).isNotNull();
+        assertThat(out.get("kind")).isEqualTo("transport");
+    }
+
+    @Test
+    @DisplayName("TC-13 「第二天安排太赶了」是负荷抱怨：不抢答日程，交给诊断链路")
+    void diagnoseComplaintNotAnsweredAsDaySummary() {
+        List<Map<String, Object>> acts = List.of(
+                act(2, 1, "西湖", "sight", 120, 30, "walk"));
+
+        Map<String, Object> out = service.tryAnswer(trip(), "第二天安排太赶了", acts, "杭州");
+
+        assertThat(out).isNull();
+    }
+
     private Trip trip() {
         Trip trip = new Trip();
         trip.setId("t1");

@@ -15,17 +15,26 @@ import lombok.Data;
 @Data
 public class ItineraryEditCommand {
 
-    /** replace | remove | add | retime */
+    /** replace | remove | add | retime | transport | swap | move | shift | undo */
     private String action;
 
-    /** 要改动的目标景点名（replace/remove/retime 用；add 无） */
+    /** 要改动的目标景点名（replace/remove/retime/swap/move/shift 用；add 无） */
     private String targetName;
 
-    /** replace：换成什么；add：新增什么 */
+    /** replace：换成什么；add：新增什么；swap：与谁交换 */
     private String newName;
 
-    /** 目标天（1 基）；为空则由落地侧按名字自行定位 */
+    /** 目标天（1 基）；move 时是目的地天；为空则由落地侧按名字自行定位 */
     private Integer day;
+
+    /** move：景点当前所在天（用于同名景点消歧） */
+    private Integer sourceDay;
+
+    /** shift：提前/推迟的分钟数（负数=提前，正数=推迟） */
+    private Integer shiftMin;
+
+    /** undo：要回到的版本号；为空则回到上一版 */
+    private Integer versionNum;
 
     /** 目标时段：morning | afternoon | evening */
     private String timeOfDay;

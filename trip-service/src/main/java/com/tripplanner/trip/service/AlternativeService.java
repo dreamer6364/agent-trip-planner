@@ -722,7 +722,7 @@ public class AlternativeService {
             return result;
         }
         List<Map<String, Object>> activities = getActivitiesFromVersion(currentVersion);
-        if (activities.isEmpty()) {
+        if (activities.isEmpty() && !"undo".equals(cmd.getAction())) {
             result.put("success", false);
             result.put("message", "当前行程还没有安排任何活动");
             return result;
@@ -745,6 +745,9 @@ public class AlternativeService {
             case "diagnose" -> diagnoseByCommand(trip, activities, cmd);
             case "transport" -> transportByCommand(trip, currentVersion, activities, cmd, city);
             case "swap" -> swapByCommand(trip, currentVersion, activities, cmd, city);
+            case "move" -> moveByCommand(trip, currentVersion, activities, cmd, city);
+            case "shift" -> shiftByCommand(trip, currentVersion, activities, cmd, city);
+            case "undo" -> undoByCommand(trip, currentVersion, cmd);
             default -> {
                 Map<String, Object> r = new LinkedHashMap<>();
                 r.put("tripId", tripId);
@@ -984,6 +987,366 @@ public class AlternativeService {
         return commitVersion(trip, currentVersion, activities,
                 "交换位置: " + nameA + " <-> " + nameB,
                 "把 " + nameA + " 和 " + nameB + " 的位置交换了");
+    }
+
+    /**
+     * 把景点挪到另一天 / 另一个时段（v1.51.0）。
+     *
+     * <p>和 swap 的区别：swap 是"两个景点互换位置"，move 是"只动一个景点"。
+     * 用户实测常见说法「把颐和园挪到第三天」「把故宫改到第二天上午」，
+     * 以前都因为只认 retime 而失败（retime 要求给游览时长）。
+     *
+     * <p>落地口径：从原位置移除 → 换 day → 按目的地时段插入 → 重算新旧两处
+     * 邻接段 → 两天各自按原最早开始时间重排（ISO 日期跟着天走）→ 全局重排 seq。
+     * 同一天内的「挪到下午」只重排当天。
+     */
+    private Map<String, Object> moveByCommand(Trip trip, TripVersion currentVersion,
+                                              List<Map<String, Object>> activities,
+                                              ItineraryEditCommand cmd, String city) {
+        if (isBlank(cmd.getTargetName())) {
+            return fail(trip.getId(), "移动需要说清挪哪个景点，例如「把颐和园挪到第三天」");
+        }
+        int index = indexOfActivity(activities, cmd.getTargetName(), cmd.getSourceDay());
+        if (index < 0) {
+            return fail(trip.getId(), "行程里没有找到「" + cmd.getTargetName() + "」");
+        }
+        Map<String, Object> target = activities.get(index);
+        String name = nameOf(target);
+        int srcDay = numToInt(target.get("day"), 1);
+        if (cmd.getDay() == null && isBlank(cmd.getTimeOfDay())) {
+            return fail(trip.getId(), "要移动到哪里？可以说「挪到第三天」或「挪到下午」");
+        }
+        int destDay = cmd.getDay() != null ? cmd.getDay() : srcDay;
+        if (destDay < 1) {
+            return fail(trip.getId(), "目的地天次要大于 0");
+        }
+        int maxDay = Math.max(lastDayOf(activities), tripDayCount(trip));
+        if (destDay > maxDay + 1) {
+            return fail(trip.getId(), "行程目前只有 " + maxDay + " 天，不能移到第 " + destDay + " 天");
+        }
+        if (destDay == srcDay && isBlank(cmd.getTimeOfDay())) {
+            return fail(trip.getId(), "「" + name + "」已经在第 " + srcDay
+                    + " 天；要换到别的天请说「挪到第 N 天」");
+        }
+
+        String srcAnchor = earliestClockOfDay(activities, srcDay);
+        java.time.LocalDate srcDate = dateForDay(activities, srcDay);
+        String destAnchor = destDay == srcDay ? srcAnchor : earliestClockOfDay(activities, destDay);
+        java.time.LocalDate destDate = destDay == srcDay ? srcDate : dateForDay(activities, destDay);
+        if (srcAnchor == null) {
+            srcAnchor = "09:00";
+        }
+        if (destAnchor == null) {
+            // 目的地这天还没有活动：按用户说的时段落一个合理起点，
+            // 否则「挪到第三天下午」会从 09:00 开始，和原话不符
+            destAnchor = switch (isBlank(cmd.getTimeOfDay()) ? "" : cmd.getTimeOfDay()) {
+                case "morning" -> "08:00";
+                case "afternoon" -> "13:00";
+                case "evening" -> "18:00";
+                default -> "09:00";
+            };
+        }
+
+        activities.remove(index);
+        target.put("day", destDay);
+        int insertAt = moveInsertIndex(activities, destDay, cmd.getTimeOfDay());
+        activities.add(insertAt, target);
+
+        // 旧位置的空缺与目的位置的邻接段都变了，两处都要按真实路网重算
+        recomputeAdjacentTravel(activities, insertAt, city);
+        if (index < activities.size() && index != insertAt) {
+            recomputeAdjacentTravel(activities, index, city);
+        }
+
+        if (destDay == srcDay) {
+            reflowDayTimes(activities, destDay, destAnchor, destDate);
+        } else {
+            if (hasDay(activities, srcDay)) {
+                reflowDayTimes(activities, srcDay, srcAnchor, srcDate);
+            }
+            reflowDayTimes(activities, destDay, destAnchor, destDate);
+        }
+        resequenceSeq(activities);
+
+        String summary = destDay == srcDay
+                ? "把 " + name + " 挪到了" + (isBlank(cmd.getTimeOfDay())
+                        ? "当天末尾" : timeOfDayLabel(cmd.getTimeOfDay()))
+                : "把 " + name + " 从第 " + srcDay + " 天移到了第 " + destDay + " 天"
+                        + timeOfDayLabel(cmd.getTimeOfDay());
+        return commitVersion(trip, currentVersion, activities,
+                "移动景点: " + name + " 第" + srcDay + "天 -> 第" + destDay + "天", summary);
+    }
+
+    /** 目的地插入位置：按时段插到该天第一项「不早于该时段起点」之前；没说时段则接在当天末尾 */
+    private static int moveInsertIndex(List<Map<String, Object>> activities, int day, String timeOfDay) {
+        int first = -1;
+        int last = -1;
+        for (int i = 0; i < activities.size(); i++) {
+            if (numToInt(activities.get(i).get("day"), 1) != day) {
+                continue;
+            }
+            if (first < 0) {
+                first = i;
+            }
+            last = i;
+        }
+        if (first < 0) {
+            // 目的地这天还没有活动：按天次插到相邻天的位置，保持全表按天有序
+            for (int i = 0; i < activities.size(); i++) {
+                if (numToInt(activities.get(i).get("day"), 1) > day) {
+                    return i;
+                }
+            }
+            return activities.size();
+        }
+        if (isBlank(timeOfDay)) {
+            return last + 1;
+        }
+        int boundary = switch (timeOfDay) {
+            case "morning" -> 6 * 60;
+            case "afternoon" -> 12 * 60;
+            case "evening" -> 17 * 60;
+            default -> 0;
+        };
+        if (boundary > 0) {
+            for (int i = first; i <= last; i++) {
+                LocalTime start = readStart(activities.get(i));
+                if (start != null && start.getHour() * 60 + start.getMinute() >= boundary) {
+                    return i;
+                }
+            }
+        }
+        return last + 1;
+    }
+
+    private static boolean hasDay(List<Map<String, Object>> activities, int day) {
+        for (Map<String, Object> a : activities) {
+            if (numToInt(a.get("day"), 1) == day) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 行程总天数：优先按起止日期算，避免"行程 5 天、后 3 天还没排活动"时
+     * 把「挪到第 4 天」误判成越界。
+     */
+    private static int tripDayCount(Trip trip) {
+        if (trip == null || trip.getTimeStart() == null || trip.getTimeEnd() == null) {
+            return 0;
+        }
+        long days = java.time.temporal.ChronoUnit.DAYS.between(
+                trip.getTimeStart().toLocalDate(), trip.getTimeEnd().toLocalDate()) + 1;
+        return days > 0 && days < 366 ? (int) days : 0;
+    }
+
+    /**
+     * 某天的日期：优先用当天活动里的 ISO 日期；没有则按相邻天的日期推算。
+     *
+     * <p>移到全新一天时，活动本身还带着旧天的 ISO 日期，不重新算就会
+     * 出现「第 3 天的故宫写着 11 月 1 日」。
+     */
+    private static java.time.LocalDate dateForDay(List<Map<String, Object>> activities, int day) {
+        java.time.LocalDate direct = dateOfDay(activities, day);
+        if (direct != null) {
+            return direct;
+        }
+        for (int i = day - 1; i >= 1; i--) {
+            java.time.LocalDate prev = dateOfDay(activities, i);
+            if (prev != null) {
+                return prev.plusDays(day - i);
+            }
+        }
+        for (int i = day + 1; i <= lastDayOf(activities); i++) {
+            java.time.LocalDate next = dateOfDay(activities, i);
+            if (next != null) {
+                return next.minusDays(i - day);
+            }
+        }
+        return null;
+    }
+
+    private static String timeOfDayLabel(String timeOfDay) {
+        if (isBlank(timeOfDay)) {
+            return "";
+        }
+        return switch (timeOfDay) {
+            case "morning" -> "上午";
+            case "afternoon" -> "下午";
+            case "evening" -> "晚上";
+            default -> "";
+        };
+    }
+
+    /**
+     * 整体提前/推迟一段固定时间（v1.51.0）。
+     *
+     * <p>与 retime 的区别：retime 改的是游览时长；shift 改的是开始时刻。
+     * 「故宫提前半小时」以前会被当成「故宫只留半小时」，把 3 小时压成 30 分钟。
+     *
+     * <p>支持三种范围：点名景点、指定某一天、指定某天的某个时段。
+     * 单点提前时若撞上前一项，按「前项结束 + 路程」兜底，避免时间重叠。
+     */
+    private Map<String, Object> shiftByCommand(Trip trip, TripVersion currentVersion,
+                                               List<Map<String, Object>> activities,
+                                               ItineraryEditCommand cmd, String city) {
+        Integer delta = cmd.getShiftMin();
+        if (delta == null || delta == 0) {
+            return fail(trip.getId(), "要说清提前或推迟多久，例如「故宫提前半小时」");
+        }
+        List<Map<String, Object>> targets = new ArrayList<>();
+        int anchorIndex = -1;
+        String targetName = null;
+        if (!isBlank(cmd.getTargetName())) {
+            int idx = indexOfActivity(activities, cmd.getTargetName(), cmd.getDay());
+            if (idx < 0) {
+                return fail(trip.getId(), "行程里没有找到「" + cmd.getTargetName() + "」");
+            }
+            anchorIndex = idx;
+            targetName = nameOf(activities.get(idx));
+            targets.add(activities.get(idx));
+        } else if (cmd.getDay() != null) {
+            for (Map<String, Object> a : activities) {
+                if (numToInt(a.get("day"), 1) == cmd.getDay()) {
+                    targets.add(a);
+                }
+            }
+            if (targets.isEmpty()) {
+                return fail(trip.getId(), "第 " + cmd.getDay() + " 天还没有安排任何活动");
+            }
+            if (!isBlank(cmd.getTimeOfDay())) {
+                List<Map<String, Object>> part = DayLoadRules.ofTimeOfDay(targets, cmd.getTimeOfDay());
+                if (part.isEmpty()) {
+                    return fail(trip.getId(), "第 " + cmd.getDay() + " 天的"
+                            + timeOfDayLabel(cmd.getTimeOfDay()) + "没有安排活动");
+                }
+                targets = part;
+            }
+        } else {
+            return fail(trip.getId(), "要改哪个景点或哪天的安排？例如「故宫提前半小时」");
+        }
+
+        boolean single = targets.size() == 1 && anchorIndex >= 0;
+        for (Map<String, Object> a : targets) {
+            LocalTime start = readStart(a);
+            if (start == null) {
+                continue;
+            }
+            int dur = numToInt(firstNonBlank(a.get("durationMin"), a.get("duration_min")), 60);
+            if (dur <= 0) {
+                dur = 60;
+            }
+            LocalTime shifted = start.plusMinutes(delta);
+            if (single && delta < 0) {
+                // 提前撞上前一项时会重叠：压到「前项结束 + 路程」为止
+                int prev = previousIndexInDay(activities, anchorIndex);
+                if (prev >= 0) {
+                    LocalTime prevEnd = readEnd(activities.get(prev));
+                    if (prevEnd != null) {
+                        int prevTravel = numToInt(firstNonBlank(
+                                activities.get(prev).get("travelDurationMin"),
+                                firstNonBlank(activities.get(prev).get("travel_duration_min"),
+                                        activities.get(prev).get("travelTimeMin"))), 0);
+                        LocalTime earliest = prevEnd.plusMinutes(Math.max(0, prevTravel));
+                        if (shifted.isBefore(earliest)) {
+                            shifted = earliest;
+                        }
+                    }
+                }
+            }
+            putStart(a, shifted);
+            putEnd(a, shifted.plusMinutes(dur));
+        }
+        if (single) {
+            // 推迟会把后续活动挤到一起：按路程顺延，不让它们重叠
+            resequenceDayByTravel(activities, anchorIndex);
+        }
+        resequenceSeq(activities);
+
+        String amount = durationWords(Math.abs(delta));
+        String direction = delta < 0 ? "提前了 " : "推迟了 ";
+        String summary = targetName != null
+                ? "把 " + targetName + " " + direction + amount
+                : "把第 " + cmd.getDay() + " 天的安排" + direction + amount
+                        + (isBlank(cmd.getTimeOfDay()) ? "" : "（" + timeOfDayLabel(cmd.getTimeOfDay()) + "）");
+        return commitVersion(trip, currentVersion, activities,
+                "时间平移: " + (targetName == null ? "第" + cmd.getDay() + "天" : targetName)
+                        + " " + delta + "min", summary);
+    }
+
+    /** 同一列表里 index 之前、同一天最近的一项 */
+    private static int previousIndexInDay(List<Map<String, Object>> activities, int index) {
+        int day = numToInt(activities.get(index).get("day"), 1);
+        for (int i = index - 1; i >= 0; i--) {
+            if (numToInt(activities.get(i).get("day"), 1) == day) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private static String durationWords(int minutes) {
+        int m = Math.max(1, minutes);
+        if (m % 60 == 0) {
+            return (m / 60) + " 小时";
+        }
+        if (m > 60) {
+            return (m / 60) + " 小时 " + (m % 60) + " 分钟";
+        }
+        return m + " 分钟";
+    }
+
+    /**
+     * 撤销上一步 / 回到指定历史版本（v1.51.0）。
+     *
+     * <p>用户说「撤销上一步」「恢复到 v3」时，期待的是"回到当时的安排"，
+     * 而不是自己再描述一遍改什么。历史版本本来就完整保存着 activities，
+     * 直接取目标版本的活动重建一版即可 —— 历史不删、版本号继续增长，
+     * 用户还能再撤销回来。
+     */
+    private Map<String, Object> undoByCommand(Trip trip, TripVersion currentVersion,
+                                              ItineraryEditCommand cmd) {
+        List<TripVersion> versions = versionRepository.findByTripId(trip.getId(), 0, 100);
+        if (versions == null || versions.isEmpty()) {
+            return fail(trip.getId(), "当前行程还没有可回退的历史版本");
+        }
+        List<TripVersion> sorted = new ArrayList<>(versions);
+        sorted.sort(Comparator.comparingInt(v -> v.getVersionNum() == null ? 0 : v.getVersionNum()));
+        int currentNum = currentVersion.getVersionNum() == null ? 0 : currentVersion.getVersionNum();
+
+        TripVersion target = null;
+        if (cmd.getVersionNum() != null) {
+            for (TripVersion v : sorted) {
+                if (v.getVersionNum() != null && v.getVersionNum().equals(cmd.getVersionNum())) {
+                    target = v;
+                    break;
+                }
+            }
+            if (target == null) {
+                return fail(trip.getId(), "没找到版本 v" + cmd.getVersionNum());
+            }
+            if (target.getId() != null && target.getId().equals(currentVersion.getId())) {
+                return fail(trip.getId(), "当前已经是 v" + cmd.getVersionNum() + " 了");
+            }
+        } else {
+            for (TripVersion v : sorted) {
+                if (v.getVersionNum() != null && v.getVersionNum() < currentNum) {
+                    target = v; // 列表升序，循环结束时停在"当前版本之前最近的"一版
+                }
+            }
+            if (target == null) {
+                return fail(trip.getId(), "已经是最早的版本了，没有可撤销的改动");
+            }
+        }
+
+        List<Map<String, Object>> restored = getActivitiesFromVersion(target);
+        if (restored.isEmpty()) {
+            return fail(trip.getId(), "v" + target.getVersionNum() + " 没有可恢复的活动");
+        }
+        return commitVersion(trip, currentVersion, restored,
+                "撤销到 v" + target.getVersionNum(),
+                "已撤销上一步，回到 v" + target.getVersionNum() + " 的安排");
     }
 
     /** 某天原本最早的开始时刻（HH:mm）；读不出时间返回 null */

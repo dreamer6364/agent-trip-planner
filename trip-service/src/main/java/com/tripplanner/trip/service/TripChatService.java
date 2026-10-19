@@ -870,9 +870,21 @@ public class TripChatService {
         if (day instanceof Number n) {
             cmd.setDay(n.intValue());
         }
+        Object sourceDay = intent.get("sourceDay");
+        if (sourceDay instanceof Number n) {
+            cmd.setSourceDay(n.intValue());
+        }
         Object dur = intent.get("durationMin");
         if (dur instanceof Number n) {
             cmd.setDurationMin(n.intValue());
+        }
+        Object shift = intent.get("shiftMin");
+        if (shift instanceof Number n) {
+            cmd.setShiftMin(n.intValue());
+        }
+        Object version = intent.get("versionNum");
+        if (version instanceof Number n) {
+            cmd.setVersionNum(n.intValue());
         }
         return cmd;
     }

@@ -13,6 +13,7 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -260,6 +261,114 @@ class IntentParserServiceTest {
         assertFalse(intent.isFallback(), "普通替换不能被交换守卫误伤: " + intent);
         assertEquals("replace", intent.getAction());
         assertEquals("颐和园", intent.getNewName());
+    }
+
+    // ==================== v1.51.0：撤销/移动/平移被 LLM 误判 ====================
+
+    @Test
+    @DisplayName("TC-16 「恢复到 v3」+ LLM 判成 remove：拒绝它，走规则得到 undo")
+    void undoMisreadAsEdit_rejected() {
+        EditIntent misread = new EditIntent();
+        misread.setAction("remove");
+        misread.setTargetName("v3");
+        misread.setFallback(false);
+        assertTrue(misread.isComplete(), "前置条件：LLM 结果本身是完整的");
+
+        EditIntent intent = service.resolve(misread, request("恢复到 v3"));
+
+        assertTrue(intent.isFallback(), "必须退回规则兜底: " + intent);
+        assertEquals("undo", intent.getAction());
+        assertEquals(3, intent.getVersionNum());
+    }
+
+    @Test
+    @DisplayName("TC-17 「把故宫改到第三天」+ LLM 判成 replace：拒绝它，走规则得到 move")
+    void moveMisreadAsEdit_rejected() {
+        EditIntent misread = new EditIntent();
+        misread.setAction("replace");
+        misread.setTargetName("故宫");
+        misread.setNewName("第三天");
+        misread.setFallback(false);
+        assertTrue(misread.isComplete(), "前置条件：LLM 结果本身是完整的");
+
+        EditIntent intent = service.resolve(misread, request("把故宫改到第三天"));
+
+        assertTrue(intent.isFallback(), "必须退回规则兜底: " + intent);
+        assertEquals("move", intent.getAction());
+        assertEquals("故宫", intent.getTargetName());
+        assertEquals(3, intent.getDay());
+    }
+
+    @Test
+    @DisplayName("TC-18 「故宫提前半小时」+ LLM 判成 retime：拒绝它，走规则得到 shift(-30)")
+    void shiftMisreadAsRetime_rejected() {
+        EditIntent misread = new EditIntent();
+        misread.setAction("retime");
+        misread.setTargetName("故宫");
+        misread.setDurationMin(30);
+        misread.setFallback(false);
+        assertTrue(misread.isComplete(), "前置条件：LLM 结果本身是完整的");
+
+        EditIntent intent = service.resolve(misread, request("故宫提前半小时"));
+
+        assertTrue(intent.isFallback(), "必须退回规则兜底: " + intent);
+        assertEquals("shift", intent.getAction());
+        assertEquals(-30, intent.getShiftMin());
+        assertTrue(intent.getDurationMin() == null,
+                "提前的 30 分钟不能被当成游览时长: " + intent.getDurationMin());
+    }
+
+    @Test
+    @DisplayName("TC-19 普通时长改稿不触发 shift 守卫（「故宫只留1小时」仍是 retime）")
+    void retimeWithoutShiftWords_kept() {
+        EditIntent good = new EditIntent();
+        good.setAction("retime");
+        good.setTargetName("故宫");
+        good.setDurationMin(60);
+        good.setFallback(false);
+
+        EditIntent intent = service.resolve(good, request("故宫只留1小时"));
+
+        assertFalse(intent.isFallback(), "普通调时长不能被 shift 守卫误伤: " + intent);
+        assertEquals("retime", intent.getAction());
+        assertEquals(60, intent.getDurationMin());
+    }
+
+    @Test
+    @DisplayName("TC-20 「把第二天整体推迟半小时」+ LLM 填了没点名的景点：拒绝它，走规则得到整天 shift")
+    void shiftTargetNotInRaw_rejected() {
+        EditIntent misread = new EditIntent();
+        misread.setAction("shift");
+        misread.setShiftMin(30);
+        misread.setTargetName("恭王府");
+        misread.setDay(2);
+        misread.setFallback(false);
+        assertTrue(misread.isComplete(), "前置条件：LLM 结果本身是完整的");
+
+        EditIntent intent = service.resolve(misread, request("把第二天整体推迟半小时"));
+
+        assertTrue(intent.isFallback(), "必须退回规则兜底: " + intent);
+        assertEquals("shift", intent.getAction());
+        assertEquals(30, intent.getShiftMin());
+        assertEquals(2, intent.getDay());
+        assertNull(intent.getTargetName(), "整体平移不能被塞成单个景点");
+    }
+
+    @Test
+    @DisplayName("TC-21 「故宫提前半小时」+ LLM 给的是原话里的名字：保留 LLM 结果")
+    void shiftTargetInRaw_kept() {
+        EditIntent good = new EditIntent();
+        good.setAction("shift");
+        good.setShiftMin(-30);
+        good.setTargetName("故宫");
+        good.setFallback(false);
+
+        EditIntent intent = service.resolve(good, request("故宫提前半小时"));
+
+        assertFalse(intent.isFallback(), "原话点名的 shift 不能被守卫误伤: " + intent);
+        assertEquals("shift", intent.getAction());
+        assertEquals("故宫", intent.getTargetName());
+        assertEquals(-30, intent.getShiftMin());
     }
 
     private static EditIntentRequest request(String rawInput) {
