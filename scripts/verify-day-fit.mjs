@@ -164,6 +164,22 @@ await check('正常落地如实告知落点（第几天几点），并返回 day
   return '落点可见'
 })
 
+await check('落位后重排 seq（前端按 seq 渲染，中间项不能显示到末尾）', () => {
+  const alt = readJava(ALT)
+  const def = alt.indexOf('private Map<String, Object> addByCommand(')
+  const end = alt.indexOf('private static Map<String, Object> fitDecision(', def)
+  assert(def >= 0 && end > def, '找不到 addByCommand 方法边界')
+  const body = alt.slice(def, end)
+  const insert = body.indexOf('resequenceDayByTravel(activities, insertAt)')
+  const renumber = body.indexOf('resequenceSeq(activities)')
+  assert(insert > 0, '插入后没有按真实路程顺延')
+  assert(renumber > insert, '插入后没有重排 seq —— 前端会把新活动显示到当天末尾')
+  const helper = alt.slice(alt.indexOf('private static void resequenceSeq('))
+  assert(/put\("seq", i \+ 1\)/.test(helper), 'resequenceSeq 没有按列表顺序编号 1..N')
+  assert(!/maxSeq\(activities\) \+ 1/.test(body), '新增活动仍在用"全表最大 seq"（会掉到当天末尾）')
+  return 'seq 跟随落位'
+})
+
 await check('询问结果带齐重新落地所需信息（点选路径没有原始坐标）', () => {
   const alt = readJava(ALT)
   const def = alt.indexOf('private static Map<String, Object> fitDecision(')

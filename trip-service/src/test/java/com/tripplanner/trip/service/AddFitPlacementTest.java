@@ -91,6 +91,10 @@ class AddFitPlacementTest {
                 "开始时间应在原头一项结束之后（含路程）: " + start);
         assertEquals(1, ((Number) result.get("day")).intValue());
         assertEquals("16:00", result.get("dayEnd"), "当天最后一项仍是天坛");
+        assertEquals(List.of(1, 2, 3), seqsOf(acts),
+                "seq 必须按落位后的顺序重排：前端按 seq 渲染，不重排就会把新活动显示到当天末尾");
+        assertEquals(2, ((Number) acts.get(1).get("seq")).intValue(),
+                "新活动应拿到它在整表里的位置序号");
     }
 
     @Test
@@ -198,6 +202,14 @@ class AddFitPlacementTest {
         return out;
     }
 
+    private static List<Integer> seqsOf(List<Map<String, Object>> acts) {
+        List<Integer> out = new ArrayList<>();
+        for (Map<String, Object> a : acts) {
+            out.add(((Number) a.get("seq")).intValue());
+        }
+        return out;
+    }
+
     private Trip fixtureTrip() {
         Trip trip = new Trip();
         trip.setId("t1");
@@ -232,6 +244,10 @@ class AddFitPlacementTest {
     }
 
     private TripVersion versionOf(List<Map<String, Object>> acts) {
+        // 与真实规划产物一致：seq 全局唯一且与列表顺序一致
+        for (int i = 0; i < acts.size(); i++) {
+            acts.get(i).put("seq", i + 1);
+        }
         TripVersion v = new TripVersion();
         v.setId("v1");
         v.setTripId("t1");
@@ -246,7 +262,6 @@ class AddFitPlacementTest {
                                            String start, String end, Integer travel) {
         Map<String, Object> a = new LinkedHashMap<>();
         a.put("id", "act-" + name);
-        a.put("seq", day * 10);
         a.put("poi_name", name);
         a.put("activity_type", "visit");
         a.put("duration_min", duration);

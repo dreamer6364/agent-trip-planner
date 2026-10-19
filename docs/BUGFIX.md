@@ -11,6 +11,46 @@ TripForge 的所有 Bug 修复都会记录在此文件中。
 
 ---
 
+## [1.48.1] - 2026-10-19
+
+### 修复：助手新增的景点在行程里显示到当天末尾（时间顺序错乱）
+
+**问题描述**
+
+通过行程助手加景点后，新活动虽然被放进了当天的时间空档（服务端活动列表位置正确），
+但行程详情页的时间线把它显示在当天最后，出现「18:00 后面跟着 10:30」这类错乱。
+
+**原因分析**
+
+前端按 `seq` 渲染（`TripDetailPage.activities` 与 `sortDayItems` 均以 seq 为主键）。
+`addByCommand` 给新活动写的是 `maxSeq(activities) + 1` —— 只在「接末尾」时正确；
+v1.48.0 支持插入当天中间后，新活动仍带着全表最大 seq，展示排序自然落到当天最后。
+服务端列表顺序与前端 seq 自此分叉：列表对、seq 错。
+
+**修复方案**
+
+- 新增 `resequenceSeq`：插入并按真实路程顺延后，按当前列表顺序把 seq 全局重排为 1..N。
+- 新活动 seq 先置 0，统一由重排赋值；删除不再使用的 `maxSeq`。
+- 不改前端：修复后列表顺序与 seq 一致，与拖拽落库口径（`reorderActivities` 全局 1..N）统一。
+
+**验证方式与结果**
+
+| 验证项 | 结果 |
+|--------|------|
+| 回归用例（TC-01 断言 seq 跟随落位） | 修复前 **红**：`[1,3,2]` → 修复后 **绿**：`[1,2,3]` |
+| 定向测试（8 个相关测试类） | **49/49 通过** |
+| `node scripts/verify-day-fit.mjs`（新增 seq 重排契约） | **20/20 通过** |
+| 后端全仓 `mvn -o test`（7 模块，停服运行） | **1206/1206 通过** |
+| 重新打包 + 启动 | BUILD SUCCESS；6 服务 health 全 UP |
+
+说明：全仓测试需在停服状态运行 —— gateway 的两条用例会把请求真实转发到 downstream，
+服务在线时测试用的假 token 会被 trip-service 返回 403（既有测试的环境依赖，与本修复无关）。
+
+**涉及文件**：`trip-service/.../service/AlternativeService.java`、
+`trip-service/src/test/.../AddFitPlacementTest.java`、`scripts/verify-day-fit.mjs`。
+
+---
+
 ## [1.48.0] - 2026-10-19
 
 ### 修复：点选推荐的回复重复告知落点；verify-chat-edit 契约未跟随 1.47.0 写法

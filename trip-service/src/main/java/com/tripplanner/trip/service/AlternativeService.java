@@ -857,7 +857,7 @@ public class AlternativeService {
 
         Map<String, Object> created = new LinkedHashMap<>();
         created.put("id", "act-" + UUID.randomUUID().toString().replace("-", "").substring(0, 12));
-        created.put("seq", maxSeq(activities) + 1);
+        created.put("seq", 0); // 落位后统一按列表顺序重排
         created.put("name", cmd.getNewName());
         created.put("poi_name", cmd.getNewName());
         created.put("poiName", cmd.getNewName());
@@ -880,6 +880,9 @@ public class AlternativeService {
         // 空档放得下时后续安排原样不动 —— 这两种结果都是对的
         recomputeAdjacentTravel(activities, insertAt, city);
         resequenceDayByTravel(activities, insertAt);
+        // 前端按 seq 排序渲染（与拖拽落库同一口径）：插进当天中间后必须重排，
+        // 否则新活动会带着"全表最大 seq"掉到当天末尾，时间顺序与展示顺序对不上
+        resequenceSeq(activities);
 
         String placedStart = created.get("scheduled_start") == null
                 ? start : String.valueOf(created.get("scheduled_start"));
@@ -1207,12 +1210,19 @@ public class AlternativeService {
         return max;
     }
 
-    private static int maxSeq(List<Map<String, Object>> activities) {
-        int max = 0;
-        for (Map<String, Object> a : activities) {
-            max = Math.max(max, numToInt(a.get("seq"), 0));
+    /**
+     * 按当前列表顺序重排全局 seq（1..N）。
+     *
+     * <p>前端与拖拽落库都以 seq 为准。新增活动被插进当天中间后，必须让
+     * seq 跟着落位一起更新，否则展示顺序会退化成"新活动总在当天最后"。
+     */
+    private static void resequenceSeq(List<Map<String, Object>> activities) {
+        if (activities == null) {
+            return;
         }
-        return max;
+        for (int i = 0; i < activities.size(); i++) {
+            activities.get(i).put("seq", i + 1);
+        }
     }
 
     /** 新增活动的起始时间：接在当天最后一个活动之后；当天还没有安排则 09:00 */
