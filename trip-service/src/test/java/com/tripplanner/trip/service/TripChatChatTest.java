@@ -73,6 +73,8 @@ class TripChatChatTest {
     private PlanServiceClient planServiceClient;
     @Mock
     private AlternativeService alternativeService;
+    @Mock
+    private AssistantInsightService assistantInsightService;
 
     private TripChatService service;
     private JsonUtils jsonUtils;
@@ -84,7 +86,7 @@ class TripChatChatTest {
                 .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
         jsonUtils = new JsonUtils(mapper);
         service = new TripChatService(tripRepository, versionRepository, chatRepository,
-                planServiceClient, alternativeService, jsonUtils);
+                planServiceClient, alternativeService, assistantInsightService, jsonUtils);
         when(tripRepository.selectById("t1")).thenReturn(trip());
         when(versionRepository.findById("v1")).thenReturn(version());
     }
@@ -107,6 +109,47 @@ class TripChatChatTest {
         // 关键：一行都没落地
         verify(alternativeService, never()).applyEditIntent(anyString(), anyString(), any());
         verify(planServiceClient, times(1)).chat(anyString(), anyMap());
+    }
+
+    @Test
+    @DisplayName("TC-01b 本地技能命中：版本/交通问题直接答，不调用 LLM")
+    void insightAnswerSkipsChat() {
+        when(planServiceClient.parseEditIntent(anyString(), anyMap())).thenReturn(emptyIntent());
+        when(assistantInsightService.tryAnswer(any(), anyString(), any(), any()))
+                .thenReturn(Map.of(
+                        "kind", "transport",
+                        "chat", true,
+                        "reply", "第二天共 2 段交通，合计约 35 分钟。"));
+
+        TripChatMessage reply = service.send("t1", "u1", "第二天交通要多久");
+
+        assertNotNull(reply);
+        assertTrue(reply.getContent().contains("35 分钟"), "回复就是本地技能算出的结果");
+        assertFalse(Boolean.TRUE.equals(reply.getApplied()), "查询类问题不改行程");
+        assertTrue(reply.getResultJson().contains("\"kind\":\"transport\""),
+                "结构化结果要原样落库给前端卡片: " + reply.getResultJson());
+        verify(planServiceClient, never()).chat(anyString(), anyMap());
+        verify(alternativeService, never()).applyEditIntent(anyString(), anyString(), any());
+    }
+
+    @Test
+    @DisplayName("TC-01c 本地技能优先于意图解析：LLM 误判 diagnose 也不影响版本对比")
+    void insightWinsOverMisclassifiedIntent() {
+        when(assistantInsightService.tryAnswer(any(), anyString(), any(), any()))
+                .thenReturn(Map.of(
+                        "kind", "version_compare",
+                        "chat", true,
+                        "reply", "对比 v2 → v3：新增 1、移除 1。"));
+        when(planServiceClient.parseEditIntent(anyString(), anyMap()))
+                .thenReturn(ApiResponse.success(Map.of("action", "diagnose", "day", 1)));
+
+        TripChatMessage reply = service.send("t1", "u1", "对比最近两个版本");
+
+        assertNotNull(reply);
+        assertTrue(reply.getContent().contains("v2 → v3"), "版本问题必须由本地技能回答");
+        assertTrue(reply.getResultJson().contains("\"kind\":\"version_compare\""));
+        verify(planServiceClient, never()).parseEditIntent(anyString(), anyMap());
+        verify(alternativeService, never()).applyEditIntent(anyString(), anyString(), any());
     }
 
     @Test

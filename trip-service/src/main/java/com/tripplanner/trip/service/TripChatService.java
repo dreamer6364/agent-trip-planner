@@ -52,6 +52,7 @@ public class TripChatService {
     private final TripChatMessageRepository chatRepository;
     private final PlanServiceClient planServiceClient;
     private final AlternativeService alternativeService;
+    private final AssistantInsightService assistantInsightService;
     private final JsonUtils jsonUtils;
 
     /**
@@ -82,13 +83,19 @@ public class TripChatService {
         userMsg.setApplied(false);
         chatRepository.insert(userMsg);
 
-        // 2) 解析意图（带上历史：第二轮说「把它删了」才接得上）
-        Map<String, Object> intent = parseIntent(trip, message.trim(), history);
+        // 2) 先问本地确定性技能（v1.49.0）。
+        // 「对比版本」「第二天交通要多久」这类问题有确定答案，交给意图解析/LLM 既慢，
+        // 还可能被误判成 diagnose 或编一个数；版本和活动本来就在 trip-service，
+        // 本地算完直接回。改稿指令通常不带问句特征，tryAnswer 会返回 null，
+        // 再走下面的意图解析与落地，不影响「加景点」「换交通」等操作。
+        Map<String, Object> insight = assistantInsightService.tryAnswer(
+                trip, message.trim(), currentActivities(trip), cityOf(trip));
+        if (insight != null && !insight.isEmpty()) {
+            return insightTurn(tripId, userId, insight);
+        }
 
-        // 2.5) 不是改稿指令 → 交给对话助手聊（v1.44.0 功能 3）
-        // 「你好」「给我推荐一个博物馆」在改稿解析里一定是 action=null。
-        // 以前到这里只能回一句"没能理解这句改稿指令"，抽屉像个只听指令的机器人；
-        // 现在这类话得到一句人话回复（寒暄有人应、求推荐给候选），并且不落版本。
+        // 3) 解析意图（带上历史：第二轮说「把它删了」才接得上）
+        Map<String, Object> intent = parseIntent(trip, message.trim(), history);
         if (intent.get("action") == null) {
             return chatTurn(tripId, userId, trip, message.trim(), history);
         }
@@ -127,6 +134,32 @@ public class TripChatService {
             Object msg = applied.get("message");
             assistant.setErrorMsg(msg == null ? "未能完成这次修改" : String.valueOf(msg));
         }
+        chatRepository.insert(assistant);
+        return assistant;
+    }
+
+    /**
+     * 本地技能轮：版本对比 / 版本列表 / 交通耗时（v1.49.0）。
+     *
+     * <p>这类问题的答案是确定性的，直接由 {@link AssistantInsightService} 算好，
+     * 落一条 {@code applied=false} 的助手消息；结构化结果原样写进 {@code resultJson}，
+     * 前端据此渲染版本对比、交通方式等卡片。与对话轮一样不改行程、不落版本。
+     */
+    private TripChatMessage insightTurn(String tripId, String userId, Map<String, Object> insight) {
+        TripChatMessage assistant = new TripChatMessage();
+        assistant.setTripId(tripId);
+        assistant.setUserId(userId);
+        assistant.setRole("assistant");
+        Map<String, Object> intent = new LinkedHashMap<>();
+        intent.put("action", null);
+        intent.put("kind", insight.get("kind"));
+        assistant.setIntentJson(jsonUtils.toJson(intent));
+        assistant.setResultJson(jsonUtils.toJson(insight));
+        assistant.setApplied(false);
+        Object reply = insight.get("reply");
+        assistant.setContent(reply == null || String.valueOf(reply).isBlank()
+                ? "这次没能算出结果，换个问法再试一次。"
+                : String.valueOf(reply));
         chatRepository.insert(assistant);
         return assistant;
     }

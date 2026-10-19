@@ -11,6 +11,50 @@ TripForge 的所有 Bug 修复都会记录在此文件中。
 
 ---
 
+## [1.49.0] - 2026-10-19
+
+### 修复：版本对比提问被 LLM 误判绕开技能；路线部分估算文案过笼统
+
+**问题描述**
+
+1. 新增「行程助手版本对比」后，运行态发「对比最近两个版本」不一定走本地技能：
+   意图解析（LLM）把它判成 `diagnose`，先答了「哪天最空」，技能根本没轮到。
+2. 两地交通查询「从西湖到灵隐寺怎么走」：部分方式（如骑行）回退估算时，回复开头
+   统一写「地图服务暂时不可用，以下是估算」，把「只有一种方式估算」说成全部不可用。
+
+**原因分析**
+
+1. 分流顺序是「先 LLM 解析意图，action=null 才试技能」。版本对比、交通耗时这类问题
+   本来就带问句特征，容易被 LLM 归到 diagnose/chat；一旦解析出非空 action，技能被跳过。
+2. `routeReply` 只在「全部方式都估算」时走兜底文案，部分估算与全部估算共用了同一句
+   header；此前没有「部分失败」的中间态。
+
+**修复方案**
+
+1. `TripChatService.send` 改为本地技能优先：落库用户消息后先 `tryAnswer`，命中直接落
+   `applied=false` 的 insight 轮；未命中再走 `parseEditIntent`（并删除 action=null 分支里
+   的重复技能调用）。补 `insightWinsOverMisclassifiedIntent` 用例：LLM 判 diagnose 时
+   仍由技能回答、不得调用 parseEditIntent/applyEditIntent。
+2. `routeReply` 计算 `allModesEstimated`；全部估算沿用旧文案，部分估算改为
+   「部分方式地图服务不可用，已标注估算」。补 `pointToPointPartiallyEstimated` 用例。
+
+**验证方式与结果**
+
+| 验证项 | 结果 |
+|--------|------|
+| 定向测试（AssistantInsightServiceTest / TripChatChatTest） | **通过**（技能 9/9） |
+| 后端全仓 `mvn -o test`（7 模块，停服运行） | **1217/1217 通过** |
+| `node scripts/verify-assistant-insights.mjs`（含分流顺序断言） | **14/14 通过** |
+| 运行态冒烟 | 「对比最近两个版本」→ `kind=version_compare`（技能命中）；路线回复出现「部分方式地图服务不可用，已标注估算」 |
+
+**涉及文件**：`trip-service/.../service/TripChatService.java`、
+`trip-service/.../service/AssistantInsightService.java`、
+`trip-service/src/test/.../TripChatChatTest.java`、
+`trip-service/src/test/.../AssistantInsightServiceTest.java`、
+`scripts/verify-assistant-insights.mjs`。
+
+---
+
 ## [1.48.1] - 2026-10-19
 
 ### 修复：助手新增的景点在行程里显示到当天末尾（时间顺序错乱）

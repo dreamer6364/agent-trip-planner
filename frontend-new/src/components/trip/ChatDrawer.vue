@@ -4,6 +4,7 @@ import { useI18n } from 'vue-i18n'
 import { tripApi } from '@/api/trip'
 import type { TripChatMessage } from '@/api/types'
 import { createTaskScope } from '@/utils/taskScope'
+import { formatDurationText } from '@/utils/activity'
 
 /**
  * 规划后对话（v1.41.0 功能 2 起，v1.44.0 功能 3 扩展为对话助手）。
@@ -31,7 +32,7 @@ const emit = defineEmits<{
   applied: []
 }>()
 
-const { t } = useI18n()
+const { t, te } = useI18n()
 
 const scope = createTaskScope()
 onMounted(() => window.addEventListener('keydown', handleEscapeKey))
@@ -171,6 +172,8 @@ const suggestions = [
   '加个咖啡馆',
   '故宫只留 1 小时',
   '太赶了',
+  '对比最近两个版本',
+  '第二天交通要多久',
   '你好',
   '有什么好玩的？',
 ]
@@ -202,6 +205,77 @@ interface FitDecision {
   newName: string
   insertLabel: string
   replaceCandidates: { name: string; label: string }[]
+}
+
+/** 版本对比卡片（v1.49.0）：两版之间新增/移除/调整了什么 */
+interface CompareStop {
+  name: string
+  day: number
+}
+
+interface ChangedStop extends CompareStop {
+  changes: string[]
+}
+
+interface VersionCompare {
+  leftNum: number
+  rightNum: number
+  added: CompareStop[]
+  removed: CompareStop[]
+  changed: ChangedStop[]
+  kept: number
+  leftVisitMin: number
+  rightVisitMin: number
+  leftTravelMin: number
+  rightTravelMin: number
+}
+
+/** 版本列表卡片（v1.49.0） */
+interface VersionBrief {
+  versionNum: number
+  statusText: string
+  createdAt?: string
+  activityCount: number
+  latest: boolean
+}
+
+/** 交通耗时卡片（v1.49.0）：当天/全程的已落库时长，或两地各方式路线 */
+interface TransportLeg {
+  from: string
+  to: string
+  mode?: string
+  modeText?: string
+  durationMin: number
+  distanceKm?: number
+  estimated?: boolean
+}
+
+interface TransportMode {
+  mode: string
+  label?: string
+  durationMin: number
+  distanceKm?: number
+  cost?: number
+  estimated?: boolean
+}
+
+interface TransportDay {
+  day: number
+  travelMin: number
+  activityCount: number
+}
+
+interface TransportInfo {
+  scope: 'day' | 'trip' | 'route'
+  day?: number
+  from?: string
+  to?: string
+  totalMin?: number
+  distanceKm?: number
+  estimated?: boolean
+  legs: TransportLeg[]
+  modes: TransportMode[]
+  days: TransportDay[]
 }
 
 /**
@@ -290,6 +364,175 @@ function fitDecisionOf(msg: TripChatMessage): FitDecision | null {
   } catch {
     return null
   }
+}
+
+function insightResultOf(msg: TripChatMessage): Record<string, unknown> | null {
+  if (msg.role !== 'assistant' || !msg.resultJson) return null
+  try {
+    const parsed = JSON.parse(msg.resultJson) as unknown
+    return parsed && typeof parsed === 'object' ? parsed as Record<string, unknown> : null
+  } catch {
+    return null
+  }
+}
+
+function recordAt(source: Record<string, unknown>, key: string): Record<string, unknown> | null {
+  const value = source[key]
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : null
+}
+
+function numberAt(source: Record<string, unknown>, key: string, fallback = 0): number {
+  const value = source[key]
+  return typeof value === 'number' && Number.isFinite(value) ? value : fallback
+}
+
+function textAt(source: Record<string, unknown>, key: string, fallback = ''): string {
+  const value = source[key]
+  return value == null ? fallback : String(value)
+}
+
+function stopsOf(value: unknown): CompareStop[] {
+  if (!Array.isArray(value)) return []
+  return value
+    .filter((v): v is Record<string, unknown> => !!v && typeof v === 'object')
+    .map((v) => ({ name: textAt(v, 'name'), day: numberAt(v, 'day', 1) }))
+    .filter((v) => v.name.length > 0)
+}
+
+function changedStopsOf(value: unknown): ChangedStop[] {
+  if (!Array.isArray(value)) return []
+  return value
+    .filter((v): v is Record<string, unknown> => !!v && typeof v === 'object')
+    .map((v) => ({
+      name: textAt(v, 'name'),
+      day: numberAt(v, 'day', 1),
+      changes: Array.isArray(v.changes) ? v.changes.map((c) => String(c)) : [],
+    }))
+    .filter((v) => v.name.length > 0)
+}
+
+/** 版本对比卡片：只在 canCompare=true 的版本对比轮出现 */
+function versionCompareOf(msg: TripChatMessage): VersionCompare | null {
+  const data = insightResultOf(msg)
+  if (!data || data.kind !== 'version_compare' || data.canCompare !== true) return null
+  const summary = recordAt(data, 'summary') ?? {}
+  return {
+    leftNum: numberAt(data, 'leftVersionNum'),
+    rightNum: numberAt(data, 'rightVersionNum'),
+    added: stopsOf(data.added),
+    removed: stopsOf(data.removed),
+    changed: changedStopsOf(data.changed),
+    kept: numberAt(summary, 'kept'),
+    leftVisitMin: numberAt(summary, 'leftVisitMin'),
+    rightVisitMin: numberAt(summary, 'rightVisitMin'),
+    leftTravelMin: numberAt(summary, 'leftTravelMin'),
+    rightTravelMin: numberAt(summary, 'rightTravelMin'),
+  }
+}
+
+/** 版本列表卡片：列出 vN、状态、时间、活动数 */
+function versionListOf(msg: TripChatMessage): VersionBrief[] {
+  const data = insightResultOf(msg)
+  if (!data || data.kind !== 'version_list' || !Array.isArray(data.versions)) return []
+  return data.versions
+    .filter((v): v is Record<string, unknown> => !!v && typeof v === 'object')
+    .map((v) => ({
+      versionNum: numberAt(v, 'versionNum'),
+      statusText: textAt(v, 'statusText'),
+      createdAt: v.createdAt == null ? undefined : String(v.createdAt),
+      activityCount: numberAt(v, 'activityCount'),
+      latest: v.latest === true,
+    }))
+    .filter((v) => v.versionNum > 0)
+}
+
+/** 交通耗时卡片：当天/全程读已落库时长，两地读各方式路线 */
+function transportOf(msg: TripChatMessage): TransportInfo | null {
+  const data = insightResultOf(msg)
+  if (!data || data.kind !== 'transport') return null
+  const raw = recordAt(data, 'transport')
+  if (!raw) return null
+  const scope = textAt(raw, 'scope')
+  if (scope !== 'day' && scope !== 'trip' && scope !== 'route') return null
+
+  const legs = Array.isArray(raw.legs)
+    ? raw.legs
+        .filter((v): v is Record<string, unknown> => !!v && typeof v === 'object')
+        .map((v) => ({
+          from: textAt(v, 'from'),
+          to: textAt(v, 'to'),
+          mode: v.mode == null ? undefined : String(v.mode),
+          modeText: v.modeText == null ? undefined : String(v.modeText),
+          durationMin: numberAt(v, 'durationMin'),
+          distanceKm: typeof v.distanceKm === 'number' ? v.distanceKm : undefined,
+          estimated: v.estimated === true,
+        }))
+        .filter((v) => v.from.length > 0 && v.to.length > 0)
+    : []
+
+  const modes = Array.isArray(raw.modes)
+    ? raw.modes
+        .filter((v): v is Record<string, unknown> => !!v && typeof v === 'object')
+        .map((v) => ({
+          mode: textAt(v, 'mode'),
+          label: v.label == null ? undefined : String(v.label),
+          durationMin: numberAt(v, 'durationMin'),
+          distanceKm: typeof v.distanceKm === 'number' ? v.distanceKm : undefined,
+          cost: typeof v.cost === 'number' ? v.cost : undefined,
+          estimated: v.estimated === true,
+        }))
+        .filter((v) => v.mode.length > 0 && v.durationMin > 0)
+    : []
+
+  const days = Array.isArray(raw.days)
+    ? raw.days
+        .filter((v): v is Record<string, unknown> => !!v && typeof v === 'object')
+        .map((v) => ({
+          day: numberAt(v, 'day', 1),
+          travelMin: numberAt(v, 'travelMin'),
+          activityCount: numberAt(v, 'activityCount'),
+        }))
+    : []
+
+  return {
+    scope,
+    day: typeof raw.day === 'number' ? raw.day : undefined,
+    from: raw.from == null ? undefined : String(raw.from),
+    to: raw.to == null ? undefined : String(raw.to),
+    totalMin: numberAt(raw, 'totalMin'),
+    distanceKm: typeof raw.distanceKm === 'number' ? raw.distanceKm : undefined,
+    estimated: raw.estimated === true,
+    legs,
+    modes,
+    days,
+  }
+}
+
+function modeLabel(mode?: string, fallback?: string): string {
+  if (!mode) return fallback ?? ''
+  const key = `transport.${mode}`
+  return te(key) ? t(key) : (fallback ?? mode)
+}
+
+function scopeLabel(info: TransportInfo | null): string {
+  if (!info) return ''
+  if (info.scope === 'route') {
+    return t('chat.insight.routeScope', { from: info.from ?? '', to: info.to ?? '' })
+  }
+  if (info.scope === 'day') {
+    return t('chat.insight.dayShort', { day: info.day ?? 1 })
+  }
+  return t('chat.insight.tripScope')
+}
+
+function dayLabel(day: number): string {
+  return t('chat.insight.dayShort', { day })
+}
+
+function joinChanges(changes: string[]): string {
+  return changes.join(t('chat.insight.sep'))
 }
 
 /** 正在落地的那条消息 id：同一批卡片只让点一次，连点不会并发请求 */
@@ -591,6 +834,164 @@ async function chooseFit(msg: TripChatMessage, pick: {
                         {{ fitDecisionOf(msg)?.insertLabel }}
                       </span>
                     </button>
+                  </div>
+                  <!-- 版本对比卡片：两版之间新增/移除/调整了什么（v1.49.0） -->
+                  <div
+                    v-if="msg.role === 'assistant' && versionCompareOf(msg)"
+                    class="mt-2 rounded-xl border border-surface-200 bg-white px-3 py-2.5 text-xs dark:border-surface-600 dark:bg-surface-700"
+                  >
+                    <p class="font-semibold text-surface-900 dark:text-white">
+                      {{ t('chat.insight.compareTitle') }} · v{{ versionCompareOf(msg)?.leftNum }} → v{{ versionCompareOf(msg)?.rightNum }}
+                    </p>
+                    <div class="mt-2 flex flex-wrap gap-1.5">
+                      <span class="rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300">
+                        {{ t('compare.status.added') }} {{ versionCompareOf(msg)?.added.length }}
+                      </span>
+                      <span class="rounded-full bg-rose-50 px-2 py-0.5 text-[11px] font-medium text-rose-700 dark:bg-rose-900/30 dark:text-rose-300">
+                        {{ t('compare.status.removed') }} {{ versionCompareOf(msg)?.removed.length }}
+                      </span>
+                      <span class="rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-700 dark:bg-amber-900/30 dark:text-amber-300">
+                        {{ t('compare.status.changed') }} {{ versionCompareOf(msg)?.changed.length }}
+                      </span>
+                      <span class="rounded-full bg-surface-100 px-2 py-0.5 text-[11px] font-medium text-surface-600 dark:bg-surface-600 dark:text-surface-300">
+                        {{ t('compare.status.kept') }} {{ versionCompareOf(msg)?.kept }}
+                      </span>
+                    </div>
+                    <ul
+                      v-if="(versionCompareOf(msg)?.added.length ?? 0) + (versionCompareOf(msg)?.removed.length ?? 0) > 0"
+                      class="mt-2 space-y-0.5"
+                    >
+                      <li
+                        v-for="a in (versionCompareOf(msg)?.added ?? [])"
+                        :key="`add-${a.name}`"
+                        class="text-emerald-700 dark:text-emerald-300"
+                      >
+                        {{ t('compare.status.added') }} {{ a.name }} · {{ dayLabel(a.day) }}
+                      </li>
+                      <li
+                        v-for="r in (versionCompareOf(msg)?.removed ?? [])"
+                        :key="`remove-${r.name}`"
+                        class="text-rose-700 dark:text-rose-300"
+                      >
+                        {{ t('compare.status.removed') }} {{ r.name }} · {{ dayLabel(r.day) }}
+                      </li>
+                    </ul>
+                    <ul v-if="(versionCompareOf(msg)?.changed.length ?? 0) > 0" class="mt-1.5 space-y-0.5">
+                      <li
+                        v-for="c in (versionCompareOf(msg)?.changed ?? [])"
+                        :key="`change-${c.name}`"
+                        class="text-amber-700 dark:text-amber-300"
+                      >
+                        {{ t('compare.status.changed') }} {{ c.name }} · {{ dayLabel(c.day) }}
+                        <template v-if="c.changes.length"> · {{ joinChanges(c.changes) }}</template>
+                      </li>
+                    </ul>
+                    <p class="mt-2 text-[11px] text-surface-500 dark:text-surface-400">
+                      {{ t('compare.stats.visit') }} {{ formatDurationText(versionCompareOf(msg)?.leftVisitMin) }}
+                      → {{ formatDurationText(versionCompareOf(msg)?.rightVisitMin) }}
+                      · {{ t('compare.stats.transit') }} {{ formatDurationText(versionCompareOf(msg)?.leftTravelMin) }}
+                      → {{ formatDurationText(versionCompareOf(msg)?.rightTravelMin) }}
+                    </p>
+                    <p class="mt-1 text-[11px] text-surface-400 dark:text-surface-500">
+                      {{ t('chat.insight.compareHint') }}
+                    </p>
+                  </div>
+                  <!-- 版本列表卡片（v1.49.0） -->
+                  <div
+                    v-if="msg.role === 'assistant' && versionListOf(msg).length > 0"
+                    class="mt-2 rounded-xl border border-surface-200 bg-white px-3 py-2.5 text-xs dark:border-surface-600 dark:bg-surface-700"
+                  >
+                    <p class="font-semibold text-surface-900 dark:text-white">
+                      {{ t('chat.insight.versionListTitle') }}
+                    </p>
+                    <ul class="mt-2 space-y-1">
+                      <li
+                        v-for="v in versionListOf(msg)"
+                        :key="v.versionNum"
+                        class="flex items-start justify-between gap-2"
+                      >
+                        <span class="font-semibold text-surface-900 dark:text-white">
+                          v{{ v.versionNum }}
+                          <span
+                            v-if="v.latest"
+                            class="ml-1 rounded bg-brand-50 px-1 py-0.5 text-[10px] font-medium text-brand-700 dark:bg-brand-900/30 dark:text-brand-300"
+                          >{{ t('chat.insight.latest') }}</span>
+                        </span>
+                        <span class="text-right text-surface-500 dark:text-surface-400">
+                          {{ v.statusText }} · {{ t('chat.insight.itemCount', { count: v.activityCount }) }}
+                          <template v-if="v.createdAt"> · {{ v.createdAt }}</template>
+                        </span>
+                      </li>
+                    </ul>
+                    <p
+                      v-if="versionListOf(msg).length >= 2"
+                      class="mt-2 text-[11px] text-surface-400 dark:text-surface-500"
+                    >
+                      {{ t('chat.insight.listHint', {
+                        left: versionListOf(msg)[1].versionNum,
+                        right: versionListOf(msg)[0].versionNum,
+                      }) }}
+                    </p>
+                  </div>
+                  <!-- 交通耗时卡片：当天/全程读已落库时长，两地读各方式路线（v1.49.0） -->
+                  <div
+                    v-if="msg.role === 'assistant' && transportOf(msg)"
+                    class="mt-2 rounded-xl border border-surface-200 bg-white px-3 py-2.5 text-xs dark:border-surface-600 dark:bg-surface-700"
+                  >
+                    <p class="font-semibold text-surface-900 dark:text-white">
+                      {{ t('chat.insight.transportTitle') }} · {{ scopeLabel(transportOf(msg)) }}
+                    </p>
+                    <ul v-if="transportOf(msg)?.scope === 'route'" class="mt-2 space-y-1">
+                      <li
+                        v-for="m in (transportOf(msg)?.modes ?? [])"
+                        :key="m.mode"
+                        class="flex items-center justify-between gap-2"
+                      >
+                        <span class="font-medium text-surface-800 dark:text-surface-100">
+                          {{ modeLabel(m.mode, m.label) }}
+                        </span>
+                        <span class="text-surface-500 dark:text-surface-400">
+                          {{ formatDurationText(m.durationMin) }}
+                          <template v-if="m.distanceKm"> · {{ m.distanceKm }} km</template>
+                          <template v-if="m.cost"> · ¥{{ m.cost }}</template>
+                          <template v-if="m.estimated"> · {{ t('chat.insight.estimated') }}</template>
+                        </span>
+                      </li>
+                    </ul>
+                    <template v-else>
+                      <p class="mt-1.5 text-surface-700 dark:text-surface-200">
+                        <span class="font-medium">
+                          {{ t('chat.insight.total') }} {{ formatDurationText(transportOf(msg)?.totalMin) }}
+                        </span>
+                        <span v-if="(transportOf(msg)?.distanceKm ?? 0) > 0" class="text-surface-500 dark:text-surface-400">
+                          · {{ transportOf(msg)?.distanceKm }} km
+                        </span>
+                        <span v-if="transportOf(msg)?.estimated" class="text-amber-600 dark:text-amber-300">
+                          · {{ t('chat.insight.estimated') }}
+                        </span>
+                      </p>
+                      <ul
+                        v-if="(transportOf(msg)?.legs.length ?? 0) > 0"
+                        class="mt-1.5 space-y-0.5 text-surface-500 dark:text-surface-400"
+                      >
+                        <li v-for="leg in (transportOf(msg)?.legs ?? [])" :key="`${leg.from}-${leg.to}`">
+                          {{ leg.from }} → {{ leg.to }} · {{ modeLabel(leg.mode, leg.modeText) }}
+                          {{ formatDurationText(leg.durationMin) }}
+                        </li>
+                      </ul>
+                      <ul
+                        v-else-if="(transportOf(msg)?.days.length ?? 0) > 0"
+                        class="mt-1.5 space-y-0.5 text-surface-500 dark:text-surface-400"
+                      >
+                        <li v-for="d in (transportOf(msg)?.days ?? [])" :key="d.day">
+                          {{ dayLabel(d.day) }} · {{ t('compare.stats.transit') }}
+                          {{ formatDurationText(d.travelMin) }} · {{ t('chat.insight.itemCount', { count: d.activityCount }) }}
+                        </li>
+                      </ul>
+                      <p v-else class="mt-1.5 text-surface-400 dark:text-surface-500">
+                        {{ t('chat.insight.noLegs') }}
+                      </p>
+                    </template>
                   </div>
                   <!-- 落地结果：让用户一眼看出这次改成功了没有 -->
                   <p

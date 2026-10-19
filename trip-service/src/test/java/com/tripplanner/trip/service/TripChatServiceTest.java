@@ -62,6 +62,8 @@ class TripChatServiceTest {
     private PlanServiceClient planServiceClient;
     @Mock
     private AlternativeService alternativeService;
+    @Mock
+    private AssistantInsightService assistantInsightService;
 
     private TripChatService service;
 
@@ -71,7 +73,7 @@ class TripChatServiceTest {
                 .registerModule(new JavaTimeModule())
                 .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
         service = new TripChatService(tripRepository, versionRepository, chatRepository,
-                planServiceClient, alternativeService, new JsonUtils(mapper));
+                planServiceClient, alternativeService, assistantInsightService, new JsonUtils(mapper));
         when(tripRepository.selectById("t1")).thenReturn(trip());
         when(versionRepository.findById("v1")).thenReturn(version());
         when(alternativeService.applyEditIntent(anyString(), anyString(), any()))

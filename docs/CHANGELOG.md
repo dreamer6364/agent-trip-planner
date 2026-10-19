@@ -11,6 +11,53 @@ TripForge 的所有重要变更都会记录在此文件中。
 
 ---
 
+## [1.49.0] - 2026-10-19
+
+### 功能：行程助手支持版本对比、版本列表与交通耗时问答
+
+「行程助手」过去只能改稿和闲聊，问「对比最近两个版本」「第二天交通要多久」会被送进
+LLM 对话，答案不可核对，还可能被意图解析误判成 `diagnose`。这轮在 trip-service 增加
+确定性技能 `AssistantInsightService`（本地规则，不调 LLM），并把分流改成「本地技能优先」：
+
+- **分流顺序**：`TripChatService.send` 落库用户消息后先调
+  `assistantInsightService.tryAnswer(trip, message, currentActivities, cityOf)`；
+  命中即落一条 `applied=false` 的助手消息（`intentJson={action:null,kind}`，结构化结果
+  原样写 `resultJson`）并直接返回；未命中才走 `parseEditIntent`，不影响原有改稿/闲聊链路。
+- **版本对比**：默认取最近两个有活动内容的版本；支持 `v2`、`版本2`、`第二版`（含中文数字）、
+  单版本引用（与相邻版对比）与两版引用；按名称匹配、餐段 slot（早/午/晚/下午茶/夜宵）兜底；
+  输出新增/移除/调整/不变、游览与交通分钟差、按天统计；结构化 added/removed/changed/days。
+- **版本列表**：`有哪些版本`/`版本历史` 输出 vN、状态、创建时间、活动数、最新标记，
+  并给出「对比 vN 和 vM」引导。
+- **交通耗时**：第 N 天只统计相邻活动之间已落库的 `travel_duration_min`（当天最后一项的
+  travel 不计入）；缺时长且有经纬度时按 Haversine ×1.35 估算并标注「估算」；
+  全程只读落库并给出逐天分解；两地按打车/开车→drive、地铁/公交→transit、步行→walk、
+  骑行→bike，未指定方式则 4 种全算，transit 透传 city。
+- **前端**：`ChatDrawer` 解析 `resultJson` 渲染版本对比、版本列表、交通耗时三类卡片
+  （复用 `formatDurationText`）；试说法新增「对比最近两个版本」「第二天交通要多久」；
+  i18n 新增 `chat.insight`（中英各 14 键）。
+- 随功能修掉两处问题（详见 `docs/BUGFIX.md` 1.49.0）：LLM 误判绕过技能、路线部分估算文案。
+
+**涉及文件**：`trip-service/.../service/AssistantInsightService.java`（新增）、
+`trip-service/.../service/TripChatService.java`；
+测试：`AssistantInsightServiceTest`（新增，9 项）、`TripChatChatTest`（+2 项分流/误判）、
+`TripChatDiagnosisTest`/`TripChatFitDecisionTest`/`TripChatNeedChoiceTest`/`TripChatServiceTest`（注入新依赖）；
+前端 `components/trip/ChatDrawer.vue`、`i18n/{zh-CN,en-US}.json`；
+`scripts/verify-assistant-insights.mjs`（新增，14 项）。
+
+**验证方式与结果**
+
+| 验证项 | 结果 |
+|--------|------|
+| 后端全仓 `mvn -o test`（7 模块，停服运行） | **1217/1217 通过**（common 228/auth 106/trip 273/plan 320/worker 100/notification 83/gateway 107），BUILD SUCCESS |
+| 定向测试 `AssistantInsightServiceTest` / `TripChatChatTest` | **通过**（技能 9/9） |
+| `node scripts/verify-assistant-insights.mjs` | **14/14 通过** |
+| `npm run typecheck` + `npm run build`（vue-tsc + vite） | 通过（299 模块） |
+| robocopy dist → gateway static `/MIR` | exit=3（成功） |
+| 后端重打包 + 重启（`start-all.ps1`） | BUILD SUCCESS，6 服务 health 全 UP |
+| 运行态冒烟（gateway 8086，真实行程 v1–v4） | 「对比最近两个版本」→ `version_compare`（v3→v4，调整 2/不变 3）；「有哪些版本」→ `version_list`（4 版）；「第二天交通要多久」→ 1 段 30 分钟/13.5 km；「从西湖到灵隐寺怎么走」→ 4 种方式，骑行估算并提示「部分方式地图服务不可用，已标注估算」 |
+
+---
+
 ## [1.48.0] - 2026-10-19
 
 ### 功能：加景点按当天空闲落位；放不下时先问「替换 or 仍要放入」

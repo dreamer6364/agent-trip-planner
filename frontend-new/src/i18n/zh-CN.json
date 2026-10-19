@@ -594,6 +594,22 @@
     "picking": "安排中…",
     "pickSuggestion": "挑一条建议，我直接改：",
     "fitAsk": "这天放不下了，怎么处理？",
+    "insight": {
+      "compareTitle": "版本对比",
+      "versionListTitle": "版本记录",
+      "transportTitle": "交通耗时",
+      "dayShort": "第{day}天",
+      "tripScope": "全程",
+      "routeScope": "{from} → {to}",
+      "itemCount": "{count} 项",
+      "latest": "最新",
+      "total": "合计",
+      "estimated": "估算",
+      "noLegs": "暂无交通记录",
+      "sep": "、",
+      "compareHint": "想看更细的对比，可以在「对比」页签里选版本。",
+      "listHint": "想看差异，可以说「对比 v{left} 和 v{right}」。"
+    },
     "backToBottom": "回到底部"
   },
   "tripDetail": {

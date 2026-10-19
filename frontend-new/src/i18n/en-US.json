@@ -594,6 +594,22 @@
     "picking": "Arranging…",
     "pickSuggestion": "Pick a suggestion and I'll apply it:",
     "fitAsk": "That day is full — replace something or keep it?",
+    "insight": {
+      "compareTitle": "Version comparison",
+      "versionListTitle": "Version history",
+      "transportTitle": "Travel time",
+      "dayShort": "Day {day}",
+      "tripScope": "Whole trip",
+      "routeScope": "{from} → {to}",
+      "itemCount": "{count} items",
+      "latest": "Latest",
+      "total": "Total",
+      "estimated": "estimated",
+      "noLegs": "No travel time recorded",
+      "sep": ", ",
+      "compareHint": "For a side-by-side view, pick versions in the Compare tab.",
+      "listHint": "Say “compare v{left} and v{right}” to see the differences."
+    },
     "backToBottom": "Back to bottom"
   },
   "tripDetail": {
