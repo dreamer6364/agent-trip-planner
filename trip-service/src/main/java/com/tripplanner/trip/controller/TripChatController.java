@@ -3,6 +3,7 @@ package com.tripplanner.trip.controller;
 import com.tripplanner.common.annotation.RequirePermission;
 import com.tripplanner.common.response.ApiResponse;
 import com.tripplanner.common.security.JwtAuthenticationToken;
+import com.tripplanner.trip.dto.request.FitChoiceRequest;
 import com.tripplanner.trip.dto.request.PlaceChoiceRequest;
 import com.tripplanner.trip.dto.request.SuggestionPickRequest;
 import com.tripplanner.trip.dto.request.TripChatSendRequest;
@@ -91,6 +92,28 @@ public class TripChatController {
         log.info("收到诊断建议选择: tripId={}, messageId={}, suggestionId={}",
                 tripId, messageId, request.getSuggestionId());
         TripChatMessage reply = chatService.applySuggestion(tripId, auth.getUserId(), messageId, request);
+        return ResponseEntity.ok(ApiResponse.success(reply));
+    }
+
+    /**
+     * 对"当天放不下"的询问做出选择（v1.48.0）。
+     *
+     * <p>加景点时当天没有空档、末尾也接不上，助手回复会带 {@code dayFit}
+     * （可替换候选 + 仍要放入的落点预告）。用户在这里二选一：
+     * 替换某个安排，或仍要放入并接受顺延。{@code messageId} 就是那条询问回复。
+     */
+    @Operation(summary = "处理放不下的选择", description = "替换一个已有安排，或仍要放入当天末尾（如实告知顺延）")
+    @PostMapping("/{tripId}/chat/{messageId}/fit-choice")
+    @RequirePermission(value = "trip:write", resourceId = "#tripId")
+    public ResponseEntity<ApiResponse<TripChatMessage>> fitChoice(
+            @AuthenticationPrincipal JwtAuthenticationToken auth,
+            @PathVariable String tripId,
+            @PathVariable String messageId,
+            @RequestBody FitChoiceRequest request
+    ) {
+        log.info("收到放不下的选择: tripId={}, messageId={}, choice={}, target={}",
+                tripId, messageId, request.getChoice(), request.getTargetName());
+        TripChatMessage reply = chatService.fitChoice(tripId, auth.getUserId(), messageId, request);
         return ResponseEntity.ok(ApiResponse.success(reply));
     }
 

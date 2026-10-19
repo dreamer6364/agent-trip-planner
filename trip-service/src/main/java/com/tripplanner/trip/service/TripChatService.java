@@ -5,6 +5,7 @@ import com.tripplanner.common.util.CityOwnershipUtils;
 import com.tripplanner.common.util.DayLoadRules;
 import com.tripplanner.common.util.JsonUtils;
 import com.tripplanner.trip.client.PlanServiceClient;
+import com.tripplanner.trip.dto.request.FitChoiceRequest;
 import com.tripplanner.trip.dto.request.ItineraryEditCommand;
 import com.tripplanner.trip.dto.request.PlaceChoiceRequest;
 import com.tripplanner.trip.dto.request.SuggestionPickRequest;
@@ -310,6 +311,196 @@ public class TripChatService {
     }
 
     /**
+     * 用户对"放不下"的询问做了决定：替换一个安排，或仍要放入（v1.48.0）。
+     *
+     * <p>与 2A/2B 的点选是同一个套路：回读那条助手消息里存的 {@code dayFit}
+     * （当时算出的天数、地点名、时长、坐标、候选），把用户的选择补进去再落地。
+     * 替换目标<b>必须命中服务端存下的候选</b> —— 不让客户端自由传目标名，
+     * 就没有"拿一个早就算错的名字去换"的空间。
+     *
+     * <p>「仍要放入」把 {@code force=true} 交给落地侧：跳过装不下的拦截，
+     * 放进当天末尾、时间顺延；回复里如实告知会排到几点（超了舒适上限也要说）。
+     *
+     * @return 本轮助手消息
+     */
+    public TripChatMessage fitChoice(String tripId, String userId, String messageId,
+                                     FitChoiceRequest pick) {
+        if (pick == null || pick.getChoice() == null || pick.getChoice().isBlank()) {
+            throw new IllegalArgumentException("要选一种处理方式");
+        }
+        String choice = pick.getChoice().trim();
+        if (!"replace".equals(choice) && !"insert".equals(choice)) {
+            throw new IllegalArgumentException("不认识的处理方式: " + choice);
+        }
+        TripChatMessage pending = chatRepository.selectById(messageId);
+        if (pending == null || !tripId.equals(pending.getTripId())) {
+            throw new IllegalArgumentException("找不到对应的对话");
+        }
+        if (!"assistant".equals(pending.getRole())) {
+            throw new IllegalArgumentException("只能在待处理的回复上做选择");
+        }
+        Map<String, Object> dayFit = dayFitOf(pending);
+        if (dayFit == null) {
+            throw new IllegalArgumentException("这条回复不需要选择替换还是放入");
+        }
+        String newName = str(dayFit.get("newName"));
+        Integer day = intOf(dayFit.get("day"));
+        Integer duration = intOf(dayFit.get("durationMin"));
+
+        ItineraryEditCommand cmd = new ItineraryEditCommand();
+        Map<String, Object> storeIntent = new LinkedHashMap<>();
+        storeIntent.put("newName", newName);
+        storeIntent.put("day", day);
+        storeIntent.put("via", "fit-choice");
+        String pickContent;
+        if ("replace".equals(choice)) {
+            // 目标必须是服务端当时算出的候选之一：客户端手里可能的过期/伪造目标一律不认
+            Map<String, Object> candidate = findReplaceCandidate(dayFit, pick.getTargetName());
+            if (candidate == null) {
+                throw new IllegalArgumentException("这个替换对象已经不在候选里，请刷新后重新选择");
+            }
+            cmd.setAction("replace");
+            cmd.setTargetName(str(candidate.get("name")));
+            cmd.setNewName(newName);
+            cmd.setDay(day);
+            cmd.setLat(numOf(dayFit.get("lat")));
+            cmd.setLng(numOf(dayFit.get("lng")));
+            pickContent = "选：" + candidate.get("label");
+            storeIntent.put("action", "replace");
+            storeIntent.put("targetName", candidate.get("name"));
+        } else {
+            cmd.setAction("add");
+            cmd.setNewName(newName);
+            cmd.setDay(day);
+            cmd.setDurationMin(duration);
+            cmd.setLat(numOf(dayFit.get("lat")));
+            cmd.setLng(numOf(dayFit.get("lng")));
+            // 用户明确选了"仍要放入"：跳过装不下的拦截，放末尾并如实告知顺延到几点
+            cmd.setForce(true);
+            Object insertLabel = dayFit.get("insertLabel");
+            pickContent = "选：" + (insertLabel == null ? newName : String.valueOf(insertLabel));
+            storeIntent.put("action", "add");
+        }
+
+        // 1) 记下用户选了什么
+        TripChatMessage pickMsg = new TripChatMessage();
+        pickMsg.setTripId(tripId);
+        pickMsg.setUserId(userId);
+        pickMsg.setRole("user");
+        pickMsg.setContent(pickContent);
+        pickMsg.setApplied(false);
+        chatRepository.insert(pickMsg);
+
+        // 2) 落地
+        Map<String, Object> applied;
+        try {
+            applied = alternativeService.applyEditIntent(tripId, userId, cmd);
+        } catch (Exception e) {
+            log.warn("处理「放不下」的选择失败: tripId={}, choice={}, err={}", tripId, choice, e.toString());
+            applied = new LinkedHashMap<>();
+            applied.put("success", false);
+            applied.put("message", "改稿失败：" + e.getMessage());
+        }
+
+        TripChatMessage assistant = new TripChatMessage();
+        assistant.setTripId(tripId);
+        assistant.setUserId(userId);
+        assistant.setRole("assistant");
+        assistant.setIntentJson(jsonUtils.toJson(storeIntent));
+        assistant.setResultJson(jsonUtils.toJson(applied));
+        boolean ok = Boolean.TRUE.equals(applied.get("success"));
+        assistant.setApplied(ok);
+        assistant.setContent("insert".equals(choice)
+                ? insertReply(storeIntent, applied, ok)
+                : buildReply(storeIntent, applied, ok, false));
+        if (!ok) {
+            Object msg = applied.get("message");
+            assistant.setErrorMsg(msg == null ? "未能完成这次修改" : String.valueOf(msg));
+        }
+        chatRepository.insert(assistant);
+        return assistant;
+    }
+
+    /**
+     * 回读一条助手消息里存的 {@code dayFit}。
+     *
+     * <p>没有 {@code needFitDecision} 标记的一律返回 null 让上层拒绝 ——
+     * 在一条不该做选择的回复上做选择，执行任何改动都是错的。
+     */
+    private Map<String, Object> dayFitOf(TripChatMessage pending) {
+        if (pending.getResultJson() == null || pending.getResultJson().isBlank()) {
+            return null;
+        }
+        try {
+            Map<String, Object> result = jsonUtils.fromJson(pending.getResultJson(), Map.class);
+            if (result == null || !Boolean.TRUE.equals(result.get("needFitDecision"))) {
+                return null;
+            }
+            Object dayFit = result.get("dayFit");
+            if (dayFit instanceof Map<?, ?> m) {
+                @SuppressWarnings("unchecked")
+                Map<String, Object> cast = (Map<String, Object>) m;
+                return cast;
+            }
+            return null;
+        } catch (Exception e) {
+            log.warn("解析 dayFit 失败: err={}", e.toString());
+            return null;
+        }
+    }
+
+    /** 在服务端存下的替换候选里按名字精确命中一条 */
+    private Map<String, Object> findReplaceCandidate(Map<String, Object> dayFit, String name) {
+        if (name == null || name.isBlank()) {
+            return null;
+        }
+        Object list = dayFit.get("replaceCandidates");
+        if (list instanceof List<?> l) {
+            for (Object o : l) {
+                if (o instanceof Map<?, ?> m && name.trim().equals(String.valueOf(m.get("name")))) {
+                    @SuppressWarnings("unchecked")
+                    Map<String, Object> c = (Map<String, Object>) m;
+                    return c;
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * 「仍要放入」的落地回复：在落地摘要之外，如实报告当天排到了几点。
+     *
+     * <p>用户选了"仍要放入"就意味着接受顺延，但接受的前提是知情 ——
+     * 超过 21:00 的舒适上限也要说出来，并给一个"之后可以再让我调整"的台阶。
+     */
+    private static String insertReply(Map<String, Object> intent, Map<String, Object> applied, boolean ok) {
+        if (!ok) {
+            return buildReply(intent, applied, false, false);
+        }
+        Object summary = applied.get("summary");
+        String base = summary == null || String.valueOf(summary).isBlank()
+                ? "已更新行程" : String.valueOf(summary);
+        Object dayEnd = applied.get("dayEnd");
+        if (dayEnd != null && isPastWindow(String.valueOf(dayEnd))) {
+            return base + "。当天会排到 " + dayEnd + "，超过 21:00 的舒适上限，之后可以让我再调整。";
+        }
+        return base + "。";
+    }
+
+    /** HH:mm 是否晚于 21:00（零填充字符串可直接比较） */
+    private static boolean isPastWindow(String clock) {
+        return clock.compareTo("21:00") > 0;
+    }
+
+    private static Integer intOf(Object v) {
+        return v instanceof Number n ? n.intValue() : null;
+    }
+
+    private static Double numOf(Object v) {
+        return v instanceof Number n ? n.doubleValue() : null;
+    }
+
+    /**
      * 点选之后的回复文案。
      *
      * <p>对话点选要多说一句"加在了第几天"：用户只说「推荐一个博物馆」，加到哪天
@@ -321,9 +512,15 @@ public class TripChatService {
             Object summary = applied.get("summary");
             String base = summary == null || String.valueOf(summary).isBlank()
                     ? "已更新行程" : String.valueOf(summary);
-            return pickedDay != null
-                    ? base + "，加在了第 " + pickedDay + " 天（这天安排最松）。"
-                    : base + "。";
+            if (pickedDay == null) {
+                return base + "。";
+            }
+            String dayMark = "第 " + pickedDay + " 天";
+            // v1.48.0 起落地侧摘要自带落点（「新增了 X，放在第 2 天 14:30」），
+            // 那就只补一句为什么挑这天；否则按旧文案"加在了第 N 天"说全
+            return base.contains(dayMark)
+                    ? base + "（这天安排最松）。"
+                    : base + "，加在了" + dayMark + "（这天安排最松）。";
         }
         return buildReply(intent, applied, ok, false);
     }
@@ -683,9 +880,10 @@ public class TripChatService {
         }
         if (message != null && !String.valueOf(message).isBlank()) {
             String m = String.valueOf(message);
-            // needChoice 的 message 本身就是可操作的下一步（「点一个就行」「直接说出名字」），
-            // 再接「换个说法再试试？」会拼成「点一个就行换个说法再试试？」这种病句
-            if (Boolean.TRUE.equals(applied.get("needChoice"))) {
+            // needChoice / needFitDecision 的 message 本身就是可操作的下一步（「点一个就行」
+            // 「可以替换一个安排，或直接仍要放入」），再接「换个说法再试试？」会拼成病句
+            if (Boolean.TRUE.equals(applied.get("needChoice"))
+                    || Boolean.TRUE.equals(applied.get("needFitDecision"))) {
                 return m;
             }
             // 落地侧的原因常常是一个完整的句子（「第 2 天还没有安排任何活动」），

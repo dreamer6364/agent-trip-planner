@@ -11,6 +11,38 @@ TripForge 的所有 Bug 修复都会记录在此文件中。
 
 ---
 
+## [1.48.0] - 2026-10-19
+
+### 修复：点选推荐的回复重复告知落点；verify-chat-edit 契约未跟随 1.47.0 写法
+
+**问题描述**
+
+1. v1.48.0 落地摘要开始自带「放在第 N 天 HH:mm」。对话点选后的 `replyAfterPick` 仍按旧文案
+   追加「，加在了第 N 天（这天安排最松）」，回复会变成「…放在第 2 天 14:30，加在了第 2 天…」。
+2. `scripts/verify-chat-edit.mjs` 的 TaskScope 断言只认 `onUnmounted(() => scope.dispose())`
+   单行写法；1.47.0 为移除 Esc 监听把清理包进了块体，脚本因此误报「卸载时没有释放作用域」。
+
+**原因分析**
+
+1. 摘要格式变更后，回复拼装逻辑仍是「无条件追加落点」。
+2. 契约脚本与实现同步演进时漏更新；清理意图（卸载即 dispose）未变。
+
+**修复方案**
+
+- `replyAfterPick`：先判断 `base.contains(dayMark)` —— 已带落点只补「（这天安排最松）。」，
+  否则保留原「，加在了第 N 天（这天安排最松）。」文案。
+- `verify-chat-edit.mjs`：断言放宽为 `onUnmounted(() => {? scope.dispose()`，同时仍要求
+  注册与清理成对出现（不放宽意图，只兼容块体写法）。
+
+**验证方式**
+
+- `TripChatChatTest` TC-07 断言点选回复含「第 1 天」，10 用例全绿；`TripChatFitDecisionTest`
+  8 用例全绿；定向 49/49、全仓 1206/1206。
+- `verify-chat-edit.mjs` 13/13 通过；`verify-chat.mjs` 14/14、`verify-chat-scroll.mjs` 11/11
+  无回归。
+
+---
+
 ## [1.47.0] - 2026-10-18
 
 ### 修复：行程助手抽屉打开后停在历史顶部，看不到最新消息

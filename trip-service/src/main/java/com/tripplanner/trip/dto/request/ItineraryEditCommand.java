@@ -37,4 +37,13 @@ public class ItineraryEditCommand {
     private Double lat;
 
     private Double lng;
+
+    /**
+     * add：已确认「仍要放入」（v1.48.0）。
+     *
+     * <p>默认 null/false 时，放不下就返回 {@code needFitDecision} 询问用户；
+     * 用户在卡片上明确点了「仍要放入」之后才置 true —— 带着它跳过装不下的拦截，
+     * 放进当天末尾并由上层如实告知会顺延到几点。
+     */
+    private Boolean force;
 }

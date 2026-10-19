@@ -159,7 +159,7 @@ await check('改稿落地后必须刷新行程（否则用户看到的是改之�
 await check('抽屉用了 TaskScope 并在卸载时释放（拦"卸载后写状态/弹 toast"）', () => {
   const drawer = read('components/trip/ChatDrawer.vue')
   assert(/createTaskScope\(\)/.test(drawer), '抽屉没有用 TaskScope')
-  assert(/onUnmounted\(\(\) => scope\.dispose\(\)\)/.test(drawer), '卸载时没有释放作用域')
+  assert(/onUnmounted\(\(\) => \{?\s*scope\.dispose\(\)/.test(drawer), '卸载时没有释放作用域')
   // 发请求必须走 scope.run，直接 await 就是漏了判活
   assert(/scope\.run\(\(\) => tripApi\.sendChatMessage/.test(drawer), '发送请求没有走 scope.run')
   assert(/scope\.run\(\(\) => tripApi\.getChatHistory/.test(drawer), '加载历史没有走 scope.run')

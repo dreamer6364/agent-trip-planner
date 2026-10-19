@@ -11,6 +11,53 @@ TripForge 的所有重要变更都会记录在此文件中。
 
 ---
 
+## [1.48.0] - 2026-10-19
+
+### 功能：加景点按当天空闲落位；放不下时先问「替换 or 仍要放入」
+
+对话加景点过去一律接在当天末尾，明明上午/中午有空档也要排到晚上。这轮把落点判断
+抽成纯规则（`DayFitRules`），并在「一个位置都放不下」时先问用户，而不是硬塞：
+
+- **落位规则**（common-module `DayFitRules`）：窗口 09:00–21:00、换场缓冲 30 分钟、
+  未说时长默认 90 分钟；判定顺序 空天(09:00) → 头段 → 中段最早空档 → 末尾；
+  中段空档按「前项结束 + 真实路程 + 新活动时长 + 缓冲 ≤ 后项开始」计算；末尾必须
+  在 21:00 前结束；时间字段缺失的老数据静默退回接末尾。
+- **放不下时的询问**：返回 `needFitDecision + dayFit`（天数/地名/时长/坐标/当天结束时间/
+  预计结束/候选/「仍要放入」按钮文案），**不落版本、不改任何活动**；候选最多 3 个，
+  餐次/赶路/住宿不参与替换，排序 可选项 → 常规 → 必去（同级短的优先）。
+- **落地侧**：`addByCommand` 先判空档；`force=true`（用户点「仍要放入」）才接末尾、
+  后续顺延；正常落地摘要改为「新增了 X，放在第 N 天 HH:mm」，并返回 day/placedStart/dayEnd。
+- **选择端点**：`POST /api/trips/{tripId}/chat/{messageId}/fit-choice`
+  （`FitChoiceRequest{choice: replace|insert, targetName?}`，trip:write）；服务端回读
+  待处理回复里的 dayFit，替换目标必须在当时存下的候选里；insert 走 force 并如实告知
+  「会排到 HH:mm，超过 21:00 的舒适上限」。
+- **前端**：`tripApi.chooseChatFit`；`ChatDrawer` 渲染决策卡片（替换候选 + 仍要放入），
+  与候选/建议卡片共用 `shouldShowCards`（点过即收起），`fittingId` 防连点，点击走
+  `scope.run`；i18n 新增 `chat.fitAsk`。
+- 测试：新增 `DayFitRulesTest`（9）、`AddFitPlacementTest`（4）、`TripChatFitDecisionTest`（8）；
+  新增契约脚本 `scripts/verify-day-fit.mjs`（19 项）。
+
+**涉及文件**：`common-module/.../util/DayFitRules.java`（新增）及其测试；
+`trip-service`：`AlternativeService`、`TripChatService`、`TripChatController`、
+`ItineraryEditCommand`（+force）、`FitChoiceRequest`（新增）及三份测试；
+前端 `api/trip.ts`、`components/trip/ChatDrawer.vue`、`i18n/{zh-CN,en-US}.json`；
+`scripts/verify-day-fit.mjs`（新增）、`scripts/verify-chat-edit.mjs`（契约兼容 1.47.0 写法）。
+
+**验证方式与结果**
+
+| 验证项 | 结果 |
+|--------|------|
+| 定向测试（DayFitRules/DayLoadRules/AddFitPlacement/EditIntentLanding/TripChatFitDecision/TripChatNeedChoice/TripChatChat/VagueNameGate） | **49/49 通过** |
+| 后端全仓 `mvn -o test`（7 模块） | **1206/1206 通过，BUILD SUCCESS** |
+| `node scripts/verify-day-fit.mjs` | **19/19 通过** |
+| 回归：`verify-chat-edit` / `verify-chat` / `verify-chat-scroll` / `verify-task-disposal` / `verify-chat-recommend` | 13/13、14/14、11/11、25/25、21/21 |
+| `npm run build`（vue-tsc + vite） | 通过 |
+| robocopy dist → gateway static `/MIR` | exit=3（成功） |
+| 后端重打包 + 重启（`start-all.ps1 -Action restart -Build`） | BUILD SUCCESS，6 服务 health 全 UP |
+| 运行态产物核对 | gateway 已托管 `trip-CGJ_P74N.js`，内含 `/fit-choice` 路径（curl 实测 200） |
+
+---
+
 ## [1.47.0] - 2026-10-18
 
 ### 优化：行程助手抽屉体验 —— 打开定位最新消息、Esc 关闭、自动聚焦、回到底部

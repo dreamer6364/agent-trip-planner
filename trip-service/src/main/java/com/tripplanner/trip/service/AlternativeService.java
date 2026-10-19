@@ -4,6 +4,7 @@ import com.tripplanner.common.exception.BizException;
 import com.tripplanner.common.model.ActivityAlternative;
 import com.tripplanner.common.response.ApiResponse;
 import com.tripplanner.common.security.AccessGuards;
+import com.tripplanner.common.util.DayFitRules;
 import com.tripplanner.common.util.DayLoadRules;
 import com.tripplanner.common.util.GeoUtils;
 import com.tripplanner.common.util.JsonUtils;
@@ -819,6 +820,20 @@ public class AlternativeService {
                 "删除景点: " + nameOf(removed), "去掉了 " + nameOf(removed));
     }
 
+    /**
+     * 新增活动：先判断当天放不放得下（v1.48.0）。
+     *
+     * <p>以前一律接在当天最后一项之后 —— 那天上午空着也接末尾、接完排到 22:30 也照接，
+     * 用户看到的就是"改出来的行程不合理"。现在由 {@link DayFitRules} 算出落点：
+     * <ul>
+     *   <li>有空档 → 放进空档（新增活动的开始时间就是空档开头）</li>
+     *   <li>只剩末尾接得上 → 接末尾（与旧行为一致）</li>
+     *   <li>一个位置都没有 → <b>不落地</b>，返回 {@code needFitDecision} +
+     *       {@code dayFit}（可替换候选 / 放入后会排到的时间），由编排层抛给用户选</li>
+     * </ul>
+     * 用户明确选了「仍要放入」（{@code cmd.force=true}）才跳过拦截放末尾 ——
+     * 这是用户自己拍的板，编排层会如实告知顺延到几点。
+     */
     private Map<String, Object> addByCommand(Trip trip, TripVersion currentVersion,
                                              List<Map<String, Object>> activities,
                                              ItineraryEditCommand cmd, String city) {
@@ -826,7 +841,20 @@ public class AlternativeService {
             return fail(trip.getId(), "新增需要说清加什么，例如「加个咖啡馆」");
         }
         int day = cmd.getDay() != null ? cmd.getDay() : lastDayOf(activities);
-        int insertAt = lastIndexOfDay(activities, day) + 1;
+        int duration = cmd.getDurationMin() != null && cmd.getDurationMin() > 0
+                ? cmd.getDurationMin() : DayFitRules.DEFAULT_DURATION_MIN;
+        boolean force = Boolean.TRUE.equals(cmd.getForce());
+
+        // 落点判定：用户已拍板「仍要放入」就不判了，直接按旧口径接末尾
+        List<Map<String, Object>> dayActs = DayLoadRules.ofDay(activities, day);
+        Map<String, Object> fit = DayFitRules.evaluate(dayActs, duration);
+        if (!force && !Boolean.TRUE.equals(fit.get("fits"))) {
+            return fitDecision(trip, cmd, day, duration, fit);
+        }
+        int position = force ? dayActs.size() : ((Number) fit.get("position")).intValue();
+        String start = force ? nextStartAfter(activities, day) : String.valueOf(fit.get("start"));
+        int insertAt = dayInsertIndex(activities, day, position);
+
         Map<String, Object> created = new LinkedHashMap<>();
         created.put("id", "act-" + UUID.randomUUID().toString().replace("-", "").substring(0, 12));
         created.put("seq", maxSeq(activities) + 1);
@@ -836,8 +864,7 @@ public class AlternativeService {
         created.put("activity_type", "visit");
         created.put("activityType", "visit");
         created.put("priority", "must"); // 用户点名要加的，等同必去
-        created.put("duration_min", cmd.getDurationMin() != null && cmd.getDurationMin() > 0
-                ? cmd.getDurationMin() : 90);
+        created.put("duration_min", duration);
         created.put("day", day);
         created.put("status", "scheduled");
         created.put("notes", "游览" + cmd.getNewName());
@@ -846,13 +873,55 @@ public class AlternativeService {
             created.put("lat", cmd.getLat());
             created.put("lng", cmd.getLng());
         }
-        created.put("scheduled_start", nextStartAfter(activities, day));
+        created.put("scheduled_start", start);
 
         activities.add(insertAt, created);
+        // 邻接段重算后 resequence 会把实际路程补上：空档放不下真实路程时只顺延新活动本身，
+        // 空档放得下时后续安排原样不动 —— 这两种结果都是对的
         recomputeAdjacentTravel(activities, insertAt, city);
         resequenceDayByTravel(activities, insertAt);
-        return commitVersion(trip, currentVersion, activities,
-                "新增景点: " + cmd.getNewName(), "新增了 " + cmd.getNewName());
+
+        String placedStart = created.get("scheduled_start") == null
+                ? start : String.valueOf(created.get("scheduled_start"));
+        Map<String, Object> result = commitVersion(trip, currentVersion, activities,
+                "新增景点: " + cmd.getNewName(),
+                // 摘要带上落点：用户能直接看见"放在了哪天几点"，而不是只看见"新增了 X"
+                "新增了 " + cmd.getNewName() + "，放在第 " + day + " 天 " + placedStart);
+        result.put("day", day);
+        result.put("placedStart", placedStart);
+        result.put("dayEnd", dayEndClock(activities, day));
+        return result;
+    }
+
+    /**
+     * 放不下时的询问结果：<b>不落版本、不改任何活动</b>（v1.48.0）。
+     *
+     * <p>{@code dayFit} 里必须带齐重新落地需要的全部信息：新地点名、时长、天次、坐标
+     * （点选路径的意图里没有坐标），以及给前端渲染卡片用的候选与按钮文案。
+     * 用户点选后由编排层据此合成指令再走一次落地。
+     */
+    private static Map<String, Object> fitDecision(Trip trip, ItineraryEditCommand cmd, int day,
+                                                   int duration, Map<String, Object> fit) {
+        Map<String, Object> r = new LinkedHashMap<>();
+        r.put("tripId", trip.getId());
+        r.put("success", false);
+        r.put("needFitDecision", true);
+        Map<String, Object> dayFit = new LinkedHashMap<>();
+        dayFit.put("day", day);
+        dayFit.put("newName", cmd.getNewName());
+        dayFit.put("durationMin", duration);
+        if (cmd.getLat() != null && cmd.getLng() != null) {
+            dayFit.put("lat", cmd.getLat());
+            dayFit.put("lng", cmd.getLng());
+        }
+        dayFit.put("dayEnd", fit.get("dayEnd"));
+        dayFit.put("projectedEnd", fit.get("projectedEnd"));
+        dayFit.put("overrun", fit.get("overrun"));
+        dayFit.put("replaceCandidates", fit.get("replaceCandidates"));
+        dayFit.put("insertLabel", DayFitRules.insertLabel(day, fit));
+        r.put("dayFit", dayFit);
+        r.put("message", DayFitRules.askText(day, cmd.getNewName(), duration, fit));
+        return r;
     }
 
     /**
@@ -1160,6 +1229,47 @@ public class AlternativeService {
         int travel = numToInt(firstNonBlank(activities.get(idx).get("travel_duration_min"),
                 activities.get(idx).get("travelTimeMin")), 30);
         return clock(end.plusMinutes(Math.max(0, travel)));
+    }
+
+    /**
+     * "当天第 position 项之前"在整表里的插入下标（position = 当天项数表示接在最后一项之后）。
+     *
+     * <p>当天没有活动时退化为整表末尾 —— 插到别的天前面只会更错。
+     */
+    private static int dayInsertIndex(List<Map<String, Object>> activities, int day, int position) {
+        int seen = 0;
+        for (int i = 0; i < activities.size(); i++) {
+            if (numToInt(activities.get(i).get("day"), 1) != day) {
+                continue;
+            }
+            if (seen == position) {
+                return i;
+            }
+            seen++;
+        }
+        if (position <= 0) {
+            return activities.size();
+        }
+        return lastIndexOfDay(activities, day) + 1;
+    }
+
+    /** 当天最后一项的结束时刻（HH:mm）；读不出时间时返回 null */
+    private static String dayEndClock(List<Map<String, Object>> activities, int day) {
+        int last = lastIndexOfDay(activities, day);
+        if (last < 0) {
+            return null;
+        }
+        Map<String, Object> act = activities.get(last);
+        Object end = firstNonBlank(act.get("scheduled_end"), act.get("endTime"));
+        if (end != null) {
+            return String.valueOf(end);
+        }
+        LocalTime start = parseClock(firstNonBlank(act.get("scheduled_start"), act.get("startTime")));
+        if (start == null) {
+            return null;
+        }
+        int dur = numToInt(firstNonBlank(act.get("duration_min"), act.get("durationMin")), 60);
+        return clock(start.plusMinutes(dur <= 0 ? 60 : dur));
     }
 
     private static Map<String, Object> fail(String tripId, String message) {

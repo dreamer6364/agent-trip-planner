@@ -196,6 +196,14 @@ interface DaySuggestion {
   durationMin?: number
 }
 
+/** 「放不下」决策卡片（v1.48.0）：换掉一个安排，或仍要放入当天末尾 */
+interface FitDecision {
+  day: number
+  newName: string
+  insertLabel: string
+  replaceCandidates: { name: string; label: string }[]
+}
+
 /**
  * 解析一条助手消息里的候选地点。
  *
@@ -251,9 +259,43 @@ function suggestionsOf(msg: TripChatMessage): DaySuggestion[] {
   }
 }
 
+/**
+ * 解析一条助手消息里的「放不下」决策（v1.48.0）。
+ *
+ * <p>只在「加景点但没有空档、末尾也接不上」那一轮存在。候选里每个
+ * {@code name} 都是服务端存下的替换目标，{@code insertLabel} 已经写好了
+ * 落点后果（会排到几点）。解析失败一律当没有卡片 —— 卡片是增强项。
+ */
+function fitDecisionOf(msg: TripChatMessage): FitDecision | null {
+  if (msg.role !== 'assistant' || !msg.resultJson) return null
+  try {
+    const parsed = JSON.parse(msg.resultJson) as { needFitDecision?: unknown; dayFit?: unknown }
+    if (parsed.needFitDecision !== true || !parsed.dayFit || typeof parsed.dayFit !== 'object') {
+      return null
+    }
+    const fit = parsed.dayFit as Record<string, unknown>
+    const list = Array.isArray(fit.replaceCandidates) ? fit.replaceCandidates : []
+    const replaceCandidates = list
+      .filter((c): c is Record<string, unknown> => !!c && typeof c === 'object')
+      .map((c) => ({ name: String(c.name ?? ''), label: String(c.label ?? '') }))
+      .filter((c) => c.name.length > 0 && c.label.length > 0)
+    const insertLabel = String(fit.insertLabel ?? '')
+    if (replaceCandidates.length === 0 && insertLabel.length === 0) return null
+    return {
+      day: typeof fit.day === 'number' ? fit.day : 0,
+      newName: String(fit.newName ?? ''),
+      insertLabel,
+      replaceCandidates,
+    }
+  } catch {
+    return null
+  }
+}
+
 /** 正在落地的那条消息 id：同一批卡片只让点一次，连点不会并发请求 */
 const choosingId = ref<string | null>(null)
 const applyingId = ref<string | null>(null)
+const fittingId = ref<string | null>(null)
 
 /**
  * 「这批卡片还该不该显示」的唯一判据（2A 候选与 2B 建议共用）。
@@ -340,6 +382,51 @@ async function applySuggestion(msg: TripChatMessage, suggestion: DaySuggestion) 
     },
   )
   applyingId.value = null
+}
+
+/**
+ * 对「当天放不下」的询问做出选择（v1.48.0）。
+ *
+ * <p>与 {@link choose} / {@link applySuggestion} 同款异步收口：乐观插入
+ * 「选：…」、scope.run 判活、fittingId 防连点。替换目标只传名字，
+ * 地点/时长/坐标都以服务端消息里存的那份为准。
+ */
+async function chooseFit(msg: TripChatMessage, pick: {
+  choice: 'replace' | 'insert'
+  targetName?: string
+  label: string
+}) {
+  if (!msg.id || fittingId.value) return
+  fittingId.value = msg.id
+  messages.value.push({ role: 'user', content: `选：${pick.label}` })
+  scrollToBottom()
+
+  await scope.run(
+    () => tripApi.chooseChatFit(props.tripId, msg.id as string, {
+      choice: pick.choice,
+      targetName: pick.targetName,
+    }),
+    {
+      onSuccess: (reply) => {
+        if (reply) {
+          messages.value.push(reply)
+          if (reply.applied) {
+            emit('applied')
+          }
+        }
+        scrollToBottom()
+      },
+      onError: () => {
+        messages.value.push({
+          role: 'assistant',
+          content: t('chat.sendFailed'),
+          applied: false,
+        })
+        scrollToBottom()
+      },
+    },
+  )
+  fittingId.value = null
 }
 </script>
 
@@ -470,6 +557,38 @@ async function applySuggestion(msg: TripChatMessage, suggestion: DaySuggestion) 
                     >
                       <span class="text-sm font-semibold text-surface-900 dark:text-white">
                         {{ s.label }}
+                      </span>
+                    </button>
+                  </div>
+                  <!-- 「放不下」决策卡片：换个安排，或仍要放入当天末尾（v1.48.0） -->
+                  <div
+                    v-if="msg.role === 'assistant' && shouldShowCards(msg, index) && fitDecisionOf(msg)"
+                    class="mt-2 space-y-1.5"
+                  >
+                    <p class="text-xs font-medium text-surface-500 dark:text-surface-400">
+                      {{ t('chat.fitAsk') }}
+                    </p>
+                    <button
+                      v-for="c in (fitDecisionOf(msg)?.replaceCandidates ?? [])"
+                      :key="c.name"
+                      type="button"
+                      :disabled="fittingId !== null"
+                      class="block w-full rounded-xl border border-surface-200 bg-white px-3 py-2 text-left transition-colors hover:border-brand-300 hover:bg-brand-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-surface-600 dark:bg-surface-700 dark:hover:border-brand-500 dark:hover:bg-surface-600"
+                      @click="chooseFit(msg, { choice: 'replace', targetName: c.name, label: c.label })"
+                    >
+                      <span class="text-sm font-semibold text-surface-900 dark:text-white">
+                        {{ c.label }}
+                      </span>
+                    </button>
+                    <button
+                      v-if="fitDecisionOf(msg)?.insertLabel"
+                      type="button"
+                      :disabled="fittingId !== null"
+                      class="block w-full rounded-xl border border-dashed border-surface-300 bg-white px-3 py-2 text-left transition-colors hover:border-brand-300 hover:bg-brand-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-surface-600 dark:bg-surface-700 dark:hover:border-brand-500 dark:hover:bg-surface-600"
+                      @click="chooseFit(msg, { choice: 'insert', label: fitDecisionOf(msg)?.insertLabel ?? '' })"
+                    >
+                      <span class="text-sm font-medium text-surface-700 dark:text-surface-200">
+                        {{ fitDecisionOf(msg)?.insertLabel }}
                       </span>
                     </button>
                   </div>

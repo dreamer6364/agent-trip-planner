@@ -118,6 +118,21 @@ export const tripApi = {
   },
 
   /**
+   * 对「当天放不下」的询问做出选择（v1.48.0）。
+   *
+   * <p>加景点时如果当天没有空档、末尾也接不上，上一轮助手回复会带 dayFit
+   * （可替换候选 + 仍要放入的落点预告）。这里只传选择本身：
+   * 替换目标必须在服务端候选里，地点/时长/坐标以消息里存的那份为准。
+   */
+  chooseChatFit(id: string, messageId: string, choice: {
+    choice: 'replace' | 'insert'
+    targetName?: string
+  }) {
+    return apiPost<TripChatMessage>(
+      `/api/trips/${id}/chat/${messageId}/fit-choice`, choice, { timeout: 300000 })
+  },
+
+  /**
    * 挑一条诊断建议完成改稿（功能 2B）。
    *
    * <p>用户说「太赶了」，系统算出当天负荷后给几条可执行建议（删哪个、谁缩到多少分钟）；
