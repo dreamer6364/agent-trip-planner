@@ -40,6 +40,25 @@ public final class EditIntentRules {
     private static final Pattern REPLACE = Pattern.compile(
             "(?:把\\s*)?([^\\s，,。、！!？?]{1,20}?)\\s*(?:替换为|替换成|调整成|调整为|换成|换为|调成|改成|改为|替换)\\s*([^\\s，,。、！!？?]{1,20})");
 
+    // v1.50.0：「交换 A 和 B 的位置」是独立动作，不是 replace。
+    // 用户实测：「请你帮我交换颐和园和国家博物馆的位置」被 LLM 判成 replace，
+    // 颐和园被静默改成了第二个国家博物馆。名字本身还可能含「和」（颐和园），
+    // 纯靠懒惰/贪婪切分会切错，所以先定位"名字段"，再枚举所有可能的
+    // 「和/与/跟」切分点，挑最像两个真名字的一对（见 swapNames）。
+    private static final String SWAP_VERB =
+            "(?:互换|交换|对调|调换|换一下|换一换|换换|换下|换个?位置|换个?顺序)";
+
+    /** 「交换 …」/「换一下 …」：谓语在名字前面 */
+    private static final Pattern SWAP_LEAD = Pattern.compile(
+            "^(?:" + SWAP_VERB + ")\\s*(?:一下\\s*)?(?:把\\s*)?");
+
+    /** 「把 …（的位置）换个位置」：把字句 */
+    private static final Pattern SWAP_BA_LEAD = Pattern.compile("^把\\s*");
+
+    /** 名字段结尾的谓语「（的位置）交换一下」 */
+    private static final Pattern SWAP_TAIL = Pattern.compile(
+            "(?:的(?:位置|顺序|先后))?\\s*(?:" + SWAP_VERB + ")(?:一下)?\\s*[。.!！?？]?$");
+
     // v1.45.0：中文口语里「删了」「不要了」比「删掉」「不要」更常见，
     // 原表只认前者 → 说「把故宫删了」机器看见的是一句没有动词的话。
     private static final Pattern REMOVE = Pattern.compile(
@@ -143,11 +162,19 @@ public final class EditIntentRules {
         // 这种鬼话（ISSUE-061 截图）。判据三件套：话题词（交通/坐车/出行）+ 方式词（地铁…）
         // + 动作词（换成/改成…），缺一件都不算 —— 「去地铁站附近的咖啡馆」只是句 add。
         String modeWord = TransportModeRules.mentioned(text);
+        String[] swap = swapNames(text, request.getActivities());
         if (modeWord != null && TransportModeRules.isTransportTopic(text)
                 && TransportModeRules.CHANGE_VERB.matcher(text).find()) {
             out.setAction("transport");
             out.setNewName(modeWord);
             out.setConfidence(0.75);
+        } else if (swap != null) {
+            // 交换是独立动作（v1.50.0）：不能落进 REPLACE —— 那会把前一个名字
+            // 整个换成后一个名字（数据已被破坏才知道说错了话）
+            out.setAction("swap");
+            out.setTargetName(swap[0]);
+            out.setNewName(swap[1]);
+            out.setConfidence(0.8);
         } else if (m.find()) {
             // 量词防御：「把所有的都删了」的懒惰匹配会把「都」抽成目标景点。
             // 剥掉量词后剩不下任何真名 → targetName 置空走不完整路径，请用户说清楚，
@@ -245,6 +272,112 @@ public final class EditIntentRules {
             return "";
         }
         return SCENE.matcher(text).replaceAll("");
+    }
+
+    /**
+     * 交换句里的两个地名（先出现的是 targetName，后出现的是 newName）；不是交换句返回 null。
+     *
+     * <p>名字本身可能含「和」（颐和园、和平饭店），先用谓语/把字剥出"名字段"，
+     * 再枚举段内每一处「和/与/跟」切分点，按"两边是否命中行程里的真活动"（8 分）
+     * 与形状启发式（两边都 ≥2 字 +2，右侧不含连接词 +1）挑最像的一对。
+     * 有歧义且行程里找不到对应名字时，宁可返回 null 让上层请用户说清楚 ——
+     * 交换切错了名字，落地的就是一次错的破坏性改动。
+     */
+    static String[] swapNames(String text, List<Map<String, Object>> activities) {
+        if (text == null || text.isBlank()) {
+            return null;
+        }
+        String t = stripLead(stripScene(text.trim()));
+        String segment;
+        Matcher lead = SWAP_LEAD.matcher(t);
+        if (lead.find()) {
+            segment = t.substring(lead.end());
+        } else {
+            Matcher ba = SWAP_BA_LEAD.matcher(t);
+            String rest = ba.find() ? t.substring(ba.end()) : t;
+            // 谓语既不在前、也不在后 → 不是交换句（「去掉颐和园和天坛」别被误当交换）
+            Matcher tail = SWAP_TAIL.matcher(rest);
+            if (!tail.find()) {
+                return null;
+            }
+            segment = rest.substring(0, tail.start());
+        }
+        if (segment.isBlank()) {
+            return null;
+        }
+        String[] best = null;
+        int bestScore = -1;
+        for (int i = 0; i < segment.length(); i++) {
+            char c = segment.charAt(i);
+            if (c != '和' && c != '与' && c != '跟') {
+                continue;
+            }
+            String a = cleanSwapName(segment.substring(0, i));
+            String b = cleanSwapName(segment.substring(i + 1));
+            if (a == null || b == null) {
+                continue;
+            }
+            // 名字里再混着动作词说明切错了位置（如「第二天交换恭王府」）
+            if (ACTION_NOISE.matcher(a).find() || ACTION_NOISE.matcher(b).find()) {
+                continue;
+            }
+            int score = 0;
+            if (matchActivityName(activities, a) != null) {
+                score += 4;
+            }
+            if (matchActivityName(activities, b) != null) {
+                score += 4;
+            }
+            if (a.length() >= 2 && b.length() >= 2) {
+                score += 2;
+            }
+            if (b.indexOf('和') < 0 && b.indexOf('与') < 0 && b.indexOf('跟') < 0) {
+                score += 1;
+            }
+            if (score > bestScore) {
+                bestScore = score;
+                best = new String[]{a, b};
+            }
+        }
+        if (best == null || best[0].equals(best[1])) {
+            return null;
+        }
+        return best;
+    }
+
+    /** 切出来的"名字"里混着这些词 = 切错了，不是地名 */
+    private static final Pattern ACTION_NOISE = Pattern.compile(
+            "互换|交换|对调|调换|换成|换为|改成|改为|替换|调成|调到|"
+                    + "去掉|删除|移除|删掉|删了|不要|新增|添加|加个");
+
+    /**
+     * 剥掉打招呼/请求的前缀，避免「请你帮我」被贪婪名字组吞进地名。
+     *
+     * <p>「请你帮我颐和园和国家博物馆换个位置」里名字组必须从「颐和园」开始；
+     * 不剥前缀时名字组会贪婪到把「请你帮我颐和园」当成一个地名。
+     */
+    private static String stripLead(String text) {
+        String out = text;
+        for (int i = 0; i < 4; i++) {
+            String next = out.replaceFirst(
+                    "^(?:请你|请帮我|帮我|帮忙|麻烦|请|能不能|可不可以|可以|我想|我要)", "").trim();
+            if (next.equals(out)) {
+                break;
+            }
+            out = next;
+        }
+        return out;
+    }
+
+    /** 交换句里的名字：剥掉「把」与「的位置/的顺序」这类附着成分 */
+    private static String cleanSwapName(String s) {
+        if (s == null) {
+            return null;
+        }
+        String out = s.trim();
+        out = out.replaceFirst("^把\\s*", "");
+        out = out.replaceFirst("\\s*(?:的)?(?:位置|顺序|先后)\\s*$", "");
+        return clean(out);
     }
 
     /**
@@ -394,9 +527,10 @@ public final class EditIntentRules {
     public static String buildPrompt(EditIntentRequest request) {
         StringBuilder sb = new StringBuilder();
         sb.append("你是行程编辑助手。用户会对已生成的行程说一句修改指令，请把它转成结构化意图。\n\n");
-        sb.append("允许的动作（action）只有六种：replace（替换）、remove（删除）、add（新增）、")
+        sb.append("允许的动作（action）只有七种：replace（替换）、remove（删除）、add（新增）、")
                 .append("retime（调整时间/时长）、diagnose（只抱怨赶/满，让系统算负荷给建议）、")
-                .append("transport（把交通方式换成指定的一种，如地铁/公交/打车/驾车/步行/骑行）。\n");
+                .append("transport（把交通方式换成指定的一种，如地铁/公交/打车/驾车/步行/骑行）、")
+                .append("swap（交换两个景点的先后位置，如「交换颐和园和国家博物馆的位置」）。\n");
         sb.append("字段：action, targetName（要改的景点名，原文照抄）, newName（replace/add 的目标名）, ");
         sb.append("day（第几天，整数，没说就 null）, timeOfDay（morning|afternoon|evening，没说就 null）, ");
         sb.append("durationMin（retime 的目标时长或 add 的期望时长，没说就 null）, ");
@@ -412,7 +546,10 @@ public final class EditIntentRules {
                 .append("行程里真实存在（或用户原话里写过）的名字；补不出来就返回 {\"action\": null}，不要猜。\n");
         sb.append("6. 用户说「把所有的交通都换成地铁」这类交通方式改稿时，action=transport，")
                 .append("newName 填用户原话里的方式词（地铁/公交/打车/驾车/步行/骑行等），")
-                .append("targetName 留空 —— 它的目标是交通段本身，不是某个景点。\n\n");
+                .append("targetName 留空 —— 它的目标是交通段本身，不是某个景点。\n");
+        sb.append("7. 用户说「交换颐和园和国家博物馆的位置」「把 A 和 B 换个顺序」时，action=swap，")
+                .append("targetName 填第一个景点，newName 填第二个景点（原文照抄）；")
+                .append("这不是 replace —— 交换只调先后，不改变行程里有哪些景点。\n\n");
 
         List<Map<String, Object>> hist = request.getHistory();
         if (hist != null && !hist.isEmpty()) {
@@ -484,8 +621,10 @@ public final class EditIntentRules {
         }
         out.setSummary(textOrNull(root.get("summary")));
 
-        // 动作必须是五种之一，否则视为没解析出来 —— 不能让未知动作流到落地侧
-        if (out.getAction() == null || !List.of("replace", "remove", "add", "retime", "diagnose").contains(out.getAction())) {
+        // 动作必须是白名单之一，否则视为没解析出来 —— 不能让未知动作流到落地侧。
+        // v1.50.0：transport 曾在提示词里但漏在白名单外（LLM 的交通改稿会被静默丢弃），一并补回
+        if (out.getAction() == null || !List.of("replace", "remove", "add", "retime",
+                "diagnose", "transport", "swap").contains(out.getAction())) {
             return null;
         }
         if (out.getSummary() == null) {
@@ -515,6 +654,8 @@ public final class EditIntentRules {
                     + "的安排合不合理";
             case "transport" -> "把" + (it.getDay() == null ? "全程" : "第 " + it.getDay() + " 天的")
                     + "交通换成 " + TransportModeRules.labelOrName(it.getNewName());
+            case "swap" -> "把 " + orUnknown(it.getTargetName(), unknown)
+                    + " 和 " + orUnknown(it.getNewName(), unknown) + " 的位置交换" + day;
             default -> "未知动作";
         };
     }

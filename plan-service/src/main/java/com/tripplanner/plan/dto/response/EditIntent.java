@@ -9,7 +9,7 @@ import lombok.Data;
  * 由 trip-service 落地。目的是让"改行程"这件事有唯一的解释口径 ——
  * 否则同一个意思在不同服务里各解析一遍，必然出现"前端以为改了、后端没改"的漂移。
  *
- * <p>四类动作 + 一类诊断：
+ * <p>六类动作 + 一类诊断：
  * <ul>
  *   <li>{@code replace}：把某个景点换成另一个（"把故宫换成颐和园"）</li>
  *   <li>{@code remove}：去掉某个景点（"第二天下午那个不要了"）</li>
@@ -17,15 +17,17 @@ import lombok.Data;
  *   <li>{@code retime}：调整时间/时长（"别那么赶"、"第二天延长到 4 小时"）</li>
  *   <li>{@code diagnose}：只说"太赶了/第二天太满"这类感受，让系统自己算负荷、
  *       给可执行建议（v1.43.0 功能 2B）。它不改行程，落地侧返回诊断结论 + 建议列表</li>
+ *   <li>{@code transport}：把交通方式统一换成某一种（"把所有的交通都换成地铁"）</li>
+ *   <li>{@code swap}：交换两个景点的先后位置（"交换颐和园和国家博物馆的位置"，v1.50.0）</li>
  * </ul>
  */
 @Data
 public class EditIntent {
 
-    /** replace | remove | add | retime | diagnose；解析不出来时为 null */
+    /** replace | remove | add | retime | diagnose | transport | swap；解析不出来时为 null */
     private String action;
 
-    /** 要改动的目标景点名（replace/remove/retime 用；add 无） */
+    /** 要改动的目标景点名（replace/remove/retime/swap 用；add/transport 无） */
     private String targetName;
 
     /** 目标景点所在天（1 基）；没说就是 null，由落地侧自行定位 */
@@ -34,7 +36,7 @@ public class EditIntent {
     /** 目标时段：morning | afternoon | evening；没说就是 null */
     private String timeOfDay;
 
-    /** replace：换成什么；add：新增什么 */
+    /** replace：换成什么；add：新增什么；transport：换成哪种方式；swap：与谁交换 */
     private String newName;
 
     /** retime 的目标时长（分钟）；add 的期望时长（分钟） */
@@ -84,6 +86,8 @@ public class EditIntent {
             // transport 只要说了换成哪种方式就成立：目标永远是"交通段"本身，
             // 说没说第几天都行（没说就是全程，由落地侧逐段处理）
             case "transport" -> notBlank(newName);
+            // swap 必须两个名字都指得出来：交换"谁和谁"缺一个都没法落地
+            case "swap" -> notBlank(targetName) && notBlank(newName);
             default -> false;
         };
     }

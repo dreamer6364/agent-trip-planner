@@ -11,6 +11,63 @@ TripForge 的所有 Bug 修复都会记录在此文件中。
 
 ---
 
+## [1.50.0] - 2026-10-19
+
+### 修复：助手新增活动不显示时间区间；「交换两个景点位置」被误判成 replace 并破坏行程
+
+**问题描述**
+
+1. 通过 agent 新增的活动在时间线上没有「几点到几点」：只有开始时间，没有结束时间。
+2. 发「请你帮我交换颐和园和国家博物馆的位置」，助手无法完成，反而把颐和园替换成了
+   国家博物馆的重复副本（用户真实行程 v18 被破坏）。
+3. 修复 swap 后冒烟又暴露第三处：交换后景点顺序变了，但时间没跟着位置走 —— 真实版本
+   JSON 里 `scheduledStart`（camelCase + ISO）与 `scheduled_start`（snake + HH:mm）
+   两份并存，改稿链路只改后者，前端读前者，于是看起来"没变"。
+
+**原因分析**
+
+1. `addByCommand` 只写 `scheduled_start`；`resequenceDayByTravel` 只在起点被顺延时补
+   `end`。新活动落在空档里、起点没被顺延，就永远没有 `end`，而前端 `ActivityCard`
+   的 `timeRange` 需要 start + end 齐才渲染。
+2. 全链路没有 swap 动作，LLM 把「交换位置」归到最接近的 `replace`；replace 的语义是
+   "用一个景点换掉另一个"，落地后自然出现重复景点。缺一道"原文说交换就不能按替换处理"
+   的守卫。
+3. planner 输出用 camelCase + ISO datetime，命令层统一读写 snake_case + `HH:mm`；
+   前端 `activity.ts` 的 `FIELD_MAP` 只在 camel 缺失时才用 snake 补，因此写 snake 对
+   渲染完全无效。另外 `parseClock` 用 `LocalTime.parse` 解析 ISO 串必然失败。
+
+**修复方案**
+
+1. `addByCommand` 落位后按最终 start + duration 补 `scheduled_end`，并同时写 camelCase
+   （`scheduledStart/End`、`durationMin`）：真实数据用 camel、旧代码/诊断按 snake 读，
+   只写一套会让新活动在另一半链路里"没有时间"。
+2. 解析侧新增 swap 动作与 `ACTION_NOISE`/同名守卫；`IntentParserService` 增加
+   `swapMisreadAsReplace`：LLM 返回 replace 且原文含「互换/交换/对调/调换」时弃用 LLM
+   结果走规则。落地侧 `swapByCommand` 只交换顺序与天次，景点一个不多一个不少。
+3. `AlternativeService` 引入 `readStart/readEnd/putStart/putEnd/putLeg` 双口径读写：
+   camelCase 优先、按活动已有字段与格式回写；`parseClock` 截取 `T` 后时分秒支持 ISO；
+   跨天交换时 ISO 日期跟着天走；`applyLeg` 只更新已有口径，不制造双份字段。
+   `DayFitRules`/`DayLoadRules` 同步改为 camelCase 优先 + ISO 感知。
+
+**验证方式与结果**
+
+| 验证项 | 结果 |
+|--------|------|
+| `SwapPlacementTest`（含「不产生 snake/camel 双份」用例） | **5/5 通过** |
+| `AddFitPlacementTest`（含 end 断言） | **4/4 通过** |
+| trip-service 全量 | **278/278 通过** |
+| plan-service 全量 | **330/330 通过** |
+| 后端全仓 `mvn -o test` | **全部通过** |
+| 运行态冒烟：交换西湖/灵隐寺 | v6 顺序与时间一致（09:00 / 11:31 / 13:31），仅 camelCase 一套字段 |
+| 运行态冒烟：新增杭州动物园（camel 双写后复测） | v9 第 2 天 18:30–20:00，camel/snake 两套 start/end 齐全，`durationMin=90` |
+
+**涉及文件**：`trip-service/.../service/AlternativeService.java`、
+`plan-service/.../agent/edit/EditIntentRules.java`、
+`plan-service/.../agent/edit/IntentParserService.java`、
+`common-module/.../util/DayFitRules.java`、`common-module/.../util/DayLoadRules.java`。
+
+---
+
 ## [1.49.0] - 2026-10-19
 
 ### 修复：版本对比提问被 LLM 误判绕开技能；路线部分估算文案过笼统

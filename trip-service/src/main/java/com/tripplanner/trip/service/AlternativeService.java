@@ -600,6 +600,7 @@ public class AlternativeService {
         newActivity.remove("travel_distance_km");
         newActivity.remove("travelDistanceKm");
         newActivity.remove("travel_duration_min");
+        newActivity.remove("travelDurationMin");
         // 搜索换入：携带目标 POI 坐标/地址时直接写入（resolveCoord 首级命中，无需地理编码）
         if (request.getLat() != null && request.getLng() != null) {
             newActivity.put("lat", request.getLat());
@@ -669,13 +670,15 @@ public class AlternativeService {
                 ? Map.of("from", nameOf(activities.get(activityIndex - 1)),
                          "to", request.getAlternativeName(),
                          "distanceKm", num(activities.get(activityIndex - 1).get("travel_distance_km")),
-                         "durationMin", num(activities.get(activityIndex - 1).get("travel_duration_min")))
+                         "durationMin", num(firstNonBlank(activities.get(activityIndex - 1).get("travelDurationMin"),
+                                 activities.get(activityIndex - 1).get("travel_duration_min"))))
                 : Map.of();
         Map<String, Object> nextLeg = activityIndex < activities.size() - 1
                 ? Map.of("from", request.getAlternativeName(),
                          "to", nameOf(activities.get(activityIndex + 1)),
                          "distanceKm", num(newActivity.get("travel_distance_km")),
-                         "durationMin", num(newActivity.get("travel_duration_min")))
+                         "durationMin", num(firstNonBlank(newActivity.get("travelDurationMin"),
+                                 newActivity.get("travel_duration_min"))))
                 : Map.of();
         result.put("previousLeg", prevLeg);
         result.put("nextLeg", nextLeg);
@@ -741,6 +744,7 @@ public class AlternativeService {
             case "retime" -> retimeByCommand(trip, currentVersion, activities, cmd, city);
             case "diagnose" -> diagnoseByCommand(trip, activities, cmd);
             case "transport" -> transportByCommand(trip, currentVersion, activities, cmd, city);
+            case "swap" -> swapByCommand(trip, currentVersion, activities, cmd, city);
             default -> {
                 Map<String, Object> r = new LinkedHashMap<>();
                 r.put("tripId", tripId);
@@ -865,6 +869,7 @@ public class AlternativeService {
         created.put("activityType", "visit");
         created.put("priority", "must"); // 用户点名要加的，等同必去
         created.put("duration_min", duration);
+        created.put("durationMin", duration);
         created.put("day", day);
         created.put("status", "scheduled");
         created.put("notes", "游览" + cmd.getNewName());
@@ -873,7 +878,10 @@ public class AlternativeService {
             created.put("lat", cmd.getLat());
             created.put("lng", cmd.getLng());
         }
+        // 新活动两套字段都写：planner 的真实版本用 camelCase，旧代码/诊断按 snake_case 读，
+        // 只写一套会让新活动在另一半链路里"没有时间"（v1.50.0 冒烟实测）
         created.put("scheduled_start", start);
+        created.put("scheduledStart", start);
 
         activities.add(insertAt, created);
         // 邻接段重算后 resequence 会把实际路程补上：空档放不下真实路程时只顺延新活动本身，
@@ -884,8 +892,21 @@ public class AlternativeService {
         // 否则新活动会带着"全表最大 seq"掉到当天末尾，时间顺序与展示顺序对不上
         resequenceSeq(activities);
 
-        String placedStart = created.get("scheduled_start") == null
-                ? start : String.valueOf(created.get("scheduled_start"));
+        // 新活动必须带完整的时间区间（start + end）：前端只有拿到 end 才会显示
+        // 「几点到几点」。resequence 只给被顺延的活动补 end，起点没被顺延的新活动
+        // 如果不补，卡片上就永远缺这一段（v1.50.0 用户实测）。
+        Object finalStart = firstNonBlank(created.get("scheduledStart"), firstNonBlank(created.get("scheduled_start"), created.get("startTime")));
+        String placedStart = finalStart == null ? start : String.valueOf(finalStart);
+        LocalTime placedStartAt = parseClock(placedStart);
+        if (placedStartAt != null) {
+            String placedEnd = clock(placedStartAt.plusMinutes(duration));
+            created.put("scheduled_end", placedEnd);
+            created.put("scheduledEnd", placedEnd);
+            if (created.containsKey("endTime")) {
+                created.put("endTime", placedEnd);
+            }
+        }
+
         Map<String, Object> result = commitVersion(trip, currentVersion, activities,
                 "新增景点: " + cmd.getNewName(),
                 // 摘要带上落点：用户能直接看见"放在了哪天几点"，而不是只看见"新增了 X"
@@ -894,6 +915,153 @@ public class AlternativeService {
         result.put("placedStart", placedStart);
         result.put("dayEnd", dayEndClock(activities, day));
         return result;
+    }
+
+    /**
+     * 交换两个景点的先后位置（v1.50.0）。
+     *
+     * <p>用户实测：「请你帮我交换颐和园和国家博物馆的位置」以前没有对应动作，
+     * 被误判成 replace，一个真景点被静默换成另一个景点的重复副本。交换是独立动作：
+     * 只调先后顺序，行程里有什么景点一个不多、一个不少。
+     *
+     * <p>做法：交换列表引用（跨天时连 day 一起换）→ 重算 a、b 两处的邻接段 →
+     * 受影响的天按"原来的最早开始时间"重排时间（时间跟着位置走，不出现"第二项比
+     * 第一项早开始"的穿越）→ 全局重排 seq。
+     *
+     * <p>同一天与跨天都支持：同一天换的是先后，跨天换的是"在第几天"。
+     */
+    private Map<String, Object> swapByCommand(Trip trip, TripVersion currentVersion,
+                                              List<Map<String, Object>> activities,
+                                              ItineraryEditCommand cmd, String city) {
+        if (isBlank(cmd.getTargetName()) || isBlank(cmd.getNewName())) {
+            return fail(trip.getId(), "交换需要说清把哪两个景点换位置，例如「交换颐和园和国家博物馆的位置」");
+        }
+        int a = indexOfActivity(activities, cmd.getTargetName(), cmd.getDay());
+        if (a < 0) {
+            return fail(trip.getId(), "行程里没有找到「" + cmd.getTargetName() + "」");
+        }
+        // 第二个名字不按 day 过滤：两个景点常常不在同一天（说第几天时通常只指第一个），
+        // 带上 day 会让跨天交换的第二名被过滤掉，用户明明说了完整指令却被告知"没找到"
+        int b = indexOfActivity(activities, cmd.getNewName(), null);
+        if (b < 0) {
+            return fail(trip.getId(), "行程里没有找到「" + cmd.getNewName() + "」");
+        }
+        if (a == b) {
+            return fail(trip.getId(), "「" + cmd.getTargetName() + "」和「"
+                    + cmd.getNewName() + "」是同一个景点，不用交换");
+        }
+
+        Map<String, Object> actA = activities.get(a);
+        Map<String, Object> actB = activities.get(b);
+        int dayA = numToInt(actA.get("day"), 1);
+        int dayB = numToInt(actB.get("day"), 1);
+        // 名字要在交换引用之前记下来：交换后 nameOf(a) 读到的已经是另一个活动了
+        String nameA = nameOf(actA);
+        String nameB = nameOf(actB);
+        // 时间锚点也要在交换前取：重排后当天的时间从"原最早开始时间"连续排下去
+        String anchorA = earliestClockOfDay(activities, dayA);
+        String anchorB = dayB == dayA ? anchorA : earliestClockOfDay(activities, dayB);
+        java.time.LocalDate dateA = dateOfDay(activities, dayA);
+        java.time.LocalDate dateB = dayB == dayA ? dateA : dateOfDay(activities, dayB);
+
+        activities.set(a, actB);
+        activities.set(b, actA);
+        // 跨天交换时 day 跟着活动走，否则重排时间会按旧天次张冠李戴
+        actA.put("day", dayB);
+        actB.put("day", dayA);
+
+        // 交换后 a、b 两处（及其后继）的邻接段全变了，逐处按真实路网重算
+        recomputeAdjacentTravel(activities, Math.min(a, b), city);
+        recomputeAdjacentTravel(activities, Math.max(a, b), city);
+
+        // 时间跟着位置走：同一天交换后按新顺序重排；跨天则两天都要重排
+        reflowDayTimes(activities, dayA, anchorA, dateA);
+        if (dayB != dayA) {
+            reflowDayTimes(activities, dayB, anchorB, dateB);
+        }
+        resequenceSeq(activities);
+
+        return commitVersion(trip, currentVersion, activities,
+                "交换位置: " + nameA + " <-> " + nameB,
+                "把 " + nameA + " 和 " + nameB + " 的位置交换了");
+    }
+
+    /** 某天原本最早的开始时刻（HH:mm）；读不出时间返回 null */
+    private static String earliestClockOfDay(List<Map<String, Object>> activities, int day) {
+        LocalTime best = null;
+        for (Map<String, Object> a : activities) {
+            if (numToInt(a.get("day"), 1) != day) {
+                continue;
+            }
+            LocalTime t = readStart(a);
+            if (t != null && (best == null || t.isBefore(best))) {
+                best = t;
+            }
+        }
+        return best == null ? null : clock(best);
+    }
+
+    /**
+     * 某天 ISO 时间里的日期（如 {@code 2026-11-01}）；该天没有 ISO 时间时返回 null。
+     *
+     * <p>真实版本数据是 {@code scheduledStart: 2026-11-01T09:00:00}，跨天交换后如果
+     * 只改时分不改日期，故宫就会带着第 2 天的日期出现在第 1 天。
+     */
+    private static java.time.LocalDate dateOfDay(List<Map<String, Object>> activities, int day) {
+        for (Map<String, Object> a : activities) {
+            if (numToInt(a.get("day"), 1) != day) {
+                continue;
+            }
+            for (String key : List.of("scheduledStart", "scheduled_start", "startTime")) {
+                String s = String.valueOf(a.getOrDefault(key, ""));
+                int tIdx = s.indexOf('T');
+                if (tIdx > 0) {
+                    try {
+                        return java.time.LocalDate.parse(s.substring(0, tIdx));
+                    } catch (Exception ignored) {
+                        // 继续找下一个字段/活动
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * 按列表顺序重排某天的时间：首项从 {@code anchor} 开始，之后 = 前一项结束 + 该段路程。
+     *
+     * <p>交换位置后时间必须跟着位置走，否则会出现「第二项比第一项早开始」这种穿越。
+     * 重排只写 start/end，不碰 duration（时长是活动自己的属性，不随位置变）。
+     */
+    private static void reflowDayTimes(List<Map<String, Object>> activities, int day, String anchor,
+                                        java.time.LocalDate dayDate) {
+        LocalTime cursor = null;
+        LocalTime anchored = parseClock(anchor);
+        for (Map<String, Object> a : activities) {
+            if (numToInt(a.get("day"), 1) != day) {
+                continue;
+            }
+            int dur = numToInt(firstNonBlank(a.get("durationMin"), a.get("duration_min")), 60);
+            if (dur <= 0) {
+                dur = 60;
+            }
+            LocalTime start;
+            if (cursor == null) {
+                start = anchored != null ? anchored
+                        : readStart(a);
+                if (start == null) {
+                    start = LocalTime.of(9, 0);
+                }
+            } else {
+                start = cursor;
+            }
+            LocalTime end = start.plusMinutes(dur);
+            putStart(a, start, dayDate);
+            putEnd(a, end, dayDate);
+            // travel_duration_min 挂在"从本项出发"的段上（本项 → 下一项），不是前一项
+            int toNext = numToInt(firstNonBlank(a.get("travelDurationMin"), firstNonBlank(a.get("travel_duration_min"), a.get("travelTimeMin"))), 0);
+            cursor = end.plusMinutes(Math.max(0, toNext));
+        }
     }
 
     /**
@@ -951,14 +1119,11 @@ public class AlternativeService {
         if (target.containsKey("durationMin")) {
             target.put("durationMin", cmd.getDurationMin());
         }
-        LocalTime start = parseClock(firstNonBlank(target.get("scheduled_start"), target.get("startTime")));
+        LocalTime start = readStart(target);
         if (start != null) {
             LocalTime end = start.plusMinutes(cmd.getDurationMin());
-            String s = clock(start);
-            String e = clock(end);
-            target.put("scheduled_end", e);
-            if (target.containsKey("endTime")) target.put("endTime", e);
-            target.put("scheduled_start", s);
+            putEnd(target, end);
+            putStart(target, start);
         }
         resequenceDayByTravel(activities, index);
         return commitVersion(trip, currentVersion, activities,
@@ -1231,13 +1396,12 @@ public class AlternativeService {
         if (idx < 0) {
             return "09:00";
         }
-        LocalTime end = parseClock(firstNonBlank(activities.get(idx).get("scheduled_end"),
-                activities.get(idx).get("endTime")));
+        LocalTime end = readEnd(activities.get(idx));
         if (end == null) {
             return "09:00";
         }
-        int travel = numToInt(firstNonBlank(activities.get(idx).get("travel_duration_min"),
-                activities.get(idx).get("travelTimeMin")), 30);
+        int travel = numToInt(firstNonBlank(activities.get(idx).get("travelDurationMin"), firstNonBlank(activities.get(idx).get("travel_duration_min"),
+                activities.get(idx).get("travelTimeMin"))), 30);
         return clock(end.plusMinutes(Math.max(0, travel)));
     }
 
@@ -1270,15 +1434,15 @@ public class AlternativeService {
             return null;
         }
         Map<String, Object> act = activities.get(last);
-        Object end = firstNonBlank(act.get("scheduled_end"), act.get("endTime"));
+        LocalTime end = readEnd(act);
         if (end != null) {
-            return String.valueOf(end);
+            return clock(end);
         }
-        LocalTime start = parseClock(firstNonBlank(act.get("scheduled_start"), act.get("startTime")));
+        LocalTime start = readStart(act);
         if (start == null) {
             return null;
         }
-        int dur = numToInt(firstNonBlank(act.get("duration_min"), act.get("durationMin")), 60);
+        int dur = numToInt(firstNonBlank(act.get("durationMin"), act.get("duration_min")), 60);
         return clock(start.plusMinutes(dur <= 0 ? 60 : dur));
     }
 
@@ -1340,9 +1504,9 @@ public class AlternativeService {
         int prevTravel = 0;
         for (Map<String, Object> a : activities) {
             if (numToInt(a.get("day"), 1) != day) continue;
-            java.time.LocalTime start = parseClock(firstNonBlank(a.get("scheduled_start"), a.get("startTime")));
+            java.time.LocalTime start = readStart(a);
             if (start == null) continue;
-            int dur = numToInt(firstNonBlank(a.get("duration_min"), a.get("durationMin")), 60);
+            int dur = numToInt(firstNonBlank(a.get("durationMin"), a.get("duration_min")), 60);
             if (dur <= 0) dur = 60;
             java.time.LocalTime original = start;
             if (prevEnd != null) {
@@ -1353,20 +1517,112 @@ public class AlternativeService {
             }
             if (!start.equals(original)) {
                 java.time.LocalTime end = start.plusMinutes(dur);
-                a.put("scheduled_start", clock(start));
-                a.put("scheduled_end", clock(end));
-                if (a.containsKey("startTime")) a.put("startTime", clock(start));
-                if (a.containsKey("endTime")) a.put("endTime", clock(end));
+                putStart(a, start);
+                putEnd(a, end);
                 log.info("替换后顺延: {} {} -> {}", day, nameOf(a), clock(start));
             }
             prevEnd = start.plusMinutes(dur);
-            prevTravel = numToInt(firstNonBlank(a.get("travel_duration_min"), a.get("travelTimeMin")), 0);
+            prevTravel = numToInt(firstNonBlank(a.get("travelDurationMin"), firstNonBlank(a.get("travel_duration_min"), a.get("travelTimeMin"))), 0);
         }
     }
 
     private static Object firstNonBlank(Object a, Object b) {
         if (a != null && !String.valueOf(a).isBlank()) return a;
         return b;
+    }
+
+    /**
+     * 读活动开始时刻。
+     *
+     * <p>真实版本 JSON 用 camelCase + ISO 时间（{@code scheduledStart: 2026-11-01T09:00:00}），
+     * 而新增活动等旧路径写的是 snake_case + {@code HH:mm}。两种口径都要认，
+     * 且 camelCase 优先 —— 它是前端实际渲染的字段，蛇形字段可能是历史遗留。
+     */
+    private static java.time.LocalTime readStart(Map<String, Object> act) {
+        return parseClock(firstNonBlank(act.get("scheduledStart"),
+                firstNonBlank(act.get("scheduled_start"), act.get("startTime"))));
+    }
+
+    /** 读活动结束时刻（口径同 {@link #readStart}） */
+    private static java.time.LocalTime readEnd(Map<String, Object> act) {
+        return parseClock(firstNonBlank(act.get("scheduledEnd"),
+                firstNonBlank(act.get("scheduled_end"), act.get("endTime"))));
+    }
+
+    /** 写开始时刻：活动上有哪些字段就同步更新哪些，保持原有格式（ISO 仍写 ISO） */
+    private static void putStart(Map<String, Object> act, java.time.LocalTime t) {
+        putStart(act, t, null);
+    }
+
+    /** 写开始时刻，ISO 值的日期部分改为 {@code dayDate}（跨天交换时日期跟着天走） */
+    private static void putStart(Map<String, Object> act, java.time.LocalTime t,
+                                 java.time.LocalDate dayDate) {
+        putClock(act, "scheduled_start", "scheduledStart", "startTime", t, dayDate);
+    }
+
+    /** 写结束时刻（口径同 {@link #putStart}） */
+    private static void putEnd(Map<String, Object> act, java.time.LocalTime t) {
+        putEnd(act, t, null);
+    }
+
+    /** 写结束时刻（口径同 {@link #putStart(Map, LocalTime, LocalDate)}） */
+    private static void putEnd(Map<String, Object> act, java.time.LocalTime t,
+                               java.time.LocalDate dayDate) {
+        putClock(act, "scheduled_end", "scheduledEnd", "endTime", t, dayDate);
+    }
+
+    /**
+     * 写邻接段字段：只更新活动上已经存在的口径，避免给真实数据额外造出 snake/camel 双份。
+     * 两个口径都没有（新增活动）时才补 snake_case。
+     */
+    private static void putLeg(Map<String, Object> act, String snake, String camel, Object value) {
+        boolean hasCamel = act.containsKey(camel);
+        boolean hasSnake = act.containsKey(snake);
+        if (hasCamel) {
+            act.put(camel, value);
+        }
+        if (hasSnake) {
+            act.put(snake, value);
+        }
+        if (!hasCamel && !hasSnake) {
+            act.put(snake, value);
+        }
+    }
+
+    /**
+     * 按活动已有字段同步写时间，沿用原值的格式：
+     * ISO 时间（{@code 2026-11-01T09:00:00}）继续写 ISO，{@code HH:mm} 继续写 HH:mm。
+     * 一个字段都没有时补 snake_case（前端归一化会把它变成 camelCase）。
+     */
+    private static void putClock(Map<String, Object> act, String snake, String camel,
+                                 String alias, java.time.LocalTime t, java.time.LocalDate dayDate) {
+        boolean wrote = false;
+        for (String key : List.of(camel, snake, alias)) {
+            Object cur = act.get(key);
+            if (cur == null || String.valueOf(cur).isBlank()) {
+                continue;
+            }
+            act.put(key, clockLike(String.valueOf(cur), t, dayDate));
+            wrote = true;
+        }
+        if (!wrote) {
+            act.put(snake, clock(t));
+        }
+    }
+
+    /**
+     * 按既有时间值的格式输出新时刻：ISO 沿用/替换日期部分，纯时间输出 HH:mm。
+     *
+     * @param dayDate 非空时 ISO 值改用这个日期（跨天交换），为空则保留原日期
+     */
+    private static String clockLike(String existing, java.time.LocalTime t,
+                                    java.time.LocalDate dayDate) {
+        int tIdx = existing.indexOf('T');
+        if (tIdx >= 0) {
+            String date = dayDate != null ? dayDate.toString() : existing.substring(0, tIdx);
+            return date + "T" + clock(t) + ":00";
+        }
+        return clock(t);
     }
 
     private static int numToInt(Object v, int dft) {
@@ -1378,9 +1634,21 @@ public class AlternativeService {
         }
     }
 
+    /** 解析时间点：支持 {@code HH:mm}、{@code HH:mm:ss}、ISO datetime（真实版本数据） */
     private static java.time.LocalTime parseClock(Object v) {
+        if (v == null) {
+            return null;
+        }
+        String s = String.valueOf(v).trim();
+        int tIdx = s.indexOf('T');
+        if (tIdx >= 0) {
+            s = s.substring(tIdx + 1);
+        }
+        if (s.length() > 8) {
+            s = s.substring(0, 8);
+        }
         try {
-            return java.time.LocalTime.parse(String.valueOf(v).trim());
+            return java.time.LocalTime.parse(s);
         } catch (Exception e) {
             return null;
         }
@@ -1445,11 +1713,10 @@ public class AlternativeService {
             log.warn("邻接段路线调用异常，使用直线×1.3: {}→{} - {}", nameOf(from), nameOf(to), e.getMessage());
         }
 
-        from.put("travel_distance_km", roadKm);
-        from.put("travelDistanceKm", roadKm);
-        from.put("travel_duration_min", minutes);
-        from.put("transport_mode", mode);
-        from.put("transportToNext", mode);
+        putLeg(from, "travel_distance_km", "travelDistanceKm", roadKm);
+        putLeg(from, "travel_duration_min", "travelDurationMin", minutes);
+        putLeg(from, "transport_mode", "transportMode", mode);
+        if (from.containsKey("transportToNext")) from.put("transportToNext", mode);
     }
 
     /** 解析活动坐标 [lat,lng]：lat/lng 字段 → 静态表 → 高德 geocode（剥离餐次前缀） */
@@ -1522,9 +1789,11 @@ public class AlternativeService {
             Object dist = from.getOrDefault("travel_distance_km",
                     from.getOrDefault("travelDistanceKm", 0.0));
             route.put("distance_km", dist);
-            Integer durMin = from.get("travel_duration_min") instanceof Number n
+            Integer durMin = from.get("travelDurationMin") instanceof Number n0
+                    ? n0.intValue()
+                    : from.get("travel_duration_min") instanceof Number n
                     ? n.intValue()
-                    : (from.get("travelDurationMin") instanceof Number n2 ? n2.intValue() : 0);
+                    : 0;
             route.put("duration_min", durMin);
             if (from.get("lat") != null && from.get("lng") != null) {
                 route.put("from_lat", from.get("lat"));

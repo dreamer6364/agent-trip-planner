@@ -365,12 +365,12 @@ public final class DayLoadRules {
     }
 
     private static int durationOf(Map<String, Object> act) {
-        int d = numToInt(first(act.get("duration_min"), act.get("durationMin")), DEFAULT_DURATION_MIN);
+        int d = numToInt(first(act.get("durationMin"), act.get("duration_min")), DEFAULT_DURATION_MIN);
         return d <= 0 ? DEFAULT_DURATION_MIN : d;
     }
 
     private static int travelOf(Map<String, Object> act) {
-        return numToInt(first(act.get("travel_duration_min"), act.get("travelDurationMin")), 0);
+        return numToInt(first(act.get("travelDurationMin"), first(act.get("travel_duration_min"), 0)), 0);
     }
 
     private static String typeOf(Map<String, Object> act) {
@@ -387,7 +387,7 @@ public final class DayLoadRules {
         if (act == null) {
             return null;
         }
-        return parseClock(first(act.get("scheduled_start"), act.get("startTime")));
+        return parseClock(first(act.get("scheduledStart"), first(act.get("scheduled_start"), act.get("startTime"))));
     }
 
     /** 活动的结束时刻：有 scheduled_end/endTime 直接用，否则用 开始+时长 推 */
@@ -395,7 +395,7 @@ public final class DayLoadRules {
         if (act == null) {
             return null;
         }
-        LocalTime end = parseClock(first(act.get("scheduled_end"), act.get("endTime")));
+        LocalTime end = parseClock(first(act.get("scheduledEnd"), first(act.get("scheduled_end"), act.get("endTime"))));
         if (end != null) {
             return end;
         }
@@ -407,8 +407,16 @@ public final class DayLoadRules {
         if (v == null) {
             return null;
         }
+        String s = String.valueOf(v).trim();
+        int tIdx = s.indexOf('T');
+        if (tIdx >= 0) {
+            s = s.substring(tIdx + 1);
+        }
+        if (s.length() > 8) {
+            s = s.substring(0, 8);
+        }
         try {
-            return LocalTime.parse(String.valueOf(v).trim());
+            return LocalTime.parse(s);
         } catch (Exception e) {
             return null;
         }

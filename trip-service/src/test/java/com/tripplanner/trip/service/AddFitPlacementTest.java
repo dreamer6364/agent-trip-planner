@@ -89,6 +89,10 @@ class AddFitPlacementTest {
         assertNotNull(start);
         assertTrue(String.valueOf(start).compareTo("10:00") > 0,
                 "开始时间应在原头一项结束之后（含路程）: " + start);
+        Object end = acts.get(1).get("scheduled_end");
+        assertNotNull(end, "新活动也要带结束时间，否则卡片只显示开始点（v1.50.0 修复）");
+        assertTrue(String.valueOf(end).compareTo(String.valueOf(start)) > 0,
+                "结束时间必须晚于开始时间: " + start + "-" + end);
         assertEquals(1, ((Number) result.get("day")).intValue());
         assertEquals("16:00", result.get("dayEnd"), "当天最后一项仍是天坛");
         assertEquals(List.of(1, 2, 3), seqsOf(acts),

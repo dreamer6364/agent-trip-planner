@@ -11,6 +11,66 @@ TripForge 的所有重要变更都会记录在此文件中。
 
 ---
 
+## [1.50.0] - 2026-10-19
+
+### 功能：行程助手支持「交换两个景点的位置」；改稿链路统一 camelCase/snake_case 双口径
+
+用户实测两句都失败：「通过 agent 新增的行程没有显示几点到几点的时间区间」、
+「请你帮我交换颐和园和国家博物馆的位置」。第二句此前没有对应动作，被 LLM 判成
+`replace`，把颐和园静默换成了国家博物馆的重复副本（真实行程 v18 被破坏）。
+本轮补齐 swap 动作，并修掉改稿链路只读写 snake_case、与真实 planner 输出的
+camelCase 数据不一致的问题。
+
+- **swap 动作（解析侧）**：`EditIntentRules` 新增 `SWAP_LEAD / SWAP_BA_LEAD / SWAP_TAIL`
+  三组谓语（「交换/互换/对调/调换」在前、把字句、谓语在后），先剥离「请你/帮我/麻烦」
+  等引导语与场景词，再在「和/与/跟」每个切分点打分（命中活动名 +4/边、两侧≥2 字 +2、
+  右侧不含连接词 +1），命中 `ACTION_NOISE`（换成/改为/去掉/删除/新增…）即弃，
+  同名返回 null。提示词改为「七种」动作并补第 7 条 swap 说明，`fromJson` 白名单
+  补回 `swap` 与原先漏掉的 `transport`。
+- **误判守卫**：`IntentParserService` 在 LLM 返回 `replace` 且原文含
+  「互换/交换/对调/调换」时弃用 LLM 结果，回落到规则解析，避免再出现「换位置」被
+  落地成「换景点」。
+- **swap 落地（trip-service）**：`swapByCommand` 交换列表引用（跨天时 `day` 一起换，
+  第二个名字不按 day 过滤），重算 a、b 两处邻接段，按「交换前当天最早开始时间」为
+  锚点重排整天时间（时间跟着位置走），最后全局重排 seq。失败文案区分「没找到 X」与
+  「是同一个景点，不用交换」。
+- **字段口径统一**：真实版本 JSON 是 camelCase + ISO 时间
+  （`scheduledStart: 2026-11-01T09:00:00`），而改稿链路只读写 snake_case +
+  `HH:mm`，导致「顺序换了、时间没换」。`AlternativeService` 新增
+  `readStart/readEnd/putStart/putEnd/putLeg` 与 ISO 感知的 `parseClock`：
+  camelCase 优先读取、按活动已有字段与格式回写（ISO 保留/替换日期），跨天交换时
+  日期跟着天走；`applyLeg` 只更新已有口径，不再给真实数据额外造出双份字段。
+- **新增活动补 end 且双口径**：`addByCommand` 落位后按最终 start + duration 补
+  `scheduled_end`，并同时写 camelCase（`scheduledStart/End`、`durationMin`），
+  因为 planner 的真实版本用 camel、旧代码/诊断按 snake 读（前端只有 start+end 齐
+  才显示「几点到几点」）。
+- **诊断规则同口径**：`DayFitRules` / `DayLoadRules` 读取时间/时长/路程时改为
+  camelCase 优先并支持 ISO datetime，避免对真实数据算错空档与负载。
+
+**涉及文件**：`plan-service/.../agent/edit/EditIntentRules.java`、
+`plan-service/.../agent/edit/IntentParserService.java`、
+`plan-service/.../dto/response/EditIntent.java`、
+`trip-service/.../service/AlternativeService.java`、
+`common-module/.../util/DayFitRules.java`、`common-module/.../util/DayLoadRules.java`；
+测试：`EditIntentSwapTest`（新增，8 项）、`IntentParserServiceTest`（+2）、
+`SwapPlacementTest`（新增，5 项，fixture 对齐真实 camelCase + ISO）、
+`AddFitPlacementTest`（+end 断言）；`scripts/verify-chat-edit.mjs`（新增 swap 端到端断言）。
+
+**验证方式与结果**
+
+| 验证项 | 结果 |
+|--------|------|
+| 定向测试 `SwapPlacementTest` / `AddFitPlacementTest` / `TransportCommandTest` / `DayLoadDiagnosisTest` / `AssistantInsightServiceTest` | **32/32 通过** |
+| `mvn -o -pl trip-service,plan-service -am test` | trip **278/278**、plan **330/330**，BUILD SUCCESS |
+| 后端全仓 `mvn -o test`（8 模块，停服运行） | **全部通过**，BUILD SUCCESS |
+| `mvn -o package -DskipTests` | BUILD SUCCESS |
+| `node scripts/verify-chat-edit.mjs` | **14/14 通过** |
+| 重启后 health | 8081–8086 全部 UP |
+| 运行态冒烟：真实行程 v5 → 「请你帮我交换西湖和灵隐寺的位置」 | v6 落地，`intent.action=swap`（fallback=false，confidence 1.0）；顺序变为 西湖(09:00-11:00) → 雷峰塔(11:31-13:01) → 灵隐寺(13:31-15:31)，时间随位置重排，字段只有 camelCase 一套 |
+| 运行态冒烟：同行程「帮我加一个杭州动物园」（camel 双写后复测） | v9 落地，第 2 天 18:30–20:00 新增；`scheduledStart/scheduledEnd`（camel）与 `scheduled_start/scheduled_end`（snake）都齐全，`durationMin=90`（前端可显示时间区间） |
+
+---
+
 ## [1.49.0] - 2026-10-19
 
 ### 功能：行程助手支持版本对比、版本列表与交通耗时问答

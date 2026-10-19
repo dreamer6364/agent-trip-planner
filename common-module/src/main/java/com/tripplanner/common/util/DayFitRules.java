@@ -231,7 +231,7 @@ public final class DayFitRules {
         if (act == null) {
             return null;
         }
-        return parseClock(first(act.get("scheduled_start"), act.get("startTime")));
+        return parseClock(first(act.get("scheduledStart"), first(act.get("scheduled_start"), act.get("startTime"))));
     }
 
     /** 活动的结束时刻：有 scheduled_end/endTime 直接用，否则用 开始+时长 推 */
@@ -239,7 +239,7 @@ public final class DayFitRules {
         if (act == null) {
             return null;
         }
-        LocalTime end = parseClock(first(act.get("scheduled_end"), act.get("endTime")));
+        LocalTime end = parseClock(first(act.get("scheduledEnd"), first(act.get("scheduled_end"), act.get("endTime"))));
         if (end != null) {
             return end;
         }
@@ -248,12 +248,12 @@ public final class DayFitRules {
     }
 
     private static int durationOf(Map<String, Object> act) {
-        int d = numToInt(first(act.get("duration_min"), act.get("durationMin")), DEFAULT_ACT_DURATION_MIN);
+        int d = numToInt(first(act.get("durationMin"), act.get("duration_min")), DEFAULT_ACT_DURATION_MIN);
         return d <= 0 ? DEFAULT_ACT_DURATION_MIN : d;
     }
 
     private static int travelOf(Map<String, Object> act) {
-        int t = numToInt(first(act.get("travel_duration_min"), act.get("travelDurationMin")),
+        int t = numToInt(first(act.get("travelDurationMin"), act.get("travel_duration_min")),
                 TRAVEL_BUFFER_MIN);
         return Math.max(0, t);
     }
@@ -272,8 +272,16 @@ public final class DayFitRules {
         if (v == null) {
             return null;
         }
+        String s = String.valueOf(v).trim();
+        int tIdx = s.indexOf('T');
+        if (tIdx >= 0) {
+            s = s.substring(tIdx + 1);
+        }
+        if (s.length() > 8) {
+            s = s.substring(0, 8);
+        }
         try {
-            return LocalTime.parse(String.valueOf(v).trim());
+            return LocalTime.parse(s);
         } catch (Exception e) {
             return null;
         }

@@ -67,9 +67,10 @@ await check('解析失败不臆造动作：返回空意图让调用方提示用�
   const rules = readJava('plan-service/src/main/java/com/tripplanner/plan/agent/edit/EditIntentRules.java')
   assert(/fromJson[\s\S]{0,800}?return null/.test(rules),
     'LLM 输出不合法时应返回 null 让调用方走兜底，而不是原样往下传')
-  // 白名单随 v1.43.0 扩到五类（多一个 diagnose），判据不能再写死成四类
-  assert(/List\.of\("replace", "remove", "add", "retime", "diagnose"\)\.contains/.test(rules),
-    '未校验动作是否在五类之内（未知动作会流到落地侧）')
+  // 白名单随功能扩展：v1.43.0 加 diagnose，v1.50.0 补 transport + swap，
+  // 判据不能再写死成最初的五类
+  assert(/List\.of\("replace", "remove", "add", "retime",\s*"diagnose", "transport", "swap"\)\.contains/.test(rules),
+    '未校验动作是否在白名单之内（未知动作会流到落地侧）')
   return '未知动作不会流到落地侧'
 })
 
@@ -111,6 +112,22 @@ await check('四类动作共用唯一落库出口（避免"改完忘了重建 ro
     assert(/commitVersion\(/.test(body), `${fn} 没有走统一出口`)
   }
   return '唯一出口覆盖了全部动作'
+})
+
+await check('swap 动作端到端接通（解析侧认得、落地侧有分支、走统一出口）', () => {
+  // v1.50.0：没有 swap 动作时，「交换 A 和 B 的位置」被 LLM 判成 replace，
+  // 一条真活动被静默换成另一条的重复副本 —— 链路任何一环缺了都会复发
+  const rules = readJava('plan-service/src/main/java/com/tripplanner/plan/agent/edit/EditIntentRules.java')
+  assert(rules.includes('"swap"'), '解析侧白名单/prompt 没写 swap')
+  assert(/swapNames/.test(rules), '解析侧没有交换说法的规则')
+  const svc = readJava('plan-service/src/main/java/com/tripplanner/plan/agent/edit/IntentParserService.java')
+  assert(/swapMisreadAsReplace/.test(svc), 'LLM 把交换判成 replace 时没有守卫')
+  const alt = readJava('trip-service/src/main/java/com/tripplanner/trip/service/AlternativeService.java')
+  assert(/case "swap" -> swapByCommand/.test(alt), 'applyEditIntent 没分派 swap')
+  const def = alt.indexOf('private Map<String, Object> swapByCommand(')
+  assert(def >= 0, '找不到 swapByCommand 的方法定义')
+  assert(/commitVersion\(/.test(alt.slice(def, def + 4000)), 'swapByCommand 没有走统一出口')
+  return 'swap 链路齐全'
 })
 
 await check('调时长不接受"太赶"这种没给时长的说法（拒绝瞎猜）', () => {

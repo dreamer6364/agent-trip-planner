@@ -224,6 +224,44 @@ class IntentParserServiceTest {
         assertFalse(intent.isFallback(), "裸「都」不是强量词: " + intent);
     }
 
+    // ==================== v1.50.0：交换被 LLM 误判成替换 ====================
+
+    @Test
+    @DisplayName("TC-14 「交换 A 和 B 的位置」+ LLM 判成 replace：拒绝它，走规则得到 swap"
+            + "（线上原句：replace 把颐和园换成了第二个国家博物馆）")
+    void swapMisreadAsReplace_rejected() {
+        EditIntent misread = new EditIntent();
+        misread.setAction("replace");
+        misread.setTargetName("颐和园");
+        misread.setNewName("国家博物馆");
+        misread.setFallback(false);
+        assertTrue(misread.isComplete(), "前置条件：LLM 结果本身是完整的，必须靠守卫拦下");
+
+        EditIntent intent = service.resolve(misread, request("请你帮我交换颐和园和国家博物馆的位置"));
+
+        assertTrue(intent.isFallback(), "必须退回规则兜底: " + intent);
+        assertEquals("swap", intent.getAction(),
+                "规则要识别成交换而不是替换：替换会把颐和园换成第二个国家博物馆");
+        assertEquals("颐和园", intent.getTargetName());
+        assertEquals("国家博物馆", intent.getNewName());
+    }
+
+    @Test
+    @DisplayName("TC-15 没有交换动词时 LLM 的 replace 照常采用（守卫不能误伤普通替换）")
+    void replaceWithoutSwapWords_kept() {
+        EditIntent good = new EditIntent();
+        good.setAction("replace");
+        good.setTargetName("故宫");
+        good.setNewName("颐和园");
+        good.setFallback(false);
+
+        EditIntent intent = service.resolve(good, request("把故宫换成颐和园"));
+
+        assertFalse(intent.isFallback(), "普通替换不能被交换守卫误伤: " + intent);
+        assertEquals("replace", intent.getAction());
+        assertEquals("颐和园", intent.getNewName());
+    }
+
     private static EditIntentRequest request(String rawInput) {
         EditIntentRequest r = new EditIntentRequest();
         r.setRawInput(rawInput);

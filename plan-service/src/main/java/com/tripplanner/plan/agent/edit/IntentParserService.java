@@ -80,7 +80,8 @@ public class IntentParserService {
         EditIntent chosen;
         if (llmIntent != null && llmIntent.isComplete()
                 && !hallucinatedNameOnRequest(llmIntent, request)
-                && !quantifierBatchGuess(llmIntent, request)) {
+                && !quantifierBatchGuess(llmIntent, request)
+                && !swapMisreadAsReplace(llmIntent, request)) {
             chosen = llmIntent;
         } else {
             chosen = EditIntentRules.parse(request);
@@ -140,6 +141,26 @@ public class IntentParserService {
         }
         String target = intent.getTargetName();
         return target != null && !target.isBlank() && !raw.contains(target.trim());
+    }
+
+    /** 交换动词（与 EditIntentRules 的交换规则同一口径） */
+    private static final Pattern SWAP_VERB = Pattern.compile("互换|交换|对调|调换");
+
+    /**
+     * 「原话是交换 + LLM 返回 replace」必须拒绝（v1.50.0）。
+     *
+     * <p>用户实测：「请你帮我交换颐和园和国家博物馆的位置」被 LLM 判成
+     * {@code replace(颐和园 → 国家博物馆)}，一条真活动被静默换成另一条的重复副本。
+     * 交换只调先后、不改变"行程里有哪些景点"，被当成替换执行就是数据破坏。
+     * 原话里带交换动词时一律退回规则兜底（规则能识别 swap；就算规则也认不出，
+     * 最坏也只是回一句"没理解"，绝不会执行破坏性的 replace）。
+     */
+    private static boolean swapMisreadAsReplace(EditIntent intent, EditIntentRequest request) {
+        if (!"replace".equals(intent.getAction())) {
+            return false;
+        }
+        String raw = request.getRawInput() == null ? "" : request.getRawInput();
+        return SWAP_VERB.matcher(raw).find();
     }
 
     /**
