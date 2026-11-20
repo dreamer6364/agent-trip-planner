@@ -827,6 +827,17 @@ public final class EditIntentRules {
                 .append("versionNum 填目标版本号（只说撤销就留空，表示回到上一版）；")
                 .append("不要把它当成删除或替换。\n\n");
 
+        List<String> memories = request.getMemories();
+        if (memories != null && !memories.isEmpty()) {
+            sb.append("已记住的历史改动（时间正序；只用于理解「刚才那个」指哪次改动，不要重复执行）：\n");
+            for (String memory : memories) {
+                if (memory != null && !memory.isBlank()) {
+                    sb.append("- ").append(memory.trim()).append('\n');
+                }
+            }
+            sb.append('\n');
+        }
+
         List<Map<String, Object>> hist = request.getHistory();
         if (hist != null && !hist.isEmpty()) {
             sb.append("最近对话（时间正序）：\n");

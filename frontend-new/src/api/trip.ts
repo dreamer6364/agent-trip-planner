@@ -1,5 +1,6 @@
 import { apiGet, apiPost, apiPut, apiDelete } from './index'
 import type {
+  AssistantMemory,
   Trip,
   TripListResponse,
   CreateTripRequest,
@@ -99,6 +100,15 @@ export const tripApi = {
 
   getChatHistory(id: string) {
     return apiGet<TripChatMessage[]>(`/api/trips/${id}/chat`)
+  },
+
+  /** 助手动作记忆（v1.55.0）：只含已成功落地的改稿摘要 */
+  getChatMemories(id: string) {
+    return apiGet<AssistantMemory[]>(`/api/trips/${id}/chat/memories`)
+  },
+
+  clearChatMemories(id: string) {
+    return apiDelete<{ cleared: number }>(`/api/trips/${id}/chat/memories`)
   },
 
   /**

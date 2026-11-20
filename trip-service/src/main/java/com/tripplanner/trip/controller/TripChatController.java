@@ -7,7 +7,9 @@ import com.tripplanner.trip.dto.request.FitChoiceRequest;
 import com.tripplanner.trip.dto.request.PlaceChoiceRequest;
 import com.tripplanner.trip.dto.request.SuggestionPickRequest;
 import com.tripplanner.trip.dto.request.TripChatSendRequest;
+import com.tripplanner.trip.dto.response.AssistantMemoryResponse;
 import com.tripplanner.trip.entity.TripChatMessage;
+import com.tripplanner.trip.service.AssistantMemoryService;
 import com.tripplanner.trip.service.TripChatService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -18,6 +20,7 @@ import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
+import java.util.Map;
 
 /**
  * 规划后对话改稿控制器（v1.41.0 功能 2）。
@@ -34,6 +37,7 @@ import java.util.List;
 public class TripChatController {
 
     private final TripChatService chatService;
+    private final AssistantMemoryService assistantMemoryService;
 
     /**
      * 发一句改稿指令。
@@ -126,5 +130,37 @@ public class TripChatController {
             @PathVariable String tripId
     ) {
         return ResponseEntity.ok(ApiResponse.success(chatService.history(tripId)));
+    }
+
+    /**
+     * 记忆列表（v1.55.0）。
+     *
+     * <p>只返回已成功落地的改稿动作摘要，不暴露内部 intent/result JSON。
+     */
+    @Operation(summary = "获取助手记忆", description = "按时间倒序返回该行程已记住的改稿动作")
+    @GetMapping("/{tripId}/chat/memories")
+    @RequirePermission(value = "trip:read", resourceId = "#tripId")
+    public ResponseEntity<ApiResponse<List<AssistantMemoryResponse>>> memories(
+            @AuthenticationPrincipal JwtAuthenticationToken auth,
+            @PathVariable String tripId
+    ) {
+        List<AssistantMemoryResponse> list = assistantMemoryService.list(auth.getUserId(), tripId)
+                .stream()
+                .map(AssistantMemoryResponse::from)
+                .toList();
+        return ResponseEntity.ok(ApiResponse.success(list));
+    }
+
+    /** 清除一段行程的助手记忆（软删除），返回实际清除条数 */
+    @Operation(summary = "清除助手记忆", description = "清除该行程已记住的改稿动作，之后助手不再引用")
+    @DeleteMapping("/{tripId}/chat/memories")
+    @RequirePermission(value = "trip:write", resourceId = "#tripId")
+    public ResponseEntity<ApiResponse<Map<String, Object>>> clearMemories(
+            @AuthenticationPrincipal JwtAuthenticationToken auth,
+            @PathVariable String tripId
+    ) {
+        int cleared = assistantMemoryService.clear(auth.getUserId(), tripId);
+        log.info("清除助手记忆: tripId={}, userId={}, cleared={}", tripId, auth.getUserId(), cleared);
+        return ResponseEntity.ok(ApiResponse.success(Map.of("cleared", cleared)));
     }
 }

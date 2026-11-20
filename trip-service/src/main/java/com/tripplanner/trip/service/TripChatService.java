@@ -9,6 +9,7 @@ import com.tripplanner.trip.dto.request.FitChoiceRequest;
 import com.tripplanner.trip.dto.request.ItineraryEditCommand;
 import com.tripplanner.trip.dto.request.PlaceChoiceRequest;
 import com.tripplanner.trip.dto.request.SuggestionPickRequest;
+import com.tripplanner.trip.entity.AssistantMemory;
 import com.tripplanner.trip.entity.Trip;
 import com.tripplanner.trip.entity.TripChatMessage;
 import com.tripplanner.trip.entity.TripVersion;
@@ -53,6 +54,7 @@ public class TripChatService {
     private final PlanServiceClient planServiceClient;
     private final AlternativeService alternativeService;
     private final AssistantInsightService assistantInsightService;
+    private final AssistantMemoryService assistantMemoryService;
     private final JsonUtils jsonUtils;
 
     /**
@@ -83,7 +85,15 @@ public class TripChatService {
         userMsg.setApplied(false);
         chatRepository.insert(userMsg);
 
-        // 2) 先问本地确定性技能（v1.49.0）。
+        // 2) 先答记忆问题（v1.55.0）。
+        // 「你记得我改过什么」「还记得我让你改了几次吗」有确定答案，直接读记忆表；
+        // 交给 LLM 既慢又可能编，尤其在 LLM 超时的环境里会把一句可答的话变成兜底。
+        Map<String, Object> memoryInsight = memoryReply(userId, tripId, message.trim());
+        if (memoryInsight != null) {
+            return insightTurn(tripId, userId, memoryInsight);
+        }
+
+        // 3) 再问本地确定性技能（v1.49.0）。
         // 「对比版本」「第二天交通要多久」这类问题有确定答案，交给意图解析/LLM 既慢，
         // 还可能被误判成 diagnose 或编一个数；版本和活动本来就在 trip-service，
         // 本地算完直接回。改稿指令通常不带问句特征，tryAnswer 会返回 null，
@@ -94,8 +104,8 @@ public class TripChatService {
             return insightTurn(tripId, userId, insight);
         }
 
-        // 3) 解析意图（带上历史：第二轮说「把它删了」才接得上）
-        Map<String, Object> intent = parseIntent(trip, message.trim(), history);
+        // 4) 解析意图（带上历史与记忆：第二轮说「把它删了」才接得上）
+        Map<String, Object> intent = parseIntent(trip, userId, message.trim(), history);
         if (intent.get("action") == null) {
             return chatTurn(tripId, userId, trip, message.trim(), history);
         }
@@ -135,6 +145,10 @@ public class TripChatService {
             assistant.setErrorMsg(msg == null ? "未能完成这次修改" : String.valueOf(msg));
         }
         chatRepository.insert(assistant);
+        if (ok && !diagnosed) {
+            assistantMemoryService.recordAction(
+                    userId, tripId, assistant.getId(), intent, applied);
+        }
         return assistant;
     }
 
@@ -187,6 +201,7 @@ public class TripChatService {
         request.put("city", cityOf(trip));
         request.put("activities", slimForPrompt(currentActivities(trip)));
         request.put("history", history == null ? List.of() : history);
+        request.put("memories", assistantMemoryService.promptLines(userId, tripId));
 
         String reply = null;
         Object candidates = null;
@@ -340,6 +355,10 @@ public class TripChatService {
             assistant.setErrorMsg(msg == null ? "未能完成这次修改" : String.valueOf(msg));
         }
         chatRepository.insert(assistant);
+        if (ok) {
+            assistantMemoryService.recordAction(
+                    userId, tripId, assistant.getId(), intent, applied);
+        }
         return assistant;
     }
 
@@ -451,6 +470,10 @@ public class TripChatService {
             assistant.setErrorMsg(msg == null ? "未能完成这次修改" : String.valueOf(msg));
         }
         chatRepository.insert(assistant);
+        if (ok) {
+            assistantMemoryService.recordAction(
+                    userId, tripId, assistant.getId(), storeIntent, applied);
+        }
         return assistant;
     }
 
@@ -648,6 +671,10 @@ public class TripChatService {
             assistant.setErrorMsg(msg == null ? "未能完成这次修改" : String.valueOf(msg));
         }
         chatRepository.insert(assistant);
+        if (ok) {
+            assistantMemoryService.recordAction(
+                    userId, tripId, assistant.getId(), intent, applied);
+        }
         return assistant;
     }
 
@@ -781,6 +808,106 @@ public class TripChatService {
         return list == null ? List.of() : list;
     }
 
+    /**
+     * 用户问「你记得我改过什么」/「清除记忆」时的确定性回复（v1.55.0）。
+     *
+     * <p>返回 null 表示这句话不是记忆指令，继续走原有的意图解析/对话链路。
+     * 问句判据故意收得比较窄：像「你记得把故宫换成颐和园吗」这种带改稿动作的句子
+     * 仍然要交给意图解析，不能被记忆问答截胡。
+     */
+    private Map<String, Object> memoryReply(String userId, String tripId, String message) {
+        // 「不要清除记忆」别掉进改稿解析，最后回一句「没找到清除记忆」；明确告知会保留
+        if (isNegatedClearMemoryCommand(message)) {
+            Map<String, Object> insight = new LinkedHashMap<>();
+            insight.put("kind", "memory_keep");
+            insight.put("reply", "好的，这趟行程的记忆会保留。");
+            return insight;
+        }
+        if (isClearMemoryCommand(message)) {
+            int cleared = assistantMemoryService.clear(userId, tripId);
+            Map<String, Object> insight = new LinkedHashMap<>();
+            insight.put("kind", "memory_forget");
+            insight.put("cleared", cleared);
+            insight.put("reply", cleared > 0
+                    ? "已清空这趟行程的 " + cleared + " 条改动记忆。之后我不会再引用之前的改动。"
+                    : "这趟行程还没有可清除的改动记忆。");
+            return insight;
+        }
+        if (!isMemoryQuestion(message)) {
+            return null;
+        }
+
+        List<AssistantMemory> recent = assistantMemoryService.list(userId, tripId);
+        Map<String, Object> insight = new LinkedHashMap<>();
+        insight.put("kind", "memory");
+        insight.put("count", recent.size());
+        if (recent.isEmpty()) {
+            insight.put("reply", "目前还没有记住任何改动。你让我改行程后，我会把成功的改动记下来。");
+            return insight;
+        }
+
+        int shown = Math.min(recent.size(), AssistantMemoryService.PROMPT_LIMIT);
+        StringBuilder reply = new StringBuilder("我记得你在这趟行程里做过 ")
+                .append(recent.size()).append(" 次改动");
+        reply.append(recent.size() > shown ? "，最近 " + shown + " 次是：" : "：");
+        // recent 是新→旧；回复按发生顺序（旧→新）列，读起来像一条时间线
+        for (int i = shown - 1; i >= 0; i--) {
+            reply.append('\n').append(shown - i).append(". ").append(recent.get(i).getContent());
+        }
+        insight.put("reply", reply.toString());
+        return insight;
+    }
+
+    private static boolean isClearMemoryCommand(String message) {
+        String m = message.replaceAll("\\s+", "");
+        if (m.isEmpty()) {
+            return false;
+        }
+        // 「不要清除记忆」「别删掉记忆」这类否定句不能触发删除
+        boolean negated = m.contains("不要") || m.contains("别")
+                || m.contains("不用") || m.contains("不想");
+        boolean explicit = !negated && (m.contains("清除") || m.contains("清空")
+                || m.contains("删掉") || m.contains("删除"))
+                && (m.contains("记忆") || m.contains("改动") || m.contains("改过"));
+        boolean forget = !negated && (m.contains("忘掉") || m.contains("忘记"))
+                && (m.contains("记忆") || m.contains("之前的改动")
+                || m.contains("历史改动") || m.contains("改过什么"));
+        return explicit || forget;
+    }
+
+    private static boolean isNegatedClearMemoryCommand(String message) {
+        String m = message.replaceAll("\\s+", "");
+        boolean negated = m.contains("不要") || m.contains("别")
+                || m.contains("不用") || m.contains("不想");
+        boolean clear = (m.contains("清除") || m.contains("清空")
+                || m.contains("删掉") || m.contains("删除") || m.contains("忘掉") || m.contains("忘记"))
+                && (m.contains("记忆") || m.contains("改动") || m.contains("改过"));
+        return negated && clear;
+    }
+
+    private static boolean isMemoryQuestion(String message) {
+        String m = message.replaceAll("\\s+", "");
+        boolean asks = m.contains("记得") || m.contains("记忆")
+                || m.contains("改过什么") || m.contains("改了什么")
+                || m.contains("改过哪些") || m.contains("做了什么")
+                || m.contains("历史改动") || m.contains("之前的改动")
+                || m.contains("上次改");
+        boolean question = m.contains("吗") || m.contains("什么") || m.contains("哪些")
+                || m.contains("多少") || m.contains("看看") || m.contains("查看")
+                || m.contains("说说") || m.contains("没有") || m.contains("？") || m.contains("?");
+        if (!asks || !question) {
+            return false;
+        }
+        // 带具体改稿动作的句子优先当指令执行，例如「你记得把故宫换成颐和园吗」
+        boolean edit = m.contains("换成") || m.contains("换到") || m.contains("改成")
+                || m.contains("删掉") || m.contains("删除") || m.contains("加个")
+                || m.contains("加上") || m.contains("移到") || m.contains("挪到")
+                || m.contains("调整") || m.contains("提前") || m.contains("推迟")
+                || m.contains("撤销");
+        return !edit || m.contains("改过什么") || m.contains("改了什么")
+                || m.contains("改过哪些") || m.contains("做了什么");
+    }
+
     // ------------------------------------------------------------------ 内部
 
     /**
@@ -789,13 +916,16 @@ public class TripChatService {
      * <p>解析不出来时返回一个 {@code action} 为空的意图，而不是 null ——
      * 返回 null 会让下游各自判空，迟早漏一处。
      */
-    private Map<String, Object> parseIntent(Trip trip, String message, List<Map<String, Object>> history) {
+    private Map<String, Object> parseIntent(Trip trip, String userId, String message,
+                                            List<Map<String, Object>> history) {
         Map<String, Object> request = new LinkedHashMap<>();
         request.put("rawInput", message);
         request.put("city", cityOf(trip));
         request.put("activities", slimForPrompt(currentActivities(trip)));
         // 带历史是「把它删了」这类指代能不能接上的分界线（v1.45.0）
         request.put("history", history == null ? List.of() : history);
+        // 记忆让「把刚才那个改回来」有上下文可指（v1.55.0）
+        request.put("memories", assistantMemoryService.promptLines(userId, trip.getId()));
         request.put("round", 1);
         try {
             ApiResponse<Map<String, Object>> resp = planServiceClient.parseEditIntent(AUTH_HEADER, request);

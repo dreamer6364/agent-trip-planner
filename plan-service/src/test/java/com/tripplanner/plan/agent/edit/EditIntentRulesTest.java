@@ -296,6 +296,19 @@ class EditIntentRulesTest {
         assertThat(prompt).contains("十种", "move", "shift", "undo", "sourceDay", "shiftMin", "versionNum");
     }
 
+    @Test
+    @DisplayName("TC-23 已落地记忆进入改稿提示词，且标明不要重复执行")
+    void promptCarriesMemories() {
+        EditIntentRequest req = new EditIntentRequest();
+        req.setRawInput("把刚才那个改回来");
+        req.setMemories(List.of("把故宫换成了颐和园"));
+        String prompt = EditIntentRules.buildPrompt(req);
+
+        assertThat(prompt).contains("已记住的历史改动");
+        assertThat(prompt).contains("把故宫换成了颐和园");
+        assertThat(prompt).contains("不要重复执行");
+    }
+
     // ==================== 工具 ====================
 
     private static EditIntent parse(String text) {

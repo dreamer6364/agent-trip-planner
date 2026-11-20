@@ -38,6 +38,13 @@ public class EditIntentRequest {
      */
     private List<Map<String, Object>> history;
 
+    /**
+     * 本行程已成功落地的改稿记忆（时间正序，v1.55.0）。
+     *
+     * <p>让「把刚才那个改回来」有具体动作可指；只作为上下文，不是要重复执行的指令。
+     */
+    private List<String> memories;
+
     /** 第几轮对话（累计），便于提示词做多轮消歧 */
     private Integer round = 1;
 }

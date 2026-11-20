@@ -37,4 +37,12 @@ public class ChatRequest {
      * <p>没有历史时 LLM 只能看到孤立一句，"改成 3 天"这种指代就接不上。
      */
     private List<ChatTurn> history;
+
+    /**
+     * 本行程已成功落地的改稿记忆（时间正序，v1.55.0）。
+     *
+     * <p>与 history 的区别：history 是"说过什么"，memories 是"行程真的改成了什么"。
+     * 只用于回答"你记得我改过什么"或理解"把刚才那个改回来"，不是新指令。
+     */
+    private List<String> memories;
 }

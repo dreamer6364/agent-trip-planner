@@ -2,7 +2,7 @@
 import { ref, watch, onMounted, onUnmounted, nextTick } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { tripApi } from '@/api/trip'
-import type { TripChatMessage } from '@/api/types'
+import type { AssistantMemory, TripChatMessage } from '@/api/types'
 import { createTaskScope } from '@/utils/taskScope'
 import { formatDurationText } from '@/utils/activity'
 
@@ -46,6 +46,11 @@ const messages = ref<TripChatMessage[]>([])
 const draft = ref('')
 const sending = ref(false)
 const loadingHistory = ref(false)
+const memoryOpen = ref(false)
+const memories = ref<AssistantMemory[]>([])
+const loadingMemories = ref(false)
+const clearingMemories = ref(false)
+const memoryNotice = ref('')
 const messageListRef = ref<HTMLElement | null>(null)
 const textareaRef = ref<HTMLTextAreaElement | null>(null)
 const fabRef = ref<HTMLButtonElement | null>(null)
@@ -89,6 +94,53 @@ async function loadHistory() {
   }
 }
 
+/** 记忆面板：展开时按需拉取，收起不占请求；再次展开会刷新 */
+async function toggleMemoryPanel() {
+  if (memoryOpen.value) {
+    memoryOpen.value = false
+    return
+  }
+  memoryOpen.value = true
+  await loadMemories()
+}
+
+async function loadMemories() {
+  loadingMemories.value = true
+  memoryNotice.value = ''
+  await scope.run(() => tripApi.getChatMemories(props.tripId), {
+    onSuccess: (list) => {
+      memories.value = Array.isArray(list) ? list : []
+    },
+    onError: () => {
+      memories.value = []
+      memoryNotice.value = t('chat.memory.loadFailed')
+    },
+  })
+  loadingMemories.value = false
+}
+
+function refreshMemoriesIfOpen() {
+  if (memoryOpen.value) void loadMemories()
+}
+
+async function clearMemories() {
+  if (clearingMemories.value || memories.value.length === 0) return
+  if (!window.confirm(t('chat.memory.clearConfirm'))) return
+  clearingMemories.value = true
+  memoryNotice.value = ''
+  await scope.run(() => tripApi.clearChatMemories(props.tripId), {
+    onSuccess: (result) => {
+      const count = result?.cleared ?? 0
+      memories.value = []
+      memoryNotice.value = t('chat.memory.cleared', { count })
+    },
+    onError: () => {
+      memoryNotice.value = t('chat.memory.loadFailed')
+    },
+  })
+  clearingMemories.value = false
+}
+
 async function send() {
   const text = draft.value.trim()
   if (!text || sending.value) return
@@ -106,6 +158,7 @@ async function send() {
         if (reply.applied) {
           emit('applied')
         }
+        refreshMemoriesIfOpen()
       }
       scrollToBottom()
     },
@@ -174,6 +227,7 @@ const suggestions = [
   '太赶了',
   '对比最近两个版本',
   '第二天交通要多久',
+  '你记得我改过什么吗',
   '你好',
   '有什么好玩的？',
 ]
@@ -574,6 +628,7 @@ async function choose(msg: TripChatMessage, candidate: PlaceCandidate) {
           if (reply.applied) {
             emit('applied')
           }
+          refreshMemoriesIfOpen()
         }
         scrollToBottom()
       },
@@ -611,6 +666,7 @@ async function applySuggestion(msg: TripChatMessage, suggestion: DaySuggestion) 
           if (reply.applied) {
             emit('applied')
           }
+          refreshMemoriesIfOpen()
         }
         scrollToBottom()
       },
@@ -656,6 +712,7 @@ async function chooseFit(msg: TripChatMessage, pick: {
           if (reply.applied) {
             emit('applied')
           }
+          refreshMemoriesIfOpen()
         }
         scrollToBottom()
       },
@@ -707,17 +764,60 @@ async function chooseFit(msg: TripChatMessage, pick: {
               <h3 class="text-base font-bold text-surface-900 dark:text-white">{{ t('chat.title') }}</h3>
               <p class="mt-0.5 text-xs text-surface-500 dark:text-surface-400">{{ t('chat.subtitle') }}</p>
             </div>
-            <button
-              type="button"
-              class="rounded-lg p-2 text-surface-400 transition-colors hover:bg-surface-100 hover:text-surface-600 dark:hover:bg-surface-700"
-              :aria-label="t('common.close')"
-              @click="open = false"
-            >
-              <svg class="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" />
-              </svg>
-            </button>
+            <div class="flex items-center gap-1">
+              <button
+                type="button"
+                class="rounded-lg p-2 text-surface-400 transition-colors hover:bg-surface-100 hover:text-surface-600 dark:hover:bg-surface-700"
+                :class="{ 'bg-surface-100 text-brand-600 dark:bg-surface-700 dark:text-brand-400': memoryOpen }"
+                :aria-label="t('chat.memory.open')"
+                :aria-expanded="memoryOpen"
+                @click="toggleMemoryPanel"
+              >
+                <svg class="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4" />
+                </svg>
+              </button>
+              <button
+                type="button"
+                class="rounded-lg p-2 text-surface-400 transition-colors hover:bg-surface-100 hover:text-surface-600 dark:hover:bg-surface-700"
+                :aria-label="t('common.close')"
+                @click="open = false"
+              >
+                <svg class="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" />
+                </svg>
+              </button>
+            </div>
           </header>
+
+          <!-- 助手记忆（v1.55.0）：只列成功落地的改动，可一键清除 -->
+          <div v-if="memoryOpen" class="border-b border-surface-200 bg-surface-50/70 px-5 py-3 dark:border-surface-700 dark:bg-surface-900/30">
+            <div class="flex items-center justify-between gap-3">
+              <p class="text-sm font-semibold text-surface-900 dark:text-white">{{ t('chat.memory.title') }}</p>
+              <button
+                v-if="memories.length > 0"
+                type="button"
+                :disabled="clearingMemories"
+                class="text-xs font-medium text-rose-600 transition-colors hover:text-rose-700 disabled:cursor-not-allowed disabled:opacity-50 dark:text-rose-400"
+                @click="clearMemories"
+              >
+                {{ clearingMemories ? t('chat.memory.clearing') : t('chat.memory.clear') }}
+              </button>
+            </div>
+            <p v-if="loadingMemories" class="mt-2 text-xs text-surface-400">{{ t('chat.memory.loading') }}</p>
+            <p v-else-if="memories.length === 0" class="mt-2 text-xs text-surface-400">{{ t('chat.memory.empty') }}</p>
+            <ul v-else class="mt-2 max-h-44 space-y-1.5 overflow-y-auto pr-1">
+              <li
+                v-for="memory in memories"
+                :key="memory.id"
+                class="rounded-lg bg-white px-3 py-2 text-xs leading-relaxed text-surface-700 shadow-sm dark:bg-surface-700 dark:text-surface-200"
+              >
+                {{ memory.content }}
+              </li>
+            </ul>
+            <p v-if="memoryNotice" class="mt-2 text-xs text-brand-600 dark:text-brand-400">{{ memoryNotice }}</p>
+            <p class="mt-2 text-[11px] leading-relaxed text-surface-400">{{ t('chat.memory.hint') }}</p>
+          </div>
 
           <!-- 消息流 -->
           <div class="relative flex-1 overflow-hidden">

@@ -77,6 +77,8 @@ export interface Trip {
   userId: string
   title: string
   rawInput: string
+  /** AI 生成的意图摘要（公开面用它替代 rawInput 展示） */
+  summary?: string | null
   parsedInput?: ParsedInput
   timeStart: string
   timeEnd: string
@@ -406,6 +408,16 @@ export interface TripChatMessage {
   /** 落地结果 JSON 字符串（新版本 id / 摘要） */
   resultJson?: string | null
   errorMsg?: string | null
+  createdAt?: string
+}
+
+/** 行程助手动作记忆（后端已成功落地的改稿摘要） */
+export interface AssistantMemory {
+  id: string
+  /** ACTION：改稿动作；PREFERENCE：偏好（预留） */
+  memoryType: string
+  content: string
+  sourceMessageId?: string | null
   createdAt?: string
 }
 
