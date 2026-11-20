@@ -11,6 +11,64 @@ TripForge 的所有重要变更都会记录在此文件中。
 
 ---
 
+## [1.52.0] - 2026-10-20
+
+### 功能：私密链接/密码分享闭环，分享配置与导出权限全面收口
+
+真实用户排查发现分享链路存在三处互相放大的问题：密码分享仍会被写成 `isPublic=true`，
+公开列表和按 ID 访问都能绕过密码；撤销分享只把 token 置空，但 MyBatis-Plus 跳过 null，
+旧链接继续有效；分享配置里的密码哈希随行程详情/导出文件外泄。本轮把「公开」与
+「持链接可访问」拆成两个独立概念，并补齐密码存储、导出授权和前端展示。
+
+- **分享语义拆分**：`isPublic=true` 只表示进入公开列表/可按 ID 匿名访问；
+  `shareToken` 表示持链接可访问。设置密码时强制 `isPublic=false`，未设密码时由
+  调用方决定是否公开；`isPublic=false + shareToken` 即「私密链接分享」，
+  `GET /api/trips/shared/{token}` 不再要求 `is_public=true`。
+- **密码安全**：分享密码改为 BCrypt 存储，兼容旧明文并在首次成功访问后原地升级；
+  响应、日志、行程详情、分享页和 JSON/模板导出均不返回密码哈希。
+- **存量数据兜底**：读取侧把「`shareConfig.password` 非空」一律视为不可公开，
+  `TripService.getTrip`、`TripAccessProvider`、`TripExportService` 三处同时收紧；
+  公开列表/搜索/计数 SQL 排除带密码行程，修复前被写成公开的存量密码分享不再泄露。
+- **导出授权**：非属主导出公开行程时同时检查 `isPublic`、密码保护与
+  `shareConfig.allowExport`；密码分享/私密分享/关闭导出的公开行程一律 403。
+- **撤销彻底化**：改用显式 `UpdateWrapper` 执行
+  `is_public=false, share_token=NULL, preferences 去掉 shareConfig`，
+  不再依赖会跳过 null 的 `updateById`。
+- **分享链接与前端展示**：后端 `share.base-url` 默认改为网关 `http://localhost:8086`；
+  分享弹窗以当前站点 `origin` 生成 `/s/{token}`，避免旧域名；分享页根据服务端
+  实际 `isPublic` 展示「公开分享/私密分享」；创建密码分享后开关状态以服务端返回为准。
+- **公开页稳定性**：未登录时不再挂载通知铃铛，避免轮询 401 把 `/`、`/explore`
+  等公开页重定向到登录页；分享页同时兼容 `ApiError.status` 与旧 axios 错误结构，
+  修复密码错误时无法正确进入解锁态的问题。
+
+**涉及文件**：`trip-service/.../service/TripShareService.java`、
+`trip-service/.../service/TripService.java`、`trip-service/.../service/TripExportService.java`、
+`trip-service/.../security/TripAccessProvider.java`、`trip-service/.../repository/TripRepository.java`、
+`trip-service/src/main/resources/application.yml`、
+`gateway/.../config/RevocationAwareReactiveJwtDecoder.java`、
+`frontend-new/src/components/layout/AppNavbar.vue`、
+`frontend-new/src/components/share/ShareDialog.vue`、`ShareView.vue`、
+`frontend-new/src/views/SharePage.vue`、`frontend-new/src/i18n/{zh-CN,en-US}.json`；
+测试：`TripShareServiceAccessPolicyTest`、`TripExportServiceTest`、
+`TripServiceShareTokenDelegationTest`、`TripAccessProviderTest`、
+`TripServiceListQueryCountTest`、`RevocationAwareReactiveJwtDecoderTest`。
+
+**验证方式与结果**
+
+| 验证项 | 结果 |
+|--------|------|
+| `trip-service` 全量测试 | **309/309 通过** |
+| `gateway` 全量测试（停服运行） | **107/107 通过**，BUILD SUCCESS |
+| API E2E `p0-share-e2e.ps1` | **43/43 通过**：密码强制私有、错误/缺失密码 401、正确密码 200、公开列表不含密码分享、非属主导出 403、撤销后 404、旧公开密码分享不可读、登出令牌 401 |
+| 浏览器 E2E | **9/9 通过**：匿名 `/`、`/explore` 不跳登录；密码提示/错误/解锁；私密标签；分享链接 origin |
+| 数据库抽查 | 撤销后 `is_public=0`、`share_token=NULL`、`shareConfig` 已清除；密码字段为 BCrypt |
+| 重启后 health | 8081–8086 全部 UP |
+
+> 测试注意：`gateway` 的 `ActuatorSecurityTest` / `RateLimiterMountTest` 默认下游未启动；
+> 若 8081–8086 正在运行，真实下游会返回 401/403，导致这两条断言误报。全量网关测试须先停服。
+
+---
+
 ## [1.51.0] - 2026-10-19
 
 ### 功能：助手支持「挪到某天/某时段」「整体提前/推迟」「撤销上一步」；新增每日安排/行程总览/哪天最松问答
@@ -3239,61 +3297,3 @@ ISSUE-039 把 Boot 3.1.5 → 3.5.16 时只对齐了 Spring 官方那几条线，
 - [ ] 天气 API 集成，用于户外活动推荐
 - [ ] 用户偏好学习，基于规划历史
 - [ ] rawInput 天数与前端日期区间不一致时的确认交互
-## [1.52.0] - 2026-10-20
-
-### 功能：私密链接/密码分享闭环，分享配置与导出权限全面收口
-
-真实用户排查发现分享链路存在三处互相放大的问题：密码分享仍会被写成 `isPublic=true`，
-公开列表和按 ID 访问都能绕过密码；撤销分享只把 token 置空，但 MyBatis-Plus 跳过 null，
-旧链接继续有效；分享配置里的密码哈希随行程详情/导出文件外泄。本轮把「公开」与
-「持链接可访问」拆成两个独立概念，并补齐密码存储、导出授权和前端展示。
-
-- **分享语义拆分**：`isPublic=true` 只表示进入公开列表/可按 ID 匿名访问；
-  `shareToken` 表示持链接可访问。设置密码时强制 `isPublic=false`，未设密码时由
-  调用方决定是否公开；`isPublic=false + shareToken` 即「私密链接分享」，
-  `GET /api/trips/shared/{token}` 不再要求 `is_public=true`。
-- **密码安全**：分享密码改为 BCrypt 存储，兼容旧明文并在首次成功访问后原地升级；
-  响应、日志、行程详情、分享页和 JSON/模板导出均不返回密码哈希。
-- **存量数据兜底**：读取侧把「`shareConfig.password` 非空」一律视为不可公开，
-  `TripService.getTrip`、`TripAccessProvider`、`TripExportService` 三处同时收紧；
-  公开列表/搜索/计数 SQL 排除带密码行程，修复前被写成公开的存量密码分享不再泄露。
-- **导出授权**：非属主导出公开行程时同时检查 `isPublic`、密码保护与
-  `shareConfig.allowExport`；密码分享/私密分享/关闭导出的公开行程一律 403。
-- **撤销彻底化**：改用显式 `UpdateWrapper` 执行
-  `is_public=false, share_token=NULL, preferences 去掉 shareConfig`，
-  不再依赖会跳过 null 的 `updateById`。
-- **分享链接与前端展示**：后端 `share.base-url` 默认改为网关 `http://localhost:8086`；
-  分享弹窗以当前站点 `origin` 生成 `/s/{token}`，避免旧域名；分享页根据服务端
-  实际 `isPublic` 展示「公开分享/私密分享」；创建密码分享后开关状态以服务端返回为准。
-- **公开页稳定性**：未登录时不再挂载通知铃铛，避免轮询 401 把 `/`、`/explore`
-  等公开页重定向到登录页；分享页同时兼容 `ApiError.status` 与旧 axios 错误结构，
-  修复密码错误时无法正确进入解锁态的问题。
-
-**涉及文件**：`trip-service/.../service/TripShareService.java`、
-`trip-service/.../service/TripService.java`、`trip-service/.../service/TripExportService.java`、
-`trip-service/.../security/TripAccessProvider.java`、`trip-service/.../repository/TripRepository.java`、
-`trip-service/src/main/resources/application.yml`、
-`gateway/.../config/RevocationAwareReactiveJwtDecoder.java`、
-`frontend-new/src/components/layout/AppNavbar.vue`、
-`frontend-new/src/components/share/ShareDialog.vue`、`ShareView.vue`、
-`frontend-new/src/views/SharePage.vue`、`frontend-new/src/i18n/{zh-CN,en-US}.json`；
-测试：`TripShareServiceAccessPolicyTest`、`TripExportServiceTest`、
-`TripServiceShareTokenDelegationTest`、`TripAccessProviderTest`、
-`TripServiceListQueryCountTest`、`RevocationAwareReactiveJwtDecoderTest`。
-
-**验证方式与结果**
-
-| 验证项 | 结果 |
-|--------|------|
-| `trip-service` 全量测试 | **309/309 通过** |
-| `gateway` 全量测试（停服运行） | **107/107 通过**，BUILD SUCCESS |
-| API E2E `p0-share-e2e.ps1` | **43/43 通过**：密码强制私有、错误/缺失密码 401、正确密码 200、公开列表不含密码分享、非属主导出 403、撤销后 404、旧公开密码分享不可读、登出令牌 401 |
-| 浏览器 E2E | **9/9 通过**：匿名 `/`、`/explore` 不跳登录；密码提示/错误/解锁；私密标签；分享链接 origin |
-| 数据库抽查 | 撤销后 `is_public=0`、`share_token=NULL`、`shareConfig` 已清除；密码字段为 BCrypt |
-| 重启后 health | 8081–8086 全部 UP |
-
-> 测试注意：`gateway` 的 `ActuatorSecurityTest` / `RateLimiterMountTest` 默认下游未启动；
-> 若 8081–8086 正在运行，真实下游会返回 401/403，导致这两条断言误报。全量网关测试须先停服。
-
----
-
