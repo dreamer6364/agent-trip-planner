@@ -18,6 +18,7 @@ public class TripResponse {
     private String userId;
     private String title;
     private String rawInput;
+    private String summary; // 解析结果中的安全摘要（公开列表/分享页用，不含原始输入）
     private Object parsedInput; // JSON object
     private LocalDateTime timeStart;
     private LocalDateTime timeEnd;

@@ -1,10 +1,15 @@
-package com.tripplanner.auth.util;
+package com.tripplanner.common.util;
 
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * 解析登录请求来源 IP（ISSUE-024, 1.38.24；ISSUE-056 加固）。
+ * 解析请求来源 IP（ISSUE-024, 1.38.24；ISSUE-056 加固）。
+ *
+ * <p>原先只有 auth-service 有这份实现（{@code com.tripplanner.auth.util.ClientIpResolver}），
+ * trip-service 要给「分享密码暴力尝试」做分桶时又需要同样的口径 ——
+ * 两边各抄一份必然漂移（取第一跳还是最后一跳、是否归一化 IPv4-mapped IPv6），
+ * 所以统一收敛到这里，auth-service 与 trip-service 共用同一份。</p>
  *
  * <p>取值顺序：</p>
  * <ol>

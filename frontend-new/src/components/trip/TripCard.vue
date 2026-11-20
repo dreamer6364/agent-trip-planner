@@ -113,8 +113,15 @@ const activityCount = computed(() => {
   return props.trip.activityCount ?? props.trip.latestVersion?.activities?.length ?? 0
 })
 
+/**
+ * 卡片描述。
+ *
+ * ISSUE-059：公开列表（/api/trips/public，匿名可达）不再返回 rawInput ——
+ * 那是属主写给 AI 的原话，常夹带个人信息。列表改用后端给出的 summary
+ * （AI 生成的意图摘要）；属主自己的列表仍带 rawInput，作为兜底。
+ */
 const truncatedDescription = computed(() => {
-  const text = props.trip.rawInput || ''
+  const text = props.trip.summary || props.trip.rawInput || ''
   return text.length > 80 ? text.slice(0, 80) + '...' : text
 })
 

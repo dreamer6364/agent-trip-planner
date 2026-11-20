@@ -4,6 +4,7 @@ import com.tripplanner.common.security.JwtAuthenticationToken;
 import com.tripplanner.common.annotation.RequirePermission;
 import com.tripplanner.common.response.ApiResponse;
 import com.tripplanner.common.response.Meta;
+import com.tripplanner.common.util.ClientIpResolver;
 import com.tripplanner.trip.dto.request.CreateTripRequest;
 import com.tripplanner.trip.dto.request.UpdateTripRequest;
 import com.tripplanner.trip.dto.response.TripListResponse;
@@ -12,6 +13,7 @@ import com.tripplanner.trip.service.TripService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
@@ -132,18 +134,22 @@ public class TripController {
         return ResponseEntity.ok(ApiResponse.success(result));
     }
 
-    @Operation(summary = "通过分享链接访问行程 (无需登录)")
+    @Operation(summary = "通过分享链接访问行程 (无需登录)",
+            description = "链接设了密码时必须提供 password（query 或 X-Share-Password 头）")
     @GetMapping("/shared/{token}")
     public ResponseEntity<ApiResponse<TripResponse>> getByShareToken(
             @Parameter(description = "分享 Token") @PathVariable String token,
             @Parameter(description = "分享密码（链接设了密码时必填）")
             @RequestParam(required = false) String password,
             @Parameter(description = "分享密码，也可通过请求头传递")
-            @RequestHeader(value = "X-Share-Password", required = false) String passwordHeader
+            @RequestHeader(value = "X-Share-Password", required = false) String passwordHeader,
+            HttpServletRequest request
     ) {
         // query 参数优先，退回头：避免密码随 URL 进网关/浏览器历史时也留一条可用通道
-        TripResponse trip = tripService.getByShareToken(token,
-                password != null && !password.isBlank() ? password : passwordHeader);
+        String pwd = password != null && !password.isBlank() ? password : passwordHeader;
+        // ISSUE-059：来源 IP 交给「猜密码」计数分桶 —— 网关已把客户端 IP 写进 X-Client-IP
+        String clientIp = ClientIpResolver.resolve(request);
+        TripResponse trip = tripService.getByShareToken(token, pwd, clientIp);
         return ResponseEntity.ok(ApiResponse.success(trip));
     }
 }

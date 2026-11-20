@@ -1,4 +1,4 @@
-package com.tripplanner.auth.util;
+package com.tripplanner.common.util;
 
 import jakarta.servlet.http.HttpServletRequest;
 import org.junit.jupiter.api.DisplayName;
@@ -9,11 +9,14 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 /**
- * ISSUE-024（1.38.24）：登录来源 IP 解析。
+ * ISSUE-024（1.38.24）：请求来源 IP 解析。
  *
  * <p>ISSUE-056 加固：XFF 由"取第一跳"改为"取最后一跳" —— 每次代理把上一跳追加到右端，
  * 最左那一跳正是客户端可以任意填写的位置；同时新增对网关写入的 {@code X-Client-IP}
  * 的优先读取。伪造该头至多把计数挪到别的桶，不应挪到别的<b>用户</b>头上。</p>
+ *
+ * <p>ISSUE-059（1.53.0）：本类从 auth-service 上移到 common-module，
+ * 供 trip-service 的「分享密码暴力尝试计数」共用同一份口径。</p>
  */
 class ClientIpResolverTest {
 
