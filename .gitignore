@@ -206,6 +206,11 @@ agent-fallback-debug.txt
 e2e-*-report.txt
 stdout.log
 
+# 本地 Agent 工作区与生成的 issue 草稿（非源码资产）
+.workbuddy/
+issues/_gen_*.py
+issues/prompts/
+
 # ------------------------------------------
 # 构建引导（ISSUE-055）
 # ------------------------------------------
