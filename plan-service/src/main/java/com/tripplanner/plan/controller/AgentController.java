@@ -7,6 +7,7 @@ import com.tripplanner.plan.agent.TripPlanningAgent;
 import com.tripplanner.plan.agent.chat.AgentChatService;
 import com.tripplanner.plan.agent.clarify.PoiClarifyService;
 import com.tripplanner.plan.agent.edit.IntentParserService;
+import com.tripplanner.plan.agent.mcp.AmapMcpService;
 import com.tripplanner.plan.dto.request.ChatRequest;
 import com.tripplanner.plan.dto.request.ClarifyRequest;
 import com.tripplanner.plan.dto.request.EditIntentRequest;
@@ -54,6 +55,7 @@ public class AgentController {
     private final IntentParserService intentParserService;
     private final PlaceRecommendService placeRecommendService;
     private final AgentChatService agentChatService;
+    private final AmapMcpService amapMcpService;
 
     @Value("${zhipu.api-key:${llm.api-key:}}")
     private String apiKey;
@@ -329,5 +331,18 @@ public class AgentController {
             "service", "TripPlanningAgent",
             "model", model
         )));
+    }
+
+    /**
+     * 高德 MCP 连接状态（v1.54.0）。
+     *
+     * <p>首次访问会触发 initialize + tools/list，因此能真实验证 key 与网络是否可用；
+     * 返回体只有工具名，不含 key 与完整 URL。MCP 不可用时 connected=false，
+     * agent 仍按原有工具工作，不算服务错误，HTTP 恒为 200。
+     */
+    @GetMapping("/mcp/status")
+    @Operation(summary = "高德 MCP 状态", description = "返回高德 MCP 是否启用、是否连通、已发现的工具名；不含 key")
+    public ResponseEntity<ApiResponse<AmapMcpService.Status>> mcpStatus() {
+        return ResponseEntity.ok(ApiResponse.success(amapMcpService.status()));
     }
 }

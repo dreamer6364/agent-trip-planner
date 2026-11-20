@@ -60,5 +60,19 @@ class ChatPhraseRulesTest {
     void handlesNull() {
         assertFalse(ChatPhraseRules.isRecommendation(null));
         assertFalse(ChatPhraseRules.isGreeting(null));
+        assertFalse(ChatPhraseRules.isWeatherQuestion(null));
+    }
+
+    @Test
+    @DisplayName("TC-05 天气问题才触发 MCP：问安排、寒暄都不算")
+    void recognizesWeatherQuestions() {
+        assertTrue(ChatPhraseRules.isWeatherQuestion("杭州明天天气怎么样"));
+        assertTrue(ChatPhraseRules.isWeatherQuestion("明天下雨吗"));
+        assertTrue(ChatPhraseRules.isWeatherQuestion("那边气温多少度"));
+        assertTrue(ChatPhraseRules.isWeatherQuestion("要带外套吗，冷不冷"));
+        assertFalse(ChatPhraseRules.isWeatherQuestion("今天怎么样"));
+        assertFalse(ChatPhraseRules.isWeatherQuestion("第二天为什么这么满"));
+        assertFalse(ChatPhraseRules.isWeatherQuestion("推荐一个博物馆"));
+        assertFalse(ChatPhraseRules.isWeatherQuestion("你好"));
     }
 }

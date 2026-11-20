@@ -51,12 +51,14 @@ class AgentControllerPlanContractTest {
     private PlaceRecommendService placeRecommendService;
     @Mock
     private com.tripplanner.plan.agent.chat.AgentChatService agentChatService;
+    @Mock
+    private com.tripplanner.plan.agent.mcp.AmapMcpService amapMcpService;
     private AgentController controller;
 
     @BeforeEach
     void setUp() {
         controller = new AgentController(tripPlanningAgent, reActAgent, poiClarifyService,
-                intentParserService, placeRecommendService, agentChatService);
+                intentParserService, placeRecommendService, agentChatService, amapMcpService);
     }
 
     private ApiResponse<Map<String, Object>> callPlanItinerary(Map<String, Object> agentResult) {
@@ -147,5 +149,22 @@ class AgentControllerPlanContractTest {
 
         assertTrue(resp.isSuccess());
         assertEquals("杭州", resp.getData().get("city"));
+    }
+
+    @Test
+    @DisplayName("MCP 状态 - 原样返回连接与工具信息，不含 key")
+    void mcpStatus_shouldExposeSnapshot() {
+        when(amapMcpService.status()).thenReturn(new com.tripplanner.plan.agent.mcp.AmapMcpService.Status(
+                true, true, "mcp.amap.com", 12, List.of("maps_weather", "maps_geo"), null, null));
+
+        ResponseEntity<ApiResponse<com.tripplanner.plan.agent.mcp.AmapMcpService.Status>> resp =
+                controller.mcpStatus();
+
+        assertEquals(200, resp.getStatusCode().value());
+        assertNotNull(resp.getBody());
+        assertTrue(resp.getBody().isSuccess());
+        assertTrue(resp.getBody().getData().connected());
+        assertEquals(12, resp.getBody().getData().toolCount());
+        assertEquals("mcp.amap.com", resp.getBody().getData().endpointHost());
     }
 }

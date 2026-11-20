@@ -101,6 +101,15 @@ amap:
   place-url: https://restapi.amap.com/v3/place/text
   around-url: https://restapi.amap.com/v3/place/around
   qps-limit: 50
+  # 高德 MCP Server（v1.54.0）：Streamable HTTP，key 复用上面的 amap.api-key。
+  # 官方已于 2026-03-17 下线 SSE，不要再配 /sse 端点。
+  mcp:
+    enabled: true
+    url: https://mcp.amap.com/mcp
+    connect-timeout-ms: 5000
+    request-timeout-ms: 15000
+    tools-ttl-seconds: 600
+    max-observation-chars: 6000
 
 # 模糊需求澄清（v1.39.0）：/api/agent/clarify
 # 澄清是"用户正在等"的交互动作，超时与 token 上限都要比离线规划克制得多

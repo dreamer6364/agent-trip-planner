@@ -28,6 +28,10 @@ public final class ChatPhraseRules {
     private static final Pattern ASK_FOR =
             Pattern.compile("(?:有|想要|想找|想逛)[^，。！？!?]{0,10}(?:吗|么|嘛)");
 
+    /** 天气类问题（v1.54.0）：命中才去调高德 MCP，避免每轮闲聊都打外网 */
+    private static final Pattern WEATHER = Pattern.compile(
+            "天气|气温|温度|下雨|降雨|下雪|冷不冷|热不热|降温|升温|穿什么|风力|刮风");
+
     /** 句首寒暄/客套（只用于兜底文案的分支选择，不影响主链路） */
     private static final Pattern GREETING = Pattern.compile(
             "^(?:你好|您好|你好呀|嗨|哈喽|hello|hi|hey|在吗|在么|在不在|早上好|上午好|下午好|晚上好|早|晚安"
@@ -54,5 +58,15 @@ public final class ChatPhraseRules {
      */
     public static boolean isGreeting(String text) {
         return text != null && GREETING.matcher(text.trim()).find();
+    }
+
+    /**
+     * 这句话是不是在问天气（v1.54.0）。
+     *
+     * <p>只有命中才去调高德 MCP：天气查询要打外网，闲聊轮没必要多付一次网络往返。
+     * 判据刻意收窄 —— 「今天怎么样」不算天气，「明天会下雨吗」算。
+     */
+    public static boolean isWeatherQuestion(String text) {
+        return text != null && WEATHER.matcher(text.trim()).find();
     }
 }
