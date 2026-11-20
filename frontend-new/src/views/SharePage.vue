@@ -29,14 +29,18 @@ const unlockLoading = ref(false)
  * 后端语义（`TripShareService.validateShareAccess`，见 ISSUE-019）：
  * - **401** = 该链接设了密码，而访问者未提供或密码不正确；
  * - **404** = 链接无效 / 已过期 / 行程未公开或已删除；
- * - **403** = 该行程不允许这样访问。
+ * - **403** = 该行程不允许这样访问；
+ * - **429** = 密码尝试次数过多，被临时锁定（ISSUE-059）。
  *
  * ISSUE-034：原实现把 403 当成"需要密码"，而后端实际返回的是 401 ——
  * 密码保护的链接会被误判成"行程不存在"；提交密码后又把 401/404/网络故障
  * 一律报成"密码错误"，用户输入对了也永远进不去。
  */
 function statusOf(err: unknown): number | undefined {
-  return (err as { response?: { status?: number } }).response?.status
+  // api 客户端已把 axios 错误归一化为 ApiError（status 在顶层）；
+  // 兼容拦截器/测试里可能残留的原始 axios 错误。
+  const e = err as { status?: number; response?: { status?: number } }
+  return e?.status ?? e?.response?.status
 }
 
 async function fetchSharedTrip(pwd?: string) {
@@ -51,6 +55,11 @@ async function fetchSharedTrip(pwd?: string) {
     const status = statusOf(err)
     if (status === 401) {
       needsPassword.value = true
+    } else if (status === 429) {
+      // ISSUE-059：密码尝试次数过多被锁 —— 仍要展示解锁框（锁定期内输对密码也进不去），
+      // 只是明确告诉用户是「锁定」而不是「链接不存在」。
+      needsPassword.value = true
+      passwordError.value = t('sharePage.tooManyAttempts')
     } else {
       // 404 链接失效、403 无权访问、以及网络/超时：都按"打不开"处理
       notFound.value = true
@@ -78,6 +87,9 @@ async function submitPassword() {
     const status = statusOf(err)
     if (status === 401) {
       passwordError.value = t('sharePage.passwordWrong')
+    } else if (status === 429) {
+      // ISSUE-059：被锁定 —— 保留解锁框，给出锁定提示
+      passwordError.value = t('sharePage.tooManyAttempts')
     } else {
       // 链接已失效/被取消分享/网络故障：不是"密码对不对"的问题，
       // 再让用户重试密码只会误导，直接切到链接失效视图

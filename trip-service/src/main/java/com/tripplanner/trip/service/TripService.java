@@ -467,8 +467,12 @@ public class TripService {
             throw BizException.notFound("行程", tripId);
         }
 
-        // 权限检查：本人或公开行程
-        if (!trip.getUserId().equals(userId) && !Boolean.TRUE.equals(trip.getIsPublic())) {
+        // 权限检查：本人，或真正公开（无访问密码）的行程。
+        // 兼容旧数据：早期密码分享被写成 isPublic=true，不能因此绕过密码。
+        boolean owner = trip.getUserId().equals(userId);
+        boolean publicReadable = Boolean.TRUE.equals(trip.getIsPublic())
+                && !tripShareService.isPasswordProtected(trip);
+        if (!owner && !publicReadable) {
             throw BizException.forbidden("无权访问该行程");
         }
 
@@ -478,7 +482,9 @@ public class TripService {
             tripRepository.updateById(trip);
         }
 
-        return toResponseWithLatestVersion(trip);
+        // ISSUE-059：非属主读取（公开行程）不回显分享凭据与属主偏好。
+        TripResponse response = toResponseWithLatestVersion(trip);
+        return owner ? response : sanitizePublicDetailResponse(response);
     }
 
     /**
@@ -913,11 +919,12 @@ public class TripService {
             total = tripRepository.countPublicTripsByKeyword(kw);
         }
         // ISSUE-043(1.38.43)：同上，公开列表同样走批量加载，不再 N+1
+        // ISSUE-059：公开列表是免登录可达面，原始输入/解析结果/偏好/分享 token 一律不出。
         Map<String, TripVersion> currentVersions = loadCurrentVersions(trips);
         List<TripResponse> items = trips.stream()
                 .map(trip -> trip.getCurrentVersionId() == null
-                        ? toResponse(trip, null)
-                        : toResponse(trip, currentVersions.get(trip.getCurrentVersionId())))
+                        ? toPublicListResponse(trip, null)
+                        : toPublicListResponse(trip, currentVersions.get(trip.getCurrentVersionId())))
                 .toList();
         enrichAuthorNames(items);
 
@@ -968,14 +975,34 @@ public class TripService {
      */
     @Transactional
     public TripResponse getByShareToken(String token, String password) {
-        Trip trip = tripShareService.validateShareAccess(token, password);
+        return buildShareResponse(tripShareService.validateShareAccess(token, password));
+    }
 
+    /**
+     * 带客户端 IP 的分享访问入口（ISSUE-059）：用于分享密码的尝试次数限制。
+     *
+     * @param clientIp 访问者 IP（由网关解析后透传），用于按 IP 维度限流
+     */
+    @Transactional
+    public TripResponse getByShareToken(String token, String password, String clientIp) {
+        return buildShareResponse(tripShareService.validateShareAccess(token, password, clientIp));
+    }
+
+    /**
+     * 分享页响应组装：校验通过 → 累加浏览量 → 组装响应。
+     *
+     * <p>ISSUE-059：分享是属主<b>主动</b>把这一趟行程交给某个链接持有者，
+     * 因此行程内容（描述、解析结果、偏好）照常返回，只把分享凭据 {@code shareToken}
+     * 本身摘掉 —— 调用方已经在 URL 里拿着它，回显只会让它多落一份到浏览器与日志里。</p>
+     */
+    private TripResponse buildShareResponse(Trip trip) {
         Integer viewCount = trip.getViewCount();
         trip.setViewCount((viewCount == null ? 0 : viewCount) + 1);
         tripRepository.updateById(trip);
 
-        return toResponseWithLatestVersion(trip);
+        return sanitizeSharedResponse(toResponseWithLatestVersion(trip));
     }
+
 
     /**
      * 活动频率归一：仅接受 compact(紧凑)/moderate(适中)/relaxed(宽松)，非法或空值回落到「适中」
@@ -999,17 +1026,19 @@ public class TripService {
      *                          否则又变回每条行程一次查询 + 一次大 JSON 解析（ISSUE-043）。
      */
     private TripResponse toResponse(Trip trip, TripVersion prefetchedVersion) {
+        Map<String, Object> parsedInput = jsonUtils.fromJson(trip.getParsedInput(), Map.class);
         TripResponse response = TripResponse.builder()
                 .id(trip.getId())
                 .userId(trip.getUserId())
                 .title(trip.getTitle())
                 .rawInput(trip.getRawInput())
-                .parsedInput(jsonUtils.fromJson(trip.getParsedInput(), Map.class))
+                .summary(extractSummary(parsedInput))
+                .parsedInput(parsedInput)
                 .timeStart(trip.getTimeStart())
                 .timeEnd(trip.getTimeEnd())
                 .transportMode(trip.getTransportMode())
                 .pace(normalizePace(trip.getPace()))
-                .preferences(jsonUtils.fromJson(trip.getPreferences(), Map.class))
+                .preferences(shareConfigFreePreferences(trip.getPreferences()))
                 .status(trip.getStatus())
                 .currentVersionId(trip.getCurrentVersionId())
                 .isPublic(trip.getIsPublic())
@@ -1020,6 +1049,113 @@ public class TripService {
                 .build();
         enrichListMeta(response, trip, prefetchedVersion);
         return response;
+    }
+
+    /**
+     * 分享配置里包含密码哈希/导出开关，只属于属主与分享校验逻辑；
+     * 行程详情、公开列表、分享页响应都不能把它带出去。
+     */
+    private Map<String, Object> shareConfigFreePreferences(String preferences) {
+        Map<String, Object> prefs = jsonUtils.fromJson(preferences, Map.class);
+        if (prefs == null) {
+            return null;
+        }
+        Map<String, Object> safe = new LinkedHashMap<>(prefs);
+        safe.remove("shareConfig");
+        return safe;
+    }
+
+    /**
+     * 取解析结果里的摘要（ISSUE-059）。
+     *
+     * <p>公开列表/分享页过去直接展示 {@code rawInput} —— 那是用户写给 AI 的原始需求，
+     * 可能夹带「带老人」「对海鲜过敏」「同事叫张三」这类个人信息。摘要来自 AI 解析后的
+     * 结构化结果，是同一件事的「对外表述」，公开面改用它，原文只留给属主。</p>
+     */
+    private String extractSummary(Map<String, Object> parsedInput) {
+        if (parsedInput == null) {
+            return null;
+        }
+        Object summary = parsedInput.get("summary");
+        if (summary == null) {
+            return null;
+        }
+        String text = String.valueOf(summary).trim();
+        return text.isEmpty() ? null : text;
+    }
+
+    /**
+     * 公开列表响应脱敏（ISSUE-059）。
+     *
+     * <p>{@code /api/trips/public} 是<b>匿名可达</b>的批量接口：一次请求就能列出几十上百条
+     * 行程，属于「不登录就能规模化抓取」的入口。这里的口径因此是「只给已发布产物」：</p>
+     * <ul>
+     *   <li>{@code rawInput} —— 用户写给 AI 的原话，常夹带「带老人」「对海鲜过敏」这类个人信息；</li>
+     *   <li>{@code parsedInput} —— 里面既有整段 {@code rawInput}，也有逐条 {@code quote} 原话片段；</li>
+     *   <li>{@code preferences} —— 属主的个人偏好配置；</li>
+     *   <li>{@code shareToken} —— <b>分享凭据本身</b>。链接被公开列出等于凭据被公开分发：
+     *       属主之后把行程转私密（仅改 is_public、不撤销分享）时，此前被抓取到的
+     *       token 仍然有效，属于典型的能力泄漏。</li>
+     * </ul>
+     *
+     * <p>保留的是「已发布产物」：标题、时间、城市、地标、活动数、作者显示名，
+     * 以及 AI 生成的意图摘要 {@code summary}（对外表述，非用户原话）——
+     * 前端卡片用它显示描述。</p>
+     */
+    private TripResponse sanitizePublicListResponse(TripResponse response) {
+        if (response == null) {
+            return null;
+        }
+        response.setRawInput(null);
+        response.setParsedInput(null);
+        response.setPreferences(null);
+        response.setShareToken(null);
+        return response;
+    }
+
+    /**
+     * 他人可读的公开行程详情脱敏（ISSUE-059）。
+     *
+     * <p>行程本身是属主<b>主动公开</b>的（{@code is_public=true}），详情页就是这趟行程的
+     * 正式展示面（描述、解析结果、行程时间线都在这里），因此内容照常返回。
+     * 但两个字段必须出：</p>
+     * <ul>
+     *   <li>{@code shareToken} —— 凭据。它能被公开列表批量抓走，之后属主再把行程转私密，
+     *       被抓走的 token 依然能打开这趟行程；</li>
+     *   <li>{@code preferences} —— 属主的个人偏好配置，与「这趟行程长什么样」无关。</li>
+     * </ul>
+     */
+    private TripResponse sanitizePublicDetailResponse(TripResponse response) {
+        if (response == null) {
+            return null;
+        }
+        response.setShareToken(null);
+        response.setPreferences(null);
+        return response;
+    }
+
+    /**
+     * 分享页响应脱敏（ISSUE-059）。
+     *
+     * <p>分享是属主<b>主动</b>把这一趟行程交给某个链接持有者，因此行程内容
+     * （描述、解析结果、偏好）照常返回，只把 {@code shareConfig} 摘掉；
+     * 但 {@code shareToken} 本身不再回显 —— 调用方已经在 URL 里拿着它，
+     * 回显只会让它多落一份到浏览器/日志里。</p>
+     */
+    private TripResponse sanitizeSharedResponse(TripResponse response) {
+        if (response == null) {
+            return null;
+        }
+        response.setShareToken(null);
+        return response;
+    }
+
+    /**
+     * 公开列表专用响应：走与属主列表相同的组装逻辑（城市/活动数/地标/摘要），
+     * 但把原始输入、偏好与分享 token 全部摘掉。
+     */
+    private TripResponse toPublicListResponse(Trip trip, TripVersion prefetchedVersion) {
+        return sanitizePublicListResponse(toResponse(trip, prefetchedVersion));
     }
 
     /**

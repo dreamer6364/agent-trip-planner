@@ -4,6 +4,7 @@ import com.tripplanner.common.security.ResourceAccess;
 import com.tripplanner.common.security.ResourceAccessProvider;
 import com.tripplanner.trip.entity.Trip;
 import com.tripplanner.trip.repository.TripRepository;
+import com.tripplanner.trip.service.TripShareService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
@@ -29,6 +30,7 @@ import java.util.Optional;
 public class TripAccessProvider implements ResourceAccessProvider {
 
     private final TripRepository tripRepository;
+    private final TripShareService tripShareService;
 
     @Override
     public String resourceType() {
@@ -44,6 +46,8 @@ public class TripAccessProvider implements ResourceAccessProvider {
         if (trip == null) {
             return Optional.empty();
         }
-        return Optional.of(ResourceAccess.of(trip.getUserId(), Boolean.TRUE.equals(trip.getIsPublic())));
+        boolean publicReadable = Boolean.TRUE.equals(trip.getIsPublic())
+                && !tripShareService.isPasswordProtected(trip);
+        return Optional.of(ResourceAccess.of(trip.getUserId(), publicReadable));
     }
 }

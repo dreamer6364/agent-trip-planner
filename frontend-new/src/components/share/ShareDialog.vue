@@ -31,6 +31,32 @@ const copied = ref(false)
 const error = ref('')
 
 /**
+ * 分享密码强度规则（ISSUE-059）。
+ *
+ * 必须与后端 `com.tripplanner.trip.util.SharePasswordPolicy` 保持一致：
+ * 至少 8 位、至少一个字母 + 一个数字、UTF-8 不超过 72 字节（BCrypt 的上限）。
+ * 前端只是提前给反馈，真正的闸门在服务端 —— 绕过前端直接打接口同样会被拒。
+ */
+const PASSWORD_MIN_LENGTH = 8
+const PASSWORD_MAX_BYTES = 72
+
+function validatePassword(value: string): string {
+  if (!value) return ''
+  const length = [...value].length
+  if (length < PASSWORD_MIN_LENGTH) {
+    return t('shareDialog.passwordTooShort', { min: PASSWORD_MIN_LENGTH })
+  }
+  const bytes = new TextEncoder().encode(value).length
+  if (bytes > PASSWORD_MAX_BYTES) {
+    return t('shareDialog.passwordTooLong', { max: PASSWORD_MAX_BYTES })
+  }
+  if (!/\p{L}/u.test(value) || !/\p{N}/u.test(value)) {
+    return t('shareDialog.passwordNeedsMixed')
+  }
+  return ''
+}
+
+/**
  * ISSUE-050（同源）：「已复制」提示的 2 秒复位定时器没有回收，复制完立刻关对话框
  * 就会在已卸载的组件上写 ref。这里用 `replace: false` 之外还要注意：
  * 复制按钮可以连点，默认防抖语义（后一次清掉前一次）反而更合适 ——
@@ -54,8 +80,14 @@ const expireOptions = computed(() => [
 ])
 
 const shareLink = computed(() => {
-  if (shareInfo.value) return shareInfo.value.shareUrl
-  return ''
+  const info = shareInfo.value
+  if (!info) return ''
+  // 分享链接以当前站点为基准生成：后端 share.base-url 可能配的是旧域名，
+  // 直接复制会把用户带到打不开的地址。
+  if (typeof window !== 'undefined' && info.shareToken) {
+    return `${window.location.origin}/s/${info.shareToken}`
+  }
+  return info.shareUrl
 })
 
 const expiresText = computed(() => {
@@ -86,6 +118,12 @@ watch(
 )
 
 async function handleCreateShare() {
+  // ISSUE-059：弱密码在提交前就拦下来并给出具体原因，而不是等服务端返回一句笼统的 400
+  const passwordError = validatePassword(password.value)
+  if (passwordError) {
+    error.value = passwordError
+    return
+  }
   loading.value = true
   error.value = ''
   try {
@@ -95,6 +133,8 @@ async function handleCreateShare() {
       password: password.value || undefined,
     })
     shareInfo.value = result
+    // 设置密码后后端会强制转为私有，开关状态以服务端返回为准
+    isPublic.value = result.isPublic
   } catch (e: unknown) {
     error.value = e instanceof Error ? e.message : t('shareDialog.createFailed')
   } finally {
@@ -188,6 +228,9 @@ async function handleCopy() {
           :placeholder="t('shareDialog.passwordPlaceholder')"
           type="password"
         />
+        <p class="-mt-3 text-xs text-surface-500 dark:text-surface-400">
+          {{ t('shareDialog.passwordHint') }}
+        </p>
 
         <div>
           <label class="mb-1.5 block text-sm font-medium text-surface-700">{{ t('shareDialog.expireLabel') }}</label>

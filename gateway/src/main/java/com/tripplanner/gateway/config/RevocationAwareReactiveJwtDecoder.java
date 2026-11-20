@@ -3,6 +3,7 @@ package com.tripplanner.gateway.config;
 import com.tripplanner.common.security.TokenBlacklistKeys;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.redis.core.ReactiveRedisTemplate;
+import org.springframework.security.oauth2.jwt.BadJwtException;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.jwt.JwtException;
 import org.springframework.security.oauth2.jwt.ReactiveJwtDecoder;
@@ -57,7 +58,9 @@ public class RevocationAwareReactiveJwtDecoder implements ReactiveJwtDecoder {
                     return Mono.just(false);
                 })
                 .flatMap(revoked -> Boolean.TRUE.equals(revoked)
-                        ? Mono.<Jwt>error(new JwtException("令牌已被吊销（用户已登出或修改密码）"))
+                        // 必须是 BadJwtException：JwtReactiveAuthenticationManager 只把
+                        // BadJwtException 映射成 401，其他 JwtException 会变成 500
+                        ? Mono.<Jwt>error(new BadJwtException("令牌已被吊销（用户已登出或修改密码）"))
                         : Mono.just(jwt));
     }
 
@@ -79,7 +82,8 @@ public class RevocationAwareReactiveJwtDecoder implements ReactiveJwtDecoder {
                 })
                 .map(raw -> parseVersion(raw))
                 .flatMap(current -> TokenBlacklistKeys.isStale(TokenBlacklistKeys.versionOf(jwt), current)
-                        ? Mono.<Jwt>error(new JwtException("令牌代次已落后（用户已修改密码或退出所有设备）"))
+                        // 同 rejectIfRevoked：BadJwtException 才会被映射成 401 而不是 500
+                        ? Mono.<Jwt>error(new BadJwtException("令牌代次已落后（用户已修改密码或退出所有设备）"))
                         : Mono.just(jwt));
     }
 

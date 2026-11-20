@@ -124,8 +124,14 @@ public class TripExportService {
         if (trip == null) {
             throw BizException.notFound("行程", tripId);
         }
-        if (!trip.getUserId().equals(userId) && !Boolean.TRUE.equals(trip.getIsPublic())) {
-            throw BizException.forbidden("无权导出该行程");
+        boolean owner = trip.getUserId().equals(userId);
+        if (!owner) {
+            if (!Boolean.TRUE.equals(trip.getIsPublic()) || isPasswordProtected(trip)) {
+                throw BizException.forbidden("无权导出该行程");
+            }
+            if (!isExportAllowed(trip)) {
+                throw BizException.forbidden("该行程的分享设置不允许导出");
+            }
         }
 
         TripVersion version;
@@ -179,6 +185,57 @@ public class TripExportService {
 
     // ==================== JSON / Template ====================
 
+    /**
+     * 公开行程的分享设置可能关闭导出。缺省（老数据/未设置）按允许处理。
+     */
+    private boolean isExportAllowed(Trip trip) {
+        Map<String, Object> shareConfig = shareConfigOf(trip);
+        if (shareConfig == null) {
+            return true;
+        }
+        Object allowExport = shareConfig.get("allowExport");
+        return !(allowExport instanceof Boolean allowed) || allowed;
+    }
+
+    /** 兼容旧数据：isPublic=true 但设了密码的分享也不能按 ID 导出 */
+    private boolean isPasswordProtected(Trip trip) {
+        Map<String, Object> shareConfig = shareConfigOf(trip);
+        if (shareConfig == null) {
+            return false;
+        }
+        Object password = shareConfig.get("password");
+        return password != null && !String.valueOf(password).isBlank();
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> shareConfigOf(Trip trip) {
+        String preferences = trip.getPreferences();
+        if (preferences == null || preferences.isBlank()) {
+            return null;
+        }
+        try {
+            Map<String, Object> prefs = jsonUtils.fromJson(preferences, Map.class);
+            Object cfg = prefs == null ? null : prefs.get("shareConfig");
+            return cfg instanceof Map<?, ?> map ? (Map<String, Object>) map : null;
+        } catch (Exception e) {
+            log.warn("解析分享配置失败，按默认允许导出处理: tripId={}, error={}", trip.getId(), e.getMessage());
+            return null;
+        }
+    }
+
+    /**
+     * 导出文件同样不能包含分享密码哈希或导出开关。
+     */
+    private Map<String, Object> shareConfigFreePreferences(Trip trip) {
+        Map<String, Object> prefs = jsonUtils.fromJson(trip.getPreferences(), Map.class);
+        if (prefs == null) {
+            return Map.of();
+        }
+        Map<String, Object> safe = new LinkedHashMap<>(prefs);
+        safe.remove("shareConfig");
+        return safe;
+    }
+
     private String jsonContent(Trip trip, TripVersion version) {
         Map<String, Object> tripMap = new LinkedHashMap<>();
         tripMap.put("id", trip.getId());
@@ -187,7 +244,7 @@ public class TripExportService {
         tripMap.put("timeStart", trip.getTimeStart());
         tripMap.put("timeEnd", trip.getTimeEnd());
         tripMap.put("transportMode", trip.getTransportMode());
-        tripMap.put("preferences", mapOrEmpty(jsonUtils.fromJson(trip.getPreferences(), Map.class)));
+        tripMap.put("preferences", shareConfigFreePreferences(trip));
 
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("trip", tripMap);
@@ -203,7 +260,7 @@ public class TripExportService {
         data.put("timeStart", trip.getTimeStart());
         data.put("timeEnd", trip.getTimeEnd());
         data.put("transportMode", trip.getTransportMode());
-        data.put("preferences", mapOrEmpty(jsonUtils.fromJson(trip.getPreferences(), Map.class)));
+        data.put("preferences", shareConfigFreePreferences(trip));
         Map<String, Object> versionMap = new LinkedHashMap<>();
         versionMap.put("activities", listOrEmpty(jsonUtils.fromJson(version.getActivities(), List.class)));
         versionMap.put("routes", listOrEmpty(jsonUtils.fromJson(version.getRoutes(), List.class)));

@@ -3963,3 +3963,89 @@ title: form.title.trim()   // 允许空串
 2. **403 禁止访问** → 检查用户权限
 3. **500 服务器错误** → 查看对应服务 `stdout.log`
 4. **E2E 走网关** → `http://localhost:8086`，测试账号 `admin@tripplanner.com` / `Admin@123456`
+## [1.52.0] - 2026-10-20
+
+### 修复：密码分享被公开面绕过；撤销后链接仍可访问；分享配置外泄；公开页被 401 轮询踢回登录
+
+**问题描述**
+
+1. 设了访问密码的分享仍被写入 `is_public=true`；任何人都能通过公开列表或
+   `GET /api/trips/{id}` 直接看到完整行程，密码形同虚设。
+2. `DELETE /api/trips/{id}/share` 返回成功，但旧 `/s/{token}` 链接仍能打开。
+3. 分享链接由后端写死为 `https://tripplanner.example.com/shared/{token}`，
+   本机复制后打不开；前端也没有按当前站点生成链接。
+4. 行程详情、公开列表、分享页及 JSON/模板导出会带出
+   `preferences.shareConfig`，其中包含密码哈希和 `allowExport` 等内部配置。
+5. 未登录用户打开 `/` 或 `/explore` 时，导航栏仍挂载 `NotificationBell`；
+   轮询 `/api/notifications/unread` 得到 401 后，全局拦截器把公开页重定向到登录页。
+6. 分享页拿到错误后读的是 `error.response.status`，而项目 API 客户端已归一化为
+   `ApiError.status`，导致密码错误时无法正确进入「重新输入密码」状态。
+7. 用户登出后，吊销名单命中时抛普通 `JwtException`，网关映射成 500 而不是 401。
+
+**原因分析**
+
+1. `TripShareService.createShare` 无条件 `trip.setIsPublic(true)`；读取侧只判断
+   `isPublic`，没有把「存在访问密码」纳入公开可读条件。
+2. `revokeShare` 用 `updateById` 把 `shareToken` 设为 null；MyBatis-Plus 默认忽略
+   null 字段，生成的 UPDATE 里根本没有 `share_token=NULL`。同时
+   `findByShareToken` 原先要求 `is_public=true`，改为只查 token 后这个历史 bug 才暴露。
+3. `shareUrl` 的基础地址是硬编码示例域名；前端直接使用后端返回的 `shareUrl`。
+4. `TripService.toResponse`、`TripExportService` 直接反序列化整个 `preferences`。
+5. `NotificationBell` 没有登录态守卫，公开页也会发起需要认证的轮询。
+6. `statusOf` 只兼容原始 axios 错误结构，未兼容项目自定义 `ApiError`。
+7. Spring Security 的 `JwtReactiveAuthenticationManager` 只把 `BadJwtException`
+   映射为 401，其他 `JwtException` 会落到 500。
+
+**修复方案**
+
+- `createShare`：有密码时强制 `isPublic=false`；无密码时才允许公开；
+  密码写入 BCrypt，`allowExport` 未传时默认 `true`。
+- 读取侧新增 `TripShareService.isPasswordProtected`：`TripService.getTrip`、
+  `TripAccessProvider`、`TripExportService` 均使用
+  `isPublic && !isPasswordProtected` 作为公开可读条件；公开列表/搜索/计数 SQL
+  用 `JSON_TYPE`/`JSON_UNQUOTE` 排除 `shareConfig.password` 非空的数据。
+- `validateShareAccess` 只认 `shareToken`，不要求 `isPublic`；旧明文密码校验成功后
+  自动升级 BCrypt；过期/解析失败继续 fail-closed。
+- `revokeShare` 改用显式 `UpdateWrapper`，同时清空 `share_token`、置
+  `is_public=false` 并删除 `shareConfig`。
+- `TripService`/`TripExportService` 统一移除 `preferences.shareConfig`；
+  非属主导出增加 `allowExport` 与密码保护检查。
+- `share.base-url` 默认改为 `http://localhost:8086`；前端分享链接以
+  `window.location.origin + '/s/' + shareToken` 生成。
+- `AppNavbar` 仅在 `authStore.isLoggedIn` 时挂载通知铃铛；分享页 `statusOf`
+  同时兼容 `ApiError.status` 与原生 axios `response.status`。
+- 吊销与代次校验统一改抛 `BadJwtException`，确保网关返回 401。
+
+**涉及文件**：`trip-service/.../service/TripShareService.java`、
+`trip-service/.../service/TripService.java`、`trip-service/.../service/TripExportService.java`、
+`trip-service/.../security/TripAccessProvider.java`、
+`trip-service/.../repository/TripRepository.java`、
+`trip-service/src/main/resources/application.yml`、
+`gateway/.../config/RevocationAwareReactiveJwtDecoder.java`、
+`frontend-new/src/components/layout/AppNavbar.vue`、
+`frontend-new/src/components/share/ShareDialog.vue`、`ShareView.vue`、
+`frontend-new/src/views/SharePage.vue`、`frontend-new/src/i18n/{zh-CN,en-US}.json`；
+测试：`TripShareServiceAccessPolicyTest`、`TripExportServiceTest`、
+`TripServiceShareTokenDelegationTest`、`TripAccessProviderTest`、
+`TripServiceListQueryCountTest`、`RevocationAwareReactiveJwtDecoderTest`。
+
+**验证方式与结果**
+
+| 验证项 | 结果 |
+|--------|------|
+| 定向单测（share/export/access provider/token delegation/revocation） | 全部通过 |
+| `trip-service` 全量测试 | **309/309 通过** |
+| `gateway` 全量测试（停服运行） | **107/107 通过**，BUILD SUCCESS |
+| API E2E `p0-share-e2e.ps1` | **43/43 通过，0 失败** |
+| 浏览器 E2E | **9/9 通过**：匿名公开页不跳登录、0 次通知请求；密码提示/错误/解锁；私密标签 |
+| 分享弹窗 | 复制链接为 `http://localhost:8086/s/{token}`，非旧域名 |
+| 数据库抽查 | 密码字段 BCrypt；属主详情无 `shareConfig`；撤销后 `share_token=NULL`、`is_public=0`、`shareConfig` 清除 |
+| 运行态复测 | 撤销前分享 200，撤销后分享页/分享信息均 404；登出后旧 access token 401 而非 500 |
+| 重启后 health | 8081–8086 全部 UP |
+
+> 环境注意：`gateway` 全量测试若在 8081–8086 运行时执行，`ActuatorSecurityTest` 与
+> `RateLimiterMountTest` 会收到真实下游的 401/403，出现两条环境性失败；先停服再跑即可。
+> 本次已先 `start-all.ps1 -Action stop`，全量通过后再重启。
+
+---
+

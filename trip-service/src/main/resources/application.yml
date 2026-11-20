@@ -102,9 +102,22 @@ springdoc:
     operations-sorter: method
   version: 1.0.0
 
-# 分享基础 URL
+# 分享基础 URL（本地走网关 8086；前端复制链接时会以当前站点 origin 为准）
 share:
-  base-url: ${SHARE_BASE_URL:http://localhost:3000}
+  base-url: ${SHARE_BASE_URL:http://localhost:8086}
+  # 分享密码暴力尝试限制（ISSUE-059）
+  # 免登录可达的分享链接只靠密码这一道凭据，没有次数上限就等于可以被无限猜。
+  password:
+    # 同一 token + IP 允许的连续失败次数
+    max-attempts: ${SHARE_PASSWORD_MAX_ATTEMPTS:5}
+    # 达到阈值后锁定时长（分钟）
+    lock-minutes: ${SHARE_PASSWORD_LOCK_MINUTES:15}
+    # 失败计数窗口（分钟）
+    attempt-window-minutes: ${SHARE_PASSWORD_ATTEMPT_WINDOW_MINUTES:15}
+    # 同一 token 跨 IP 聚合允许的失败次数（防换 IP 轮换爆破）
+    distributed-max-attempts: ${SHARE_PASSWORD_DISTRIBUTED_MAX_ATTEMPTS:20}
+    # 跨 IP 聚合计数窗口（分钟）
+    distributed-window-minutes: ${SHARE_PASSWORD_DISTRIBUTED_WINDOW_MINUTES:30}
 
 # Plan Service URL (用于 AI Agent 规划)
 plan:

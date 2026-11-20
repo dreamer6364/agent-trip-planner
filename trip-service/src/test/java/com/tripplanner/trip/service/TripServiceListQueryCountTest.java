@@ -68,6 +68,9 @@ class TripServiceListQueryCountTest {
     @Mock
     private AuthUserClient authUserClient;
 
+    @Mock
+    private TripShareService tripShareService;
+
     private TripService service;
     private ObjectMapper mapper;
 
@@ -81,7 +84,7 @@ class TripServiceListQueryCountTest {
                 null, versionService, null,
                 new JsonUtils(mapper), mapper,
                 null, null,
-                authUserClient, null);
+                authUserClient, tripShareService);
     }
 
     // ---------- 测试数据构造 ----------

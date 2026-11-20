@@ -3,6 +3,7 @@ package com.tripplanner.trip.security;
 import com.tripplanner.common.security.ResourceAccess;
 import com.tripplanner.trip.entity.Trip;
 import com.tripplanner.trip.repository.TripRepository;
+import com.tripplanner.trip.service.TripShareService;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -13,6 +14,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.when;
 
 /**
@@ -26,6 +28,9 @@ class TripAccessProviderTest {
 
     @Mock
     private TripRepository tripRepository;
+
+    @Mock
+    private TripShareService tripShareService;
 
     @InjectMocks
     private TripAccessProvider provider;
@@ -72,6 +77,16 @@ class TripAccessProviderTest {
 
         assertThat(provider.findAccess("t2")).isPresent();
         assertThat(provider.findAccess("t2").get().isPublicReadable()).isFalse();
+    }
+
+    @Test
+    @DisplayName("TC-06 旧数据 is_public=true 但有密码 → 不可公开读取")
+    void findAccess_passwordProtectedLegacyShare_shouldBePrivate() {
+        when(tripRepository.selectById("t3")).thenReturn(trip("t3", "u-1", true));
+        when(tripShareService.isPasswordProtected(any(Trip.class))).thenReturn(true);
+
+        assertThat(provider.findAccess("t3")).isPresent();
+        assertThat(provider.findAccess("t3").get().isPublicReadable()).isFalse();
     }
 
     private Trip trip(String id, String userId, Boolean isPublic) {

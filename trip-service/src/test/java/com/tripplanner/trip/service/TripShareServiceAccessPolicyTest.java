@@ -24,7 +24,11 @@ import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.BDDMockito.given;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 
 /**
  * ISSUE-019：分享链接的过期时间与访问密码从未生效。
@@ -44,11 +48,15 @@ class TripShareServiceAccessPolicyTest {
     @Mock
     private TripRepository tripRepository;
 
+    /** ISSUE-059：分享密码尝试次数限制（Redis）；本类只关心访问策略，mock 掉即可 */
+    @Mock
+    private SharePasswordAttemptService attemptService;
+
     private TripShareService service;
 
     @BeforeEach
     void setUp() {
-        service = new TripShareService(tripRepository, new JsonUtils(new ObjectMapper()));
+        service = new TripShareService(tripRepository, new JsonUtils(new ObjectMapper()), attemptService);
     }
 
     @Test
@@ -150,15 +158,25 @@ class TripShareServiceAccessPolicyTest {
     }
 
     @Test
-    @DisplayName("TC-10 未公开 / token 不存在：404")
-    void notPublicOrMissing_shouldBeNotFound() {
+    @DisplayName("TC-10 token 不存在 / 分享已撤销：404")
+    void missingOrRevokedShare_shouldBeNotFound() {
         given(tripRepository.findByShareToken(TOKEN)).willReturn(null);
         assertThatThrownBy(() -> service.validateShareAccess(TOKEN, null))
                 .isInstanceOf(BizException.class);
 
-        given(tripRepository.findByShareToken(TOKEN)).willReturn(trip(false, prefs(null, null)));
+        Trip revoked = trip(false, prefs(null, null));
+        revoked.setShareToken(null);
+        given(tripRepository.findByShareToken(TOKEN)).willReturn(revoked);
         assertThatThrownBy(() -> service.validateShareAccess(TOKEN, null))
                 .isInstanceOf(BizException.class);
+    }
+
+    @Test
+    @DisplayName("TC-10b 私有链接（isPublic=false）仍可通过 shareToken 访问")
+    void privateShareWithToken_shouldPass() {
+        given(tripRepository.findByShareToken(TOKEN)).willReturn(trip(false, prefs(null, null)));
+
+        assertThat(service.validateShareAccess(TOKEN, null).getId()).isEqualTo(TRIP_ID);
     }
 
     @Test
@@ -173,14 +191,15 @@ class TripShareServiceAccessPolicyTest {
     }
 
     @Test
-    @DisplayName("TC-12 createShare：过期时间以 ISO 字符串落盘，且拒绝非正的 expireDays")
-    void createShare_persistsIsoExpiry() {
+    @DisplayName("TC-12 createShare：密码只落 BCrypt、强制私有，过期时间以 ISO 字符串落盘")
+    void createShare_persistsIsoExpiryAndHashedPassword() {
         Trip trip = trip(false, null);
         given(tripRepository.selectById(TRIP_ID)).willReturn(trip);
 
         ShareTripRequest request = new ShareTripRequest();
         request.setExpireDays(7);
-        request.setPassword("pwd");
+        // ISSUE-059：新建分享的密码必须满足强度策略（≥8 位、字母+数字）
+        request.setPassword("Pwd-123456");
         ShareResponse response = service.createShare("owner", TRIP_ID, request);
 
         assertThat(trip.getShareToken()).isNotBlank();
@@ -188,12 +207,78 @@ class TripShareServiceAccessPolicyTest {
         String expiresAt = (String) cfg.get("expiresAt");
         assertThat(expiresAt).isNotBlank();
         assertThat(LocalDateTime.parse(expiresAt)).isAfter(LocalDateTime.now().plusDays(6));
-        assertThat(cfg.get("password")).isEqualTo("pwd");
+        String storedPassword = (String) cfg.get("password");
+        assertThat(storedPassword).startsWith("$2");
+        assertThat(storedPassword).isNotEqualTo("Pwd-123456");
         assertThat(response.getExpiresAt()).isEqualTo(expiresAt);
+        assertThat(trip.getIsPublic()).isFalse();
+        assertThat(response.getIsPublic()).isFalse();
+
+        given(tripRepository.findByShareToken(trip.getShareToken())).willReturn(trip);
+        assertThat(service.validateShareAccess(trip.getShareToken(), "Pwd-123456").getId()).isEqualTo(TRIP_ID);
 
         request.setExpireDays(0);
         assertThatThrownBy(() -> service.createShare("owner", TRIP_ID, request))
                 .isInstanceOf(BizException.class);
+    }
+
+    @Test
+    @DisplayName("TC-12b createShare：无密码时 isPublic=true 生效，且不写密码")
+    void createShare_publicWithoutPassword_honorsFlag() {
+        Trip trip = trip(false, null);
+        given(tripRepository.selectById(TRIP_ID)).willReturn(trip);
+
+        ShareTripRequest request = new ShareTripRequest();
+        request.setIsPublic(true);
+        request.setAllowExport(false);
+        ShareResponse response = service.createShare("owner", TRIP_ID, request);
+
+        assertThat(response.getIsPublic()).isTrue();
+        assertThat(trip.getIsPublic()).isTrue();
+        Map<String, Object> cfg = shareConfig(trip.getPreferences());
+        assertThat(cfg.get("password")).isNull();
+        assertThat(cfg.get("allowExport")).isEqualTo(false);
+    }
+
+    @Test
+    @DisplayName("TC-12c createShare：isPublic=false 的私有链接仍能从 /share 取回")
+    void createShare_privateWithoutPassword_canBeReadBack() {
+        Trip trip = trip(true, null);
+        given(tripRepository.selectById(TRIP_ID)).willReturn(trip);
+
+        ShareTripRequest request = new ShareTripRequest();
+        request.setIsPublic(false);
+        ShareResponse created = service.createShare("owner", TRIP_ID, request);
+
+        assertThat(created.getIsPublic()).isFalse();
+        ShareResponse info = service.getShareInfo("owner", TRIP_ID);
+        assertThat(info.getShareToken()).isEqualTo(created.getShareToken());
+        assertThat(info.getShareUrl()).contains("/s/" + created.getShareToken());
+    }
+
+    @Test
+    @DisplayName("TC-12d 旧明文密码：校验通过后原地升级为 BCrypt")
+    void legacyPlaintextPassword_isUpgraded() {
+        Trip trip = trip(true, prefs(null, "legacy"));
+        given(tripRepository.findByShareToken(TOKEN)).willReturn(trip);
+
+        assertThat(service.validateShareAccess(TOKEN, "legacy").getId()).isEqualTo(TRIP_ID);
+
+        String stored = (String) shareConfig(trip.getPreferences()).get("password");
+        assertThat(stored).startsWith("$2");
+        assertThat(stored).isNotEqualTo("legacy");
+        verify(tripRepository).updateById(trip);
+    }
+
+    @Test
+    @DisplayName("TC-14 撤销分享：显式 SET share_token=NULL（updateById 会跳过 null 字段）")
+    void revokeShare_shouldClearShareTokenExplicitly() {
+        given(tripRepository.selectById(TRIP_ID)).willReturn(trip(true, prefs(null, null)));
+
+        service.revokeShare("owner", TRIP_ID);
+
+        verify(tripRepository).update(isNull(), any());
+        verify(tripRepository, never()).updateById(any(Trip.class));
     }
 
     @Test

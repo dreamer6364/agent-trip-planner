@@ -147,6 +147,7 @@
     "days": "{n} days",
     "never": "Never expires",
     "public": "Public",
+    "private": "Private",
     "revoke": "Revoke Access"
   },
   "export": {
@@ -329,6 +330,10 @@
     "authorizedOnly": "Only authorized users can view",
     "passwordLabel": "Password protection (optional)",
     "passwordPlaceholder": "Set an access password",
+    "passwordHint": "At least 8 characters, including both letters and digits",
+    "passwordTooShort": "Password must be at least {min} characters",
+    "passwordTooLong": "Password must be at most {max} bytes",
+    "passwordNeedsMixed": "Password must contain both letters and digits",
     "expireLabel": "Link validity",
     "linkLabel": "Share link",
     "copy": "Copy",
@@ -610,7 +615,19 @@
       "compareHint": "For a side-by-side view, pick versions in the Compare tab.",
       "listHint": "Say “compare v{left} and v{right}” to see the differences."
     },
-    "backToBottom": "Back to bottom"
+    "backToBottom": "Back to bottom",
+    "memory": {
+      "open": "View assistant memories",
+      "title": "Assistant memories",
+      "hint": "Only successful itinerary changes are remembered. You can also say “clear memories”.",
+      "loading": "Loading memories…",
+      "empty": "No changes remembered yet",
+      "clear": "Clear",
+      "clearing": "Clearing…",
+      "clearConfirm": "Clear all assistant memories for this trip?",
+      "cleared": "Cleared {count} memories",
+      "loadFailed": "Failed to load memories. Please try again later."
+    }
   },
   "tripDetail": {
     "versionCurrent": " (current)",
@@ -666,6 +683,7 @@
     "loadFailed": "Failed to load the trip, please try again later",
     "enterPassword": "Enter the access password",
     "passwordWrong": "Incorrect password, please try again",
+    "tooManyAttempts": "Too many password attempts. Please try again later.",
     "loadingTrip": "Loading trip...",
     "notFoundTitle": "Trip not found or expired",
     "notFoundDesc": "This share link is invalid or has expired. Contact the trip owner for a new link.",

@@ -122,8 +122,8 @@ function handleLogout() {
             </svg>
           </button>
 
-          <!-- Notification Bell -->
-          <NotificationBell />
+          <!-- Notification Bell：未登录时不要挂载，否则轮询 401 会把公开页踢到登录页 -->
+          <NotificationBell v-if="authStore.isLoggedIn" />
 
           <!-- User Avatar -->
           <div class="relative hidden md:block">

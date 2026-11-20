@@ -54,7 +54,8 @@ class TripExportServiceTest {
         trip.setTitle("成都三日游");
         trip.setRawInput("想看熊猫，顺便吃火锅");
         trip.setTransportMode("mixed");
-        trip.setPreferences("{\"interests\":[\"博物馆\",\"美食\"]}");
+        trip.setPreferences("{\"interests\":[\"博物馆\",\"美食\"],"
+                + "\"shareConfig\":{\"password\":\"$2a$10$fakehash\",\"allowExport\":true}}");
         trip.setIsPublic(false);
         trip.setTimeStart(java.time.LocalDateTime.of(2026, 11, 10, 0, 0));
         trip.setTimeEnd(java.time.LocalDateTime.of(2026, 11, 12, 23, 59));
@@ -108,6 +109,8 @@ class TripExportServiceTest {
         assertTrue(json.contains("成都三日游"));
         assertTrue(json.contains("成都大熊猫繁育研究基地"));
         assertTrue(json.contains("午餐·龙抄手"));
+        assertFalse(json.contains("shareConfig"), "导出不得包含分享配置");
+        assertFalse(json.contains("$2a$10$fakehash"), "导出不得包含分享密码哈希");
     }
 
     @Test
@@ -159,6 +162,50 @@ class TripExportServiceTest {
     @DisplayName("导出 - 非拥有者且非公开行程 - 应抛出无权限异常")
     void renderFile_notOwnerNotPublic_shouldThrowForbidden() {
         assertThrows(BizException.class, () -> service.renderFile("other-user", "t1", request("json")));
+    }
+
+    @Test
+    @DisplayName("导出 - 公开行程关闭 allowExport - 非拥有者应被拒绝")
+    void renderFile_publicButExportDisabled_shouldThrowForbidden() {
+        Trip trip = tripRepository.selectById("t1");
+        trip.setIsPublic(true);
+        trip.setPreferences("{\"shareConfig\":{\"allowExport\":false}}");
+
+        BizException ex = assertThrows(BizException.class,
+                () -> service.renderFile("other-user", "t1", request("json")));
+        assertEquals(403, ex.getHttpStatus());
+    }
+
+    @Test
+    @DisplayName("导出 - 旧数据公开但有密码 - 非拥有者应被拒绝")
+    void renderFile_legacyPublicPasswordShare_shouldThrowForbidden() {
+        Trip trip = tripRepository.selectById("t1");
+        trip.setIsPublic(true);
+        trip.setPreferences("{\"shareConfig\":{\"password\":\"$2a$10$fakehash\",\"allowExport\":true}}");
+
+        BizException ex = assertThrows(BizException.class,
+                () -> service.renderFile("other-user", "t1", request("json")));
+        assertEquals(403, ex.getHttpStatus());
+    }
+
+    @Test
+    @DisplayName("导出 - 公开行程允许导出 - 非拥有者可导出")
+    void renderFile_publicAndExportAllowed_shouldPassForNonOwner() {
+        Trip trip = tripRepository.selectById("t1");
+        trip.setIsPublic(true);
+        trip.setPreferences("{\"shareConfig\":{\"allowExport\":true}}");
+
+        assertDoesNotThrow(() -> service.renderFile("other-user", "t1", request("json")));
+    }
+
+    @Test
+    @DisplayName("导出 - 属主不受 allowExport 限制")
+    void renderFile_ownerIgnoresAllowExport() {
+        Trip trip = tripRepository.selectById("t1");
+        trip.setIsPublic(true);
+        trip.setPreferences("{\"shareConfig\":{\"allowExport\":false}}");
+
+        assertDoesNotThrow(() -> service.renderFile("u1", "t1", request("json")));
     }
 
     @Test

@@ -64,6 +64,12 @@ public interface TripRepository extends BaseMapper<Trip> {
     @Select("""
         SELECT * FROM trips 
         WHERE is_public = true AND status = 'completed'
+        AND (
+            preferences IS NULL
+            OR JSON_TYPE(JSON_EXTRACT(preferences, '$.shareConfig.password')) IS NULL
+            OR JSON_TYPE(JSON_EXTRACT(preferences, '$.shareConfig.password')) = 'NULL'
+            OR JSON_UNQUOTE(JSON_EXTRACT(preferences, '$.shareConfig.password')) = ''
+        )
         ORDER BY created_at DESC
         LIMIT #{offset}, #{size}
         """)
@@ -72,7 +78,16 @@ public interface TripRepository extends BaseMapper<Trip> {
     /**
      * 统计公开行程数
      */
-    @Select("SELECT COUNT(1) FROM trips WHERE is_public = true AND status = 'completed'")
+    @Select("""
+        SELECT COUNT(1) FROM trips
+        WHERE is_public = true AND status = 'completed'
+        AND (
+            preferences IS NULL
+            OR JSON_TYPE(JSON_EXTRACT(preferences, '$.shareConfig.password')) IS NULL
+            OR JSON_TYPE(JSON_EXTRACT(preferences, '$.shareConfig.password')) = 'NULL'
+            OR JSON_UNQUOTE(JSON_EXTRACT(preferences, '$.shareConfig.password')) = ''
+        )
+        """)
     long countPublicTrips();
 
     /**
@@ -81,6 +96,12 @@ public interface TripRepository extends BaseMapper<Trip> {
     @Select("""
         SELECT * FROM trips 
         WHERE is_public = true AND status = 'completed'
+        AND (
+            preferences IS NULL
+            OR JSON_TYPE(JSON_EXTRACT(preferences, '$.shareConfig.password')) IS NULL
+            OR JSON_TYPE(JSON_EXTRACT(preferences, '$.shareConfig.password')) = 'NULL'
+            OR JSON_UNQUOTE(JSON_EXTRACT(preferences, '$.shareConfig.password')) = ''
+        )
         AND (
             title LIKE CONCAT('%', #{keyword}, '%')
             OR raw_input LIKE CONCAT('%', #{keyword}, '%')
@@ -102,6 +123,12 @@ public interface TripRepository extends BaseMapper<Trip> {
         SELECT COUNT(1) FROM trips 
         WHERE is_public = true AND status = 'completed'
         AND (
+            preferences IS NULL
+            OR JSON_TYPE(JSON_EXTRACT(preferences, '$.shareConfig.password')) IS NULL
+            OR JSON_TYPE(JSON_EXTRACT(preferences, '$.shareConfig.password')) = 'NULL'
+            OR JSON_UNQUOTE(JSON_EXTRACT(preferences, '$.shareConfig.password')) = ''
+        )
+        AND (
             title LIKE CONCAT('%', #{keyword}, '%')
             OR raw_input LIKE CONCAT('%', #{keyword}, '%')
             OR EXISTS (
@@ -116,7 +143,9 @@ public interface TripRepository extends BaseMapper<Trip> {
     /**
      * 根据分享 token 查询
      */
-    @Select("SELECT * FROM trips WHERE share_token = #{token} AND is_public = true")
+    // is_public 只控制公开列表/按 ID 访问；密码分享必须 is_public=false，
+    // 因此 token 查询不能再要求 is_public=true，否则新密码链接永远打不开。
+    @Select("SELECT * FROM trips WHERE share_token = #{token}")
     Trip findByShareToken(@Param("token") String token);
 
     /**

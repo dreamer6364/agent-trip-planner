@@ -5,6 +5,7 @@ import com.tripplanner.common.exception.BizException;
 import com.tripplanner.common.util.JsonUtils;
 import com.tripplanner.trip.client.AuthUserClient;
 import com.tripplanner.trip.client.PlanServiceClient;
+import com.tripplanner.trip.dto.response.TripResponse;
 import com.tripplanner.trip.entity.Trip;
 import com.tripplanner.trip.event.TripEventPublisher;
 import com.tripplanner.trip.repository.ActivityRepository;
@@ -19,6 +20,8 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
+
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -124,6 +127,38 @@ class TripServiceShareTokenDelegationTest {
         service.getByShareToken(TOKEN, null);
 
         verify(tripRepository, never()).findByShareToken(eq(TOKEN));
+    }
+
+    @Test
+    @DisplayName("TC-06 分享响应剥离 shareConfig，密码哈希不出现在 preferences")
+    @SuppressWarnings("unchecked")
+    void shareResponse_shouldStripShareConfig() {
+        Trip shared = trip(0);
+        shared.setPreferences("{\"interests\":[\"美食\"],"
+                + "\"shareConfig\":{\"password\":\"$2a$10$secret\",\"allowExport\":false}}");
+        given(tripShareService.validateShareAccess(TOKEN, null)).willReturn(shared);
+
+        TripResponse response = service.getByShareToken(TOKEN, null);
+        Map<String, Object> prefs = (Map<String, Object>) response.getPreferences();
+
+        assertThat(prefs).containsKey("interests");
+        assertThat(prefs).doesNotContainKey("shareConfig");
+        assertThat(prefs.toString()).doesNotContain("secret");
+    }
+
+    @Test
+    @DisplayName("TC-07 旧数据 isPublic=true 但有密码：按 ID 访问也不能绕过密码")
+    void getTrip_legacyPublicPasswordShare_shouldForbidNonOwner() {
+        Trip shared = trip(0);
+        shared.setPreferences("{\"shareConfig\":{\"password\":\"$2a$10$secret\"}}");
+        given(tripRepository.selectById(TRIP_ID)).willReturn(shared);
+        given(tripShareService.isPasswordProtected(shared)).willReturn(true);
+
+        assertThatThrownBy(() -> service.getTrip("other-user", TRIP_ID))
+                .isInstanceOf(BizException.class)
+                .hasMessageContaining("无权访问");
+
+        verify(tripRepository, never()).updateById(org.mockito.ArgumentMatchers.any(Trip.class));
     }
 
     private static Trip trip(Integer viewCount) {
