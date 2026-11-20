@@ -1,5 +1,8 @@
 package com.tripplanner.plan.agent.chat;
 
+import com.tripplanner.plan.agent.mcp.AmapMcpService;
+import com.tripplanner.plan.agent.tool.AgentToolExecutor;
+import com.tripplanner.plan.agent.tool.AgentToolRegistry;
 import com.tripplanner.plan.dto.request.ChatRequest;
 import com.tripplanner.plan.dto.request.ChatTurn;
 import com.tripplanner.plan.dto.response.ChatReply;
@@ -16,6 +19,8 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyMap;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -39,6 +44,8 @@ import static org.mockito.Mockito.when;
 class AgentChatServiceTest {
 
     private PlaceRecommendService recommendService;
+    private AmapMcpService amapMcpService;
+    private AgentToolExecutor toolExecutor;
     private AgentChatService service;
 
     /** 记录最后一次生成的提示词，供"上下文进没进提示词"断言 */
@@ -47,12 +54,16 @@ class AgentChatServiceTest {
     @BeforeEach
     void setUp() {
         recommendService = mock(PlaceRecommendService.class);
-        // 子类替换掉真实 LLM 调用：apiKey 置空时 callLlm 直接返回 null（走兜底），
-        // 需要"LLM 正常"的用例改覆写这个方法
-        service = new AgentChatService(recommendService) {
+        amapMcpService = mock(AmapMcpService.class);
+        toolExecutor = new AgentToolExecutor(
+                new AgentToolRegistry(List.of(), amapMcpService));
+        // 子类替换掉真实 LLM 调用：apiKey 置空后 callLlm 直接返回 null（走兜底），
+        // 需要 "LLM 正常" 的用例改覆写这个方法
+        service = new AgentChatService(recommendService, toolExecutor) {
             @Override
-            String callLlm(ChatRequest request, List<Map<String, Object>> candidates, String notice) {
-                lastPrompt = buildPrompt(request, candidates, notice);
+            String callLlm(ChatRequest request, List<Map<String, Object>> candidates, String notice,
+                           String toolContext) {
+                lastPrompt = buildPrompt(request, candidates, notice, toolContext);
                 return "国博挺值得一去的，藏品多、人也多，建议赶早。";
             }
         };
@@ -66,10 +77,13 @@ class AgentChatServiceTest {
 
     /** 换成一个"LLM 不可用"的服务（callLlm 恒 null），用于验证兜底 */
     private void withoutLlm() {
-        service = new AgentChatService(recommendService) {
+        toolExecutor = new AgentToolExecutor(
+                new AgentToolRegistry(List.of(), amapMcpService));
+        service = new AgentChatService(recommendService, toolExecutor) {
             @Override
-            String callLlm(ChatRequest request, List<Map<String, Object>> candidates, String notice) {
-                lastPrompt = buildPrompt(request, candidates, notice);
+            String callLlm(ChatRequest request, List<Map<String, Object>> candidates, String notice,
+                           String toolContext) {
+                lastPrompt = buildPrompt(request, candidates, notice, toolContext);
                 return null; // 模拟超时/限流/没配 key
             }
         };
@@ -224,6 +238,19 @@ class AgentChatServiceTest {
     }
 
     @Test
+    @DisplayName("TC-07b 已落地记忆要进提示词，并明确只作上下文不重复执行")
+    void promptCarriesMemories() {
+        ChatRequest req = request("还记得我改过什么吗");
+        req.setMemories(List.of("把故宫换成了颐和园"));
+
+        service.chat(req);
+
+        assertTrue(lastPrompt.contains("已记住的历史改动"), "记忆段要进提示词: " + lastPrompt);
+        assertTrue(lastPrompt.contains("把故宫换成了颐和园"), "记忆内容要进提示词");
+        assertTrue(lastPrompt.contains("不要重复执行"), "要防止 LLM 把记忆当新指令");
+    }
+
+    @Test
     @DisplayName("TC-08 推荐服务炸了不影响对话：按无候选继续，回复照给")
     void recommendFailureDoesNotBreakChat() {
         when(recommendService.recommend(any())).thenThrow(new RuntimeException("amap down"));
@@ -254,5 +281,70 @@ class AgentChatServiceTest {
         assertNull(AgentChatService.cleanReply(null));
         assertNull(AgentChatService.cleanReply("   "));
         assertNull(AgentChatService.cleanReply("{}"));
+    }
+
+    private static final String WEATHER_JSON = "{\"city\":\"北京市\",\"forecasts\":["
+            + "{\"date\":\"2026-10-23\",\"dayweather\":\"小雨\",\"nightweather\":\"多云\","
+            + "\"daytemp\":\"20\",\"nighttemp\":\"15\"},"
+            + "{\"date\":\"2026-10-24\",\"dayweather\":\"多云\",\"nightweather\":\"多云\","
+            + "\"daytemp\":\"22\",\"nighttemp\":\"16\"}]}";
+
+    private void enableWeather() {
+        when(amapMcpService.isEnabled()).thenReturn(true);
+        when(amapMcpService.hasTool("maps_weather")).thenReturn(true);
+        when(amapMcpService.callTool(anyString(), anyMap())).thenReturn(WEATHER_JSON);
+    }
+
+    @Test
+    @DisplayName("TC-11 天气问题：高德 MCP 数据进提示词，带日期与温度区间")
+    void weatherQuestionEnrichesPrompt() {
+        enableWeather();
+
+        ChatReply reply = service.chat(request("明天北京会下雨吗"));
+
+        verify(amapMcpService).callTool("maps_weather", Map.of("city", "北京"));
+        assertTrue(lastPrompt.contains("【高德实时信息】（高德 MCP"), lastPrompt);
+        assertTrue(lastPrompt.contains("小雨"), lastPrompt);
+        assertTrue(lastPrompt.contains("\"nighttemp\":\"15\""), lastPrompt);
+        assertTrue(lastPrompt.contains("不要编造"), lastPrompt);
+        assertFalse(reply.isFallback());
+    }
+
+    @Test
+    @DisplayName("TC-12 非天气问题不调高德 MCP（闲聊不打外网）")
+    void nonWeatherDoesNotCallMcp() {
+        service.chat(request("故宫怎么样"));
+
+        verify(amapMcpService, never()).callTool(anyString(), anyMap());
+        assertFalse(lastPrompt.contains("【高德实时信息】（高德 MCP"));
+    }
+
+    @Test
+    @DisplayName("TC-13 LLM 不可用 + 天气：兜底用高德预报说人话，不甩 JSON")
+    void weatherFallbackReadsForecast() {
+        withoutLlm();
+        enableWeather();
+
+        ChatReply reply = service.chat(request("明天下雨吗"));
+
+        assertTrue(reply.isFallback());
+        assertTrue(reply.getReply().contains("高德预报"), reply.getReply());
+        assertTrue(reply.getReply().contains("小雨"), reply.getReply());
+        assertTrue(reply.getReply().contains("15~20℃"), reply.getReply());
+        assertFalse(reply.getReply().contains("forecasts"), "不能把原始 JSON 甩给用户");
+    }
+
+    @Test
+    @DisplayName("TC-14 MCP 返回错误：不进提示词，也不影响正常回复")
+    void mcpFailureIsIgnored() {
+        when(amapMcpService.isEnabled()).thenReturn(true);
+        when(amapMcpService.hasTool("maps_weather")).thenReturn(true);
+        when(amapMcpService.callTool(anyString(), anyMap()))
+                .thenReturn("错误：高德 MCP 调用失败（timeout）");
+
+        ChatReply reply = service.chat(request("天气怎么样"));
+
+        assertFalse(lastPrompt.contains("【高德实时信息】（高德 MCP"));
+        assertFalse(reply.isFallback());
     }
 }
