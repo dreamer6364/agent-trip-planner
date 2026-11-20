@@ -78,7 +78,7 @@ function handleCtaClick() {
   if (authStore.isLoggedIn) {
     router.push('/dashboard')
   } else {
-    router.push('/trips/create')
+    router.push('/login')
   }
 }
 
