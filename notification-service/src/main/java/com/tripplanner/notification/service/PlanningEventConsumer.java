@@ -14,6 +14,7 @@ import org.springframework.kafka.support.Acknowledgment;
 import org.springframework.stereotype.Component;
 
 import java.time.LocalDateTime;
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
@@ -85,8 +86,7 @@ public class PlanningEventConsumer {
         String resultVersionId = (String) event.get("resultVersionId");
         String resultUrl = "/api/trips/" + tripId + "/versions/" + resultVersionId;
         
-        @SuppressWarnings("unchecked")
-        Map<String, Object> stats = (Map<String, Object>) event.get("solverStats");
+        Map<String, Object> stats = asStringKeyedMap(event.get("solverStats"));
 
         // 1. 推送完成进度
         ProgressMessage progress = ProgressMessage.builder()
@@ -225,12 +225,28 @@ public class PlanningEventConsumer {
         if (stats == null) return 0;
         Object count = stats.get("placeCount");
         if (count instanceof Map) {
-            @SuppressWarnings("unchecked")
-            Map<String, Object> c = (Map<String, Object>) count;
+            Map<String, Object> c = asStringKeyedMap(count);
             return ((Number) c.getOrDefault("must", 0)).intValue() +
                    ((Number) c.getOrDefault("recommended", 0)).intValue() +
                    ((Number) c.getOrDefault("optional", 0)).intValue();
         }
         return 0;
+    }
+
+    /**
+     * 把 Kafka 反序列化得到的 Map 转成 String 键映射，避免在主代码里使用 unchecked 强制转换。
+     * 非 Map 或键为 null 时返回空 Map，保持原有容错语义。
+     */
+    private static Map<String, Object> asStringKeyedMap(Object value) {
+        if (!(value instanceof Map<?, ?> map)) {
+            return Map.of();
+        }
+        Map<String, Object> result = new LinkedHashMap<>();
+        map.forEach((key, val) -> {
+            if (key != null) {
+                result.put(key.toString(), val);
+            }
+        });
+        return result;
     }
 }

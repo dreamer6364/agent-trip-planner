@@ -11,6 +11,33 @@ TripForge 的所有 Bug 修复都会记录在此文件中。
 
 ---
 
+## [1.56.4] - 2026-11-22
+
+### 修复：代码规范禁止项没有 CI 卡点，且通知服务主代码存在 unchecked 转换
+
+**问题描述**
+
+`AGENTS.md` 禁止 `System.out.println`、`@SuppressWarnings`、`Thread.sleep()`，
+但仓库中主代码仍有少量违规，且没有自动化检查；规范只停留在文档层。
+
+**修复**
+
+- `PlanningEventConsumer` 去掉 2 处 `@SuppressWarnings("unchecked")`，改用
+  `asStringKeyedMap` 做安全的 Map 转换，行为保持不变。
+- 新增 `scripts/check-forbidden-patterns.ps1`：扫描所有 `src/main/java` 的禁止模式，
+  采用棘轮基线策略——存量写入 `scripts/forbidden-patterns-baseline.txt`，新增违规即失败。
+- 新增 `.github/workflows/quality-gate.yml`，在 push/PR 时运行该门禁。
+
+**验证**
+
+| 验证项 | 结果 |
+|--------|------|
+| 禁止模式门禁 | `forbidden-patterns-ok baseline=27 current=27` |
+| notification-service 定向测试 | 83 项，0 失败 / 0 错误 |
+| 打包 | 8 模块 BUILD SUCCESS（沿用上一轮产物，未改前端） |
+
+---
+
 ## [1.56.3] - 2026-11-22
 
 ### 修复：Gateway 测试依赖真实下游，必须先停服才能跑全量测试

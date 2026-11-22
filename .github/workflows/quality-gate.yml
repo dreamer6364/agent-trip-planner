@@ -1,0 +1,24 @@
+name: 禁止模式棘轮门禁
+
+on:
+  push:
+    paths:
+      - '**/src/main/java/**'
+      - 'scripts/check-forbidden-patterns.ps1'
+      - 'scripts/forbidden-patterns-baseline.txt'
+      - '.github/workflows/quality-gate.yml'
+  pull_request:
+    paths:
+      - '**/src/main/java/**'
+      - 'scripts/check-forbidden-patterns.ps1'
+      - 'scripts/forbidden-patterns-baseline.txt'
+      - '.github/workflows/quality-gate.yml'
+
+jobs:
+  forbidden-patterns:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 检查禁止模式是否新增
+        shell: pwsh
+        run: ./scripts/check-forbidden-patterns.ps1

@@ -1,0 +1,27 @@
+﻿gateway/src/main/java/com/tripplanner/gateway/config/RateLimiterConfig.java|@SuppressWarnings({"unchecked", "rawtypes"})
+planning-worker/src/main/java/com/tripplanner/worker/consumer/PlanningJobConsumer.java|@SuppressWarnings("unchecked")
+planning-worker/src/main/java/com/tripplanner/worker/service/GeocodeClient.java|@SuppressWarnings("unchecked")
+planning-worker/src/main/java/com/tripplanner/worker/service/InputParsingClient.java|@SuppressWarnings("unchecked")
+planning-worker/src/main/java/com/tripplanner/worker/service/PlanningOrchestrator.java|@SuppressWarnings("unchecked")
+planning-worker/src/main/java/com/tripplanner/worker/service/TripServiceClient.java|@SuppressWarnings("unchecked")
+plan-service/src/main/java/com/tripplanner/plan/agent/chat/AgentChatService.java|@SuppressWarnings("unchecked")
+plan-service/src/main/java/com/tripplanner/plan/agent/TripPlanningAgent.java|@SuppressWarnings("unchecked")
+plan-service/src/main/java/com/tripplanner/plan/agent/ZhipuChatModel.java|Thread.sleep(500);
+plan-service/src/main/java/com/tripplanner/plan/controller/AgentController.java|@SuppressWarnings("unchecked")
+plan-service/src/main/java/com/tripplanner/plan/service/GeocodeService.java|@SuppressWarnings("unchecked")
+plan-service/src/main/java/com/tripplanner/plan/service/GeocodeService.java|Thread.sleep(millis);
+plan-service/src/main/java/com/tripplanner/plan/service/InputParserService.java|try { Thread.sleep(waitMs); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
+plan-service/src/main/java/com/tripplanner/plan/service/PlanEventConsumer.java|@SuppressWarnings("unchecked")
+plan-service/src/main/java/com/tripplanner/plan/service/PlanTaskService.java|@SuppressWarnings("unchecked")
+plan-service/src/main/java/com/tripplanner/plan/service/PoiSearchService.java|@SuppressWarnings("unchecked")
+plan-service/src/main/java/com/tripplanner/plan/service/RestaurantSearchService.java|@SuppressWarnings("unchecked")
+plan-service/src/main/java/com/tripplanner/plan/service/RestaurantSearchService.java|Thread.sleep(wait);
+plan-service/src/main/java/com/tripplanner/plan/service/RouteService.java|@SuppressWarnings("unchecked")
+plan-service/src/main/java/com/tripplanner/plan/service/RouteService.java|Thread.sleep(wait);
+plan-service/src/main/java/com/tripplanner/plan/service/WebSearchService.java|@SuppressWarnings("unchecked")
+trip-service/src/main/java/com/tripplanner/trip/controller/InternalController.java|@SuppressWarnings("unchecked")
+trip-service/src/main/java/com/tripplanner/trip/service/AlternativeService.java|@SuppressWarnings("unchecked")
+trip-service/src/main/java/com/tripplanner/trip/service/TripChatService.java|@SuppressWarnings("unchecked")
+trip-service/src/main/java/com/tripplanner/trip/service/TripExportService.java|@SuppressWarnings("unchecked")
+trip-service/src/main/java/com/tripplanner/trip/service/TripService.java|@SuppressWarnings("unchecked")
+trip-service/src/main/java/com/tripplanner/trip/service/TripShareService.java|@SuppressWarnings("unchecked")
