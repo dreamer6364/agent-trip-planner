@@ -32,10 +32,14 @@
 
 ### 2.2 前端技术栈
 
-- 纯 JavaScript (ES6+), 无框架
+> 2026-11-22 更正：早期版本曾要求「纯 JavaScript 无框架」，但 `frontend-new` 已实际采用
+> Vue 3 + TypeScript + Vite 实现并持续演进。规范以当前主工程为准，避免文档与代码冲突。
+
+- Vue 3（`<script setup lang="ts">`）、TypeScript、Vite（主工程 `frontend-new`）
+- Pinia（状态管理）、Vue Router（路由）、vue-i18n（中英文案）
 - Tailwind CSS
 - Remix Icons
-- **禁止**使用 React/Vue/Angular
+- **禁止**在 `frontend-new` 中混用 React / Angular；旧 `frontend/` 目录如存在仅作历史保留，不再新增功能
 
 ---
 
@@ -123,29 +127,40 @@ com.tripplanner.{module}.constant      # 常量
 
 ### 3.2 前端编码规范
 
-```javascript
-// 1. 使用 ES6+ 语法
-const API_BASE = '/api';
+主工程 `frontend-new` 使用 Vue 3 + TypeScript，以下为强制约定：
 
-// 2. 统一 API 调用封装
-async function fetchApi(url, options = {}) {
-    const token = localStorage.getItem('accessToken');
-    const response = await fetch(`${API_BASE}${url}`, {
-        ...options,
-        headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${token}`,
-            ...options.headers
-        }
-    });
-    if (!response.ok) throw new Error(response.statusText);
-    return response.json();
+```vue
+<script setup lang="ts">
+// 1. 组件统一使用 <script setup lang="ts">，组合式 API
+import { ref, computed } from 'vue'
+import { useRouter } from 'vue-router'
+import { useI18n } from 'vue-i18n'
+import { useTripStore } from '@/stores/trip'
+import { planApi } from '@/api/plan'
+
+const { t } = useI18n()
+const router = useRouter()
+const tripStore = useTripStore()
+const isSubmitting = ref(false)
+const canSubmit = computed(() => !isSubmitting.value)
+
+// 2. API 调用统一走 @/api/* 封装（含 token 注入、401 刷新、错误归一化）
+async function submit() {
+  if (!canSubmit.value) return
+  isSubmitting.value = true
+  try {
+    const trip = await tripStore.createTrip(payload)
+    router.push(`/trips/${trip.id}/planning`)
+  } finally {
+    isSubmitting.value = false
+  }
 }
-
-// 3. DOM 操作使用语义化命名
-const tripForm = document.getElementById('trip-form');
-const itineraryContainer = document.getElementById('itinerary');
+</script>
 ```
+
+- 文案必须走 `vue-i18n`，新增文案需同时补齐 `zh-CN.json` / `en-US.json`。
+- 跨页面状态放 Pinia store，不在组件里直接读写 `localStorage` 中的 token。
+- DOM 操作仅在确实需要时使用 `ref`，命名保持语义化（如 `tripForm`、`itineraryContainer`）。
 
 ---
 
@@ -573,5 +588,5 @@ mvn spring-boot:run -pl trip-service
 
 ---
 
-**最后更新**: 2026-09-21  
+**最后更新**: 2026-11-22  
 **维护者**: TripForge Team
