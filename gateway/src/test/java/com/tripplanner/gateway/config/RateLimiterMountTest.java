@@ -11,6 +11,8 @@ import org.springframework.cloud.gateway.filter.ratelimit.RateLimiter;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.jwt.ReactiveJwtDecoder;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.reactive.server.EntityExchangeResult;
 import org.springframework.test.web.reactive.server.WebTestClient;
 import reactor.core.publisher.Mono;
@@ -37,6 +39,12 @@ import static org.mockito.BDDMockito.given;
 @AutoConfigureWebTestClient
 @DisplayName("路由限流过滤器挂载")
 class RateLimiterMountTest {
+
+    /** 下游路由指向进程内替身，限流断言不再依赖真实服务是否启动。 */
+    @DynamicPropertySource
+    static void stubDownstreamUrls(DynamicPropertyRegistry registry) {
+        StubDownstreamServers.register(registry);
+    }
 
     @Autowired
     private WebTestClient client;

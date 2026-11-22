@@ -16,6 +16,8 @@ import org.springframework.http.HttpStatus;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.jwt.ReactiveJwtDecoder;
 import org.springframework.test.web.reactive.server.EntityExchangeResult;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.reactive.server.WebTestClient;
 import reactor.core.publisher.Mono;
 
@@ -57,6 +59,12 @@ import static org.mockito.BDDMockito.given;
 @AutoConfigureWebTestClient
 @DisplayName("Actuator 端点访问控制")
 class ActuatorSecurityTest {
+
+    /** 下游路由指向进程内替身，避免测试结果受本机 8081~8085 是否启动影响。 */
+    @DynamicPropertySource
+    static void stubDownstreamUrls(DynamicPropertyRegistry registry) {
+        StubDownstreamServers.register(registry);
+    }
 
     /** 替身 health 组件在注册表与 JSON 里出现的名字：断言与守卫测试共用这一份，避免两边各写一遍 */
     public static final String HEALTH_PROBE_NAME = "healthIsolationProbe";

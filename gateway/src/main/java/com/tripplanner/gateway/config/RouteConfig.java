@@ -30,8 +30,9 @@ import org.springframework.http.HttpStatus;
  *
  * <p>注意：default-filters 只对 YAML 路由生效，Java DSL 路由（本文件）必须逐条挂载。</p>
  *
- * 路由目标使用直接 URI (非 lb://)，适用于无服务发现的单机/少量节点部署
- * 生产环境如需服务发现，将 URI 改为 lb://service-name 即可
+ * 路由目标使用直接 URI (非 lb://)，适用于无服务发现的单机/少量节点部署；
+ * 各下游地址通过 {@code gateway.downstream.*.url} 注入，默认值保持原有 localhost 端口，
+ * 测试可覆盖为本地 stub，避免依赖真实下游。生产环境如需服务发现，改为 lb://service-name 即可。
  * 响应超时通过 application.yml 中 spring.cloud.gateway.httpclient.response-timeout 配置
  */
 @Configuration
@@ -40,6 +41,11 @@ public class RouteConfig {
     @Bean
     public RouteLocator customRouteLocator(RouteLocatorBuilder builder,
                                            @Value("${gateway.internal-token:}") String internalToken,
+                                           @Value("${gateway.downstream.trip.url:http://localhost:8082}") String tripUrl,
+                                           @Value("${gateway.downstream.auth.url:http://localhost:8081}") String authUrl,
+                                           @Value("${gateway.downstream.plan.url:http://localhost:8083}") String planUrl,
+                                           @Value("${gateway.downstream.notification.url:http://localhost:8085}") String notificationUrl,
+                                           @Value("${gateway.downstream.ws.url:http://localhost:8085}") String wsUrl,
                                            @Qualifier("authRateLimiter") RateLimiter authRateLimiter,
                                            @Qualifier("authKeyResolver") KeyResolver authKeyResolver,
                                            @Qualifier("apiRateLimiter") RateLimiter apiRateLimiter,
@@ -62,7 +68,7 @@ public class RouteConfig {
                                 .requestRateLimiter(c -> c.setRateLimiter(apiRateLimiter)
                                         .setKeyResolver(userKeyResolver)
                                         .setStatusCode(HttpStatus.TOO_MANY_REQUESTS)))
-                        .uri("http://localhost:8082")
+                        .uri(tripUrl)
                 )
                 .route("auth-service", r -> r
                         .path("/api/auth/**")
@@ -71,7 +77,7 @@ public class RouteConfig {
                                 .requestRateLimiter(c -> c.setRateLimiter(authRateLimiter)
                                         .setKeyResolver(authKeyResolver)
                                         .setStatusCode(HttpStatus.TOO_MANY_REQUESTS)))
-                        .uri("http://localhost:8081")
+                        .uri(authUrl)
                 )
                 .route("plan-service", r -> r
                         .path("/api/plan/**", "/api/agent/**")
@@ -80,7 +86,7 @@ public class RouteConfig {
                                 .requestRateLimiter(c -> c.setRateLimiter(apiRateLimiter)
                                         .setKeyResolver(userKeyResolver)
                                         .setStatusCode(HttpStatus.TOO_MANY_REQUESTS)))
-                        .uri("http://localhost:8083")
+                        .uri(planUrl)
                 )
                 .route("notification-service", r -> r
                         .path("/api/notifications/**", "/api/ws-test/**")
@@ -89,7 +95,7 @@ public class RouteConfig {
                                 .requestRateLimiter(c -> c.setRateLimiter(defaultRateLimiter)
                                         .setKeyResolver(ipKeyResolver)
                                         .setStatusCode(HttpStatus.TOO_MANY_REQUESTS)))
-                        .uri("http://localhost:8085")
+                        .uri(notificationUrl)
                 )
                 .route("ws-planning", r -> r
                         .path("/ws/**")
@@ -98,7 +104,7 @@ public class RouteConfig {
                                 .requestRateLimiter(c -> c.setRateLimiter(defaultRateLimiter)
                                         .setKeyResolver(ipKeyResolver)
                                         .setStatusCode(HttpStatus.TOO_MANY_REQUESTS)))
-                        .uri("http://localhost:8085")
+                        .uri(wsUrl)
                 )
                 .build();
     }

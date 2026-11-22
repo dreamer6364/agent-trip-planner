@@ -11,6 +11,39 @@ TripForge 的所有 Bug 修复都会记录在此文件中。
 
 ---
 
+## [1.56.3] - 2026-11-22
+
+### 修复：Gateway 测试依赖真实下游，必须先停服才能跑全量测试
+
+**问题描述**
+
+`ActuatorSecurityTest` 与 `RateLimiterMountTest` 用 `@SpringBootTest` 启动完整网关，
+请求会按真实路由转发到 `localhost:8081~8085`。若这些服务处于启动状态，下游返回的
+401/403 会覆盖测试断言（例如 `businessEndpoints_shouldBeUnchanged` 与
+`limiterFailure_shouldFailOpen`），导致必须先执行 `start-all.ps1 -Action stop` 才能跑全量测试。
+
+**原因**
+
+网关路由目标在 `RouteConfig` 中硬编码为 localhost 端口，测试没有替换下游目标。
+
+**修复**
+
+- `RouteConfig` 的 5 个下游地址改为 `gateway.downstream.{trip,auth,plan,notification,ws}.url`
+  注入，默认值仍为原有 localhost 端口，生产行为不变。
+- 新增测试替身 `StubDownstreamServers`：在随机端口启动只返回 200 的 JDK HttpServer，
+  两个测试类通过 `@DynamicPropertySource` 把路由指向它，请求在进程内闭环。
+
+**验证**
+
+| 验证项 | 结果 |
+|--------|------|
+| Gateway 定向测试（服务全部 UP 时） | `.\mvnw.cmd -o -pl gateway test`：107 项，0 失败 / 0 错误 |
+| 全仓测试（服务全部 UP 时） | `.\mvnw.cmd -o test`：BUILD SUCCESS，1347 项，0 失败 / 0 错误 / 3 跳过 |
+| 打包 | `.\mvnw.cmd -o package -DskipTests`：8 模块 BUILD SUCCESS |
+| 健康 | 8081–8086 全部 UP |
+
+---
+
 ## [1.56.2] - 2026-11-22
 
 ### 修复：`/api/agent/clarify` 前端 30s 超时早于后端 60s 预算
