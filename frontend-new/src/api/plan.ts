@@ -1,4 +1,5 @@
 import { apiGet, apiPost } from './index'
+import { API_TIMEOUTS } from './timeouts'
 import type {
   PlanTaskProgress,
   ParsePreviewRequest,
@@ -21,7 +22,7 @@ export const planApi = {
    * 降级、后台却仍在白跑。这里单独给到 60s，留出 15s 网络与排队余量。
    */
   clarify(data: ClarifyRequest) {
-    return apiPost<ClarifyResponse>('/api/agent/clarify', data, { timeout: 60000 })
+    return apiPost<ClarifyResponse>('/api/agent/clarify', data, { timeout: API_TIMEOUTS.clarify })
   },
 
   getTaskProgress(taskId: string) {

@@ -1,4 +1,5 @@
 import { apiGet, apiPost, apiPut, apiDelete } from './index'
+import { API_TIMEOUTS } from './timeouts'
 import type {
   AssistantMemory,
   Trip,
@@ -41,7 +42,7 @@ export const tripApi = {
   },
 
   create(data: CreateTripRequest) {
-    return apiPost<Trip>('/api/trips', data, { timeout: 300000 })
+    return apiPost<Trip>('/api/trips', data, { timeout: API_TIMEOUTS.planning })
   },
 
   update(id: string, data: UpdateTripRequest) {
@@ -83,7 +84,7 @@ export const tripApi = {
     if (baseVersionId) params.set('baseVersionId', baseVersionId)
     if (variant) params.set('variant', 'true')
     const qs = params.toString()
-    return apiPost<{ message: string }>(`/api/trips/${id}/plan${qs ? `?${qs}` : ''}`, undefined, { timeout: 300000 })
+    return apiPost<{ message: string }>(`/api/trips/${id}/plan${qs ? `?${qs}` : ''}`, undefined, { timeout: API_TIMEOUTS.planning })
   },
 
   saveActivities(id: string, data: unknown) {
@@ -95,7 +96,7 @@ export const tripApi = {
   // 还在干活时报「发送失败」（线上真出过：parse 首次超时重试共 36.5s，前端先放弃）。
   // 与规划接口一样放宽到 300s，慢就慢点，也不能谎报失败。
   sendChatMessage(id: string, message: string) {
-    return apiPost<TripChatMessage>(`/api/trips/${id}/chat`, { message }, { timeout: 300000 })
+    return apiPost<TripChatMessage>(`/api/trips/${id}/chat`, { message }, { timeout: API_TIMEOUTS.chat })
   },
 
   getChatHistory(id: string) {
@@ -124,7 +125,7 @@ export const tripApi = {
     durationMin?: number
   }) {
     return apiPost<TripChatMessage>(
-      `/api/trips/${id}/chat/${messageId}/choose`, choice, { timeout: 300000 })
+      `/api/trips/${id}/chat/${messageId}/choose`, choice, { timeout: API_TIMEOUTS.chat })
   },
 
   /**
@@ -139,7 +140,7 @@ export const tripApi = {
     targetName?: string
   }) {
     return apiPost<TripChatMessage>(
-      `/api/trips/${id}/chat/${messageId}/fit-choice`, choice, { timeout: 300000 })
+      `/api/trips/${id}/chat/${messageId}/fit-choice`, choice, { timeout: API_TIMEOUTS.chat })
   },
 
   /**
@@ -152,7 +153,7 @@ export const tripApi = {
   applySuggestion(id: string, messageId: string, suggestionId: string) {
     return apiPost<TripChatMessage>(
       `/api/trips/${id}/chat/${messageId}/apply-suggestion`,
-      { suggestionId }, { timeout: 300000 })
+      { suggestionId }, { timeout: API_TIMEOUTS.chat })
   },
 
   // 替换

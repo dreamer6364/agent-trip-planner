@@ -67,7 +67,11 @@ const handlePlanConfirm = async () => {
     console.error('Failed to create trip:', error)
     showPlanIntro.value = false
     const msg = error instanceof Error ? error.message : ''
-    if (msg.includes('timeout') || msg.includes('Timeout')) {
+    const code = (error as { code?: string } | null)?.code
+    const isTimeout = code === 'TIMEOUT'
+      || msg.toLowerCase().includes('timeout')
+      || msg.includes('超时')
+    if (isTimeout) {
       toast.error(t('tripCreate.toasts.timeout'))
     } else {
       toast.error(msg || t('tripCreate.toasts.createFailed'))

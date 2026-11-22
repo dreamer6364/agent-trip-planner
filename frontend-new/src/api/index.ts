@@ -3,12 +3,13 @@ import i18n from '@/i18n'
 import type { ApiResponse } from './types'
 import { getAccessToken, clearAuthTokens, getRefreshToken, saveRefreshedTokens } from '@/utils/tokenStorage'
 import { notifyUnauthorized } from '@/utils/authRedirect'
+import { API_TIMEOUTS } from './timeouts'
 
 export const API_BASE = import.meta.env.VITE_API_BASE || ''
 
 const instance: AxiosInstance = axios.create({
   baseURL: API_BASE,
-  timeout: 30000,
+  timeout: API_TIMEOUTS.default,
   headers: { 'Content-Type': 'application/json' },
 })
 

@@ -11,6 +11,35 @@ TripForge 的所有 Bug 修复都会记录在此文件中。
 
 ---
 
+## [1.57.1] - 2026-11-22
+
+### 修复：API 超时散落在各调用点，规划超时提示未识别 ApiError.code
+
+**问题描述**
+
+超时值此前直接写在各 API 调用处（30s / 60s / 300s 混用），新增接口容易漏配；
+`TripCreatePage` 判断规划超时只看错误消息里是否含 `timeout`，而 `ApiError` 的中文消息是
+「请求超时，请重试」，导致超时被当成普通失败提示。
+
+**修复**
+
+- 新增 `frontend-new/src/api/timeouts.ts`，集中定义 `default=30s`、`clarify=60s`、
+  `planning=300s`、`chat=120s`，并在 `index.ts` / `plan.ts` / `trip.ts` 统一引用。
+- 行程助手对话类接口从 300s 收敛到 120s（后端 LLM 30s×2 + 工具 8s 已留足余量）。
+- `TripCreatePage` 改用 `error.code === 'TIMEOUT'` 或中文「超时」判断，正确显示规划超时提示。
+
+**验证**
+
+| 验证项 | 结果 |
+|--------|------|
+| 前端类型检查 + 构建 | `npm run build` 通过（300 modules） |
+| 静态资源同步 | `robocopy frontend-new\dist gateway\src\main\resources\static /MIR` 完成 |
+| 后端打包 | `mvn -o package -DskipTests` 8 模块 BUILD SUCCESS |
+| 健康 | 8081–8086 全部 UP |
+| 产物核对 | index bundle 内含 `default:3e4, clarify:6e4, planning:3e5, chat:12e4` |
+
+---
+
 ## [1.56.4] - 2026-11-22
 
 ### 修复：代码规范禁止项没有 CI 卡点，且通知服务主代码存在 unchecked 转换
