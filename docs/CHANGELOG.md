@@ -11,6 +11,40 @@ TripForge 的所有重要变更都会记录在此文件中。
 
 ---
 
+## [1.57.0] - 2026-11-22
+
+### 功能：Agent 轻量可观测指标，并修正澄清链路重试导致的预算膨胀
+
+此前只能靠日志排查「澄清慢」「MCP 不可用」「工具失败」。本轮增加零依赖的进程内指标，
+并通过指标发现了 1.56.2 尚未覆盖的超时边界问题。
+
+- **指标端点**：新增 `GET /api/agent/observability`，返回澄清调用量/成功率/降级数/超 30s 次数、
+  澄清耗时 avg/p95/max、MCP 与工具调用成功率。指标在 `AgentObservability` 中用原子计数与有界样本实现，
+  进程重启后归零，不引入 Micrometer/Prometheus 依赖。
+- **埋点**：`AgentController.clarify`、`AmapMcpService.callTool`、`AgentToolSession.execute`
+  分别记录对应指标；新增 `AgentObservabilityTest` 覆盖计数与分位数。
+- **预算膨胀修正（重要）**：1.56.2 把后端单次 LLM 超时收敛到 45s，但 `ZhipuChatModel`
+  默认对瞬时故障重试 2 次，实测最坏耗时 **93.9s**，仍会超过前端 60s。现新增
+  `maxAttempts` 构造参数：澄清链路用 1 次尝试，离线规划仍保留 2 次；
+  `ZhipuChatModelRetryTest` 验证两种模式。
+- 冒烟：修复后再调用 `/api/agent/clarify`，耗时 **4.47s**，success=true、
+  candidates=6；`/api/agent/observability` 同步显示 total=1、slowOver30s=0。
+
+**涉及文件**：
+`plan-service/.../agent/AgentObservability.java`（新增）、
+`plan-service/.../controller/AgentController.java`、
+`plan-service/.../agent/mcp/AmapMcpService.java`、
+`plan-service/.../agent/tool/AgentToolSession.java`、
+`plan-service/.../agent/ZhipuChatModel.java`、
+`plan-service/.../agent/clarify/PoiClarifyService.java`、
+测试 `AgentObservabilityTest`、`ZhipuChatModelRetryTest`（新增）。
+
+**验证结果**：定向 16 项通过；全仓测试 1349 项，0 失败 / 0 错误 / 3 跳过；
+`mvn -o package -DskipTests` 8 模块 BUILD SUCCESS；8081–8086 全部 UP；
+运行态冒烟通过（见上）。
+
+---
+
 ## [1.56.2] - 2026-11-22
 
 ### 修复：澄清接口前后端超时边界错配

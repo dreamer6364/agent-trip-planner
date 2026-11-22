@@ -2,6 +2,7 @@ package com.tripplanner.plan.agent.tool;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
+import com.tripplanner.plan.agent.AgentObservability;
 import lombok.extern.slf4j.Slf4j;
 
 import java.util.ArrayList;
@@ -173,6 +174,7 @@ public final class AgentToolSession {
         }
         traces.add(new AgentToolTrace(name, argumentSummary, result.success(), false,
                 durationMs, result.errorCode()));
+        AgentObservability.recordTool(result.success());
         return result;
     }
 

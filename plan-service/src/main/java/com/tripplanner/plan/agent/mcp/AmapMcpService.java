@@ -1,6 +1,7 @@
 package com.tripplanner.plan.agent.mcp;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.tripplanner.plan.agent.AgentObservability;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
@@ -108,14 +109,17 @@ public class AmapMcpService {
      */
     public String callTool(String toolName, Map<String, Object> arguments) {
         if (!isEnabled()) {
+            AgentObservability.recordMcp(false);
             return "错误：高德 MCP 未启用（未配置 AMAP_API_KEY）";
         }
         if (toolName == null || toolName.isBlank()) {
+            AgentObservability.recordMcp(false);
             return "错误：缺少 MCP 工具名";
         }
         if (!hasTool(toolName)) {
             loadTools(true);
             if (!hasTool(toolName)) {
+                AgentObservability.recordMcp(false);
                 return "错误：高德 MCP 没有名为 " + toolName + " 的工具";
             }
         }
@@ -129,9 +133,11 @@ public class AmapMcpService {
                 text = "错误：工具没有返回内容";
             }
             lastToolError = result.error() ? truncate(text, 300) : null;
+            AgentObservability.recordMcp(lastToolError == null);
             return truncate(text, maxObservationChars);
         } catch (RuntimeException e) {
             lastToolError = safeError(e);
+            AgentObservability.recordMcp(false);
             log.warn("高德 MCP 工具调用失败: tool={}, error={}", toolName, lastToolError);
             return "错误：高德 MCP 调用失败（" + lastToolError + "）";
         }

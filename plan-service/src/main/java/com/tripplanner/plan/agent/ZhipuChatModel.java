@@ -51,6 +51,7 @@ public class ZhipuChatModel implements ChatLanguageModel {
     private final double temperature;
     private final int maxTokens;
     private final Duration timeout;
+    private final int maxAttempts;
     private final boolean thinkingDisabled;
 
     private final ObjectMapper mapper = new ObjectMapper();
@@ -60,12 +61,24 @@ public class ZhipuChatModel implements ChatLanguageModel {
 
     public ZhipuChatModel(String baseUrl, String apiKey, String model,
                           double temperature, int maxTokens, Duration timeout) {
+        this(baseUrl, apiKey, model, temperature, maxTokens, timeout, MAX_ATTEMPTS);
+    }
+
+    /**
+     * 允许调用方限制重试次数。
+     *
+     * <p>澄清这类同步交互接口有端到端预算：若沿用默认 2 次重试，单次 45s 会膨胀成 90s+，
+     * 已经超过前端 60s 超时。交互链路用 {@code maxAttempts=1}，离线规划仍可保留重试。</p>
+     */
+    public ZhipuChatModel(String baseUrl, String apiKey, String model,
+                          double temperature, int maxTokens, Duration timeout, int maxAttempts) {
         this.baseUrl = baseUrl.endsWith("/") ? baseUrl.substring(0, baseUrl.length() - 1) : baseUrl;
         this.apiKey = apiKey;
         this.model = model;
         this.temperature = temperature;
         this.maxTokens = maxTokens;
         this.timeout = timeout;
+        this.maxAttempts = Math.max(1, maxAttempts);
         String m = model == null ? "" : model.toLowerCase(Locale.ROOT);
         this.thinkingDisabled = m.startsWith("glm-4.5") || m.startsWith("glm-4.6") || m.startsWith("glm-5");
     }
@@ -102,7 +115,7 @@ public class ZhipuChatModel implements ChatLanguageModel {
         String payload = body.toString();
         long start = System.currentTimeMillis();
         RuntimeException last = null;
-        for (int attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+        for (int attempt = 1; attempt <= maxAttempts; attempt++) {
             try {
                 return doPost(payload, promptChars, start);
             } catch (IOException | InterruptedException e) {
@@ -113,7 +126,7 @@ public class ZhipuChatModel implements ChatLanguageModel {
             } catch (TransientLlmException e) {
                 last = new RuntimeException("LLM调用瞬时失败: " + e.getMessage(), e);
             }
-            if (attempt < MAX_ATTEMPTS) {
+            if (attempt < maxAttempts) {
                 log.warn("LLM调用第{}次失败，500ms后重试: {}", attempt, last.getMessage());
                 try {
                     Thread.sleep(500);

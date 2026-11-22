@@ -203,8 +203,10 @@ public class PoiClarifyService {
             return null;
         }
         String prompt = ClarifySupport.buildPrompt(request);
+        // 澄清是同步交互：单次预算 45s，且不允许重试（否则 2×45s 会超过前端 60s 超时）。
+        // 离线规划仍使用默认 2 次重试的构造函数。
         ZhipuChatModel chatModel = new ZhipuChatModel(
-                baseUrl, apiKey, model, temperature, maxTokens, Duration.ofSeconds(timeoutSeconds));
+                baseUrl, apiKey, model, temperature, maxTokens, Duration.ofSeconds(timeoutSeconds), 1);
         ChatResponse resp = chatModel.chat(ChatRequest.builder()
                 .messages(List.of(UserMessage.from(prompt)))
                 .build());

@@ -2,6 +2,7 @@ package com.tripplanner.plan.controller;
 
 import com.tripplanner.common.response.ApiResponse;
 import com.tripplanner.common.response.ErrorDetail;
+import com.tripplanner.plan.agent.AgentObservability;
 import com.tripplanner.plan.agent.ReActAgent;
 import com.tripplanner.plan.agent.TripPlanningAgent;
 import com.tripplanner.plan.agent.chat.AgentChatService;
@@ -246,11 +247,23 @@ public class AgentController {
                 request.getSelected() == null ? 0 : request.getSelected().size(),
                 request.getExclude() == null ? 0 : request.getExclude().size(),
                 request.getRawInput());
+        long started = System.nanoTime();
         ClarifyResponse result = poiClarifyService.clarify(request);
+        long durationMs = (System.nanoTime() - started) / 1_000_000L;
+        AgentObservability.recordClarify(durationMs, result.isSuccess(), result.isFallback());
+        log.info("澄清完成: durationMs={}, success={}, fallback={}",
+                durationMs, result.isSuccess(), result.isFallback());
         if (!result.isSuccess()) {
             log.warn("澄清失败: notice={}", result.getNotice());
         }
         return ResponseEntity.ok(ApiResponse.success(result));
+    }
+
+    /** Agent 侧轻量运行指标：澄清/MCP/工具的调用量、成功率与耗时分布（v1.57.0）。 */
+    @GetMapping("/observability")
+    @Operation(summary = "Agent 运行指标", description = "进程内澄清、MCP、工具调用的轻量指标快照，重启后归零")
+    public ResponseEntity<ApiResponse<Map<String, Object>>> observability() {
+        return ResponseEntity.ok(ApiResponse.success(AgentObservability.snapshot()));
     }
 
     /**
