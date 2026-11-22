@@ -13,9 +13,15 @@ export const planApi = {
     return apiPost<ParsePreviewResponse>('/api/plan/parse-preview', data)
   },
 
-  /** 模糊需求澄清：把一句模糊描述摊开成候选景点 + 澄清问题（v1.39.0，不生成行程） */
+  /**
+   * 模糊需求澄清：把一句模糊描述摊开成候选景点 + 澄清问题（v1.39.0，不生成行程）。
+   *
+   * 这是用户在提交规划前同步等待的交互动作，后端还会依次调用 LLM 与高德 POI；
+   * 全局默认 30s 会早于后端预算（v1.56.2 起为 45s）触发超时，导致前端已经
+   * 降级、后台却仍在白跑。这里单独给到 60s，留出 15s 网络与排队余量。
+   */
   clarify(data: ClarifyRequest) {
-    return apiPost<ClarifyResponse>('/api/agent/clarify', data)
+    return apiPost<ClarifyResponse>('/api/agent/clarify', data, { timeout: 60000 })
   },
 
   getTaskProgress(taskId: string) {

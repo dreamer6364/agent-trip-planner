@@ -199,8 +199,15 @@ async function handleSubmit() {
       return
     }
   } catch (e) {
-    // 澄清接口不可用不应阻断规划：直接走原有流程
-    console.warn('clarify 调用失败，直接规划', e)
+    // 澄清接口不可用不应阻断规划：直接走原有流程（v1.56.2 起超时单独设 60s）
+    console.warn('clarify 调用失败，按原需求直接规划', e)
+    const err = e as { code?: string; message?: string }
+    const isTimeout = err?.code === 'TIMEOUT'
+      || (err?.message ?? '').includes('timeout')
+      || (err?.message ?? '').includes('Timeout')
+    if (isTimeout) {
+      toast.info(t('clarify.timeoutFallback'))
+    }
   } finally {
     clarifying.value = false
   }

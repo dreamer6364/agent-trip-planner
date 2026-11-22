@@ -115,7 +115,9 @@ amap:
 # 澄清是"用户正在等"的交互动作，超时与 token 上限都要比离线规划克制得多
 plan:
   clarify:
-    timeout-seconds: 60
+    # v1.56.2：从 60s 收敛到 45s，确保后端预算早于前端 clarify 专用 60s 超时，
+    # 避免前端已降级为直接规划、后端还在继续跑 LLM + POI 的白跑窗口。
+    timeout-seconds: 45
     temperature: 0.7
     max-tokens: 2048
   # 改稿意图解析（v1.41.0）：同样是用户正在等的交互动作，且有规则兜底 ——

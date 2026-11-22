@@ -11,6 +11,105 @@ TripForge 的所有重要变更都会记录在此文件中。
 
 ---
 
+## [1.56.2] - 2026-11-22
+
+### 修复：澄清接口前后端超时边界错配
+
+`/api/agent/clarify` 是提交规划前同步等待的交互接口。前端 Axios 全局默认 30s，
+而后端允许 60s，且 LLM 还会重试；实测一次澄清耗时 30.68s，前端已抛出
+`ApiError: 请求超时，请重试` 并降级为直接规划，后端却仍在继续调用 LLM + 高德 POI，
+造成白跑与误导性提示。
+
+- 后端 `plan.clarify.timeout-seconds` 由 60s 收敛到 45s，保证服务端预算早于客户端。
+- 前端 `planApi.clarify` 单独设置 60s 超时（全局仍为 30s），留出网络与排队余量。
+- 澄清超时捕获后改为 `toast.info`：明确告知「智能挑选超时，已按原需求继续规划」，
+  不再显示「请求超时，请重试」这种看似失败的文案；中英文案同步。
+
+**涉及文件**：`plan-service/src/main/resources/application.yml`、
+`frontend-new/src/api/plan.ts`、`frontend-new/src/components/trip/TripForm.vue`、
+`frontend-new/src/i18n/{zh-CN,en-US}.json`。
+
+**验证结果**：`npm run build` 通过；全仓测试 1347 项，0 失败 / 0 错误 / 1 跳过；
+`mvn -o package -DskipTests` 8 模块 BUILD SUCCESS；8081–8086 全部 UP；
+冒烟登录 + `/api/agent/clarify` 耗时 40.8s，success=true，candidates=4，未再触发 30s 超时。
+
+---
+
+## [1.56.1] - 2026-10-23
+
+### 修复：从介绍页登录后被带入新建规划页
+
+未登录用户从介绍页点击主 CTA「开始规划」时，原本直接跳 `/trips/create`，
+守卫重定向到 `/login?redirect=/trips/create`，登录成功后回到新建规划页而不是主页。
+现改为未登录时跳 `/login`，登录成功默认进入 `/dashboard`；直接访问受保护页仍保留原路返回。
+
+**涉及文件**：`frontend-new/src/views/LandingPage.vue`。
+
+---
+
+## [1.56.0] - 2026-10-23
+
+### 功能：统一 Agent Tool 层（ReAct / 对话 / MCP 共用一套工具治理）
+
+ReAct、对话天气查询和 MCP 调用原本各自维护工具清单和调用边界。本轮抽出统一工具注册与执行层，
+`TripPlanningAgent` 主规划流水线保持不变。
+
+- 新增 `AgentTool`、`AgentToolSpec`、`AgentToolContext`、`AgentToolResult`、`AgentToolTrace`、
+  `ToolScope`、`ToolSource`、`ToolPolicy`、`AgentToolRegistry`、`AgentToolExecutor` 等 16 个类，
+  统一目录生成、参数校验、只读约束、预算、超时、去重、截断与 trace。
+- 内置 `geocode`、`distance`、`search_restaurants` 接入真实服务；`McpAgentTool` 适配 MCP。
+- 场景策略：`REACT_PLAN` 6 次总调用 / 15s；`CHAT` 2 次总调用 / 8s 且白名单仅 `maps_weather`；
+  `EDIT` 禁止工具调用。
+- `ReActAgent` 与 `AgentChatService` 改用 registry + executor；保留 `mcp` 别名与 JSON 字符串参数；
+  结果新增 `toolTrace` / `toolSummary`；`plan.react.max-iterations` 可配置。
+- MCP `isError=true` 与空结果统一映射为失败 observation，补充对应测试。
+
+**验证**：定向 39 项、Plan Service 382 项、全仓 1355 项通过；打包成功；6/6 UP；
+天气对话与 ReAct 冒烟通过。
+
+---
+
+## [1.55.0] - 2026-10-22
+
+### 功能：行程助手动作记忆（记得用户改过什么）
+
+新增 `assistant_memories` 表与 `AssistantMemoryService`，只记录已成功落地的改稿动作；
+`TripChatService` 四条成功链路统一写记忆，新增确定性记忆问答与软删除清除；
+`ChatRequest` / `EditIntentRequest` 注入最近 8 条记忆作为理解上下文；
+新增 `GET/DELETE /api/trips/{tripId}/chat/memories`；前端 `ChatDrawer` 增加记忆面板与二次确认清除。
+
+**验证**：trip 定向 57 项、plan 定向 39 项、全仓 1369 项通过；打包与 6 服务重启通过；
+记忆写入/问答/否定清除/清除冒烟通过。
+
+---
+
+## [1.54.0] - 2026-10-22
+
+### 功能：接入高德 MCP，为 Agent 增加实时天气与地图能力
+
+新增 Streamable HTTP MCP 客户端与 `AmapMcpService`，复用 `amap.api-key`，支持工具发现缓存、
+会话过期重连与整体降级；ReAct 工具目录动态拼入 MCP 工具，支持 `mcp` 动作别名；
+天气对话注入 `maps_weather` 真实预报，LLM 失败时用预报拼兜底文案；
+新增只读 `/api/agent/mcp/status` 状态端点，不暴露 key。
+
+**验证**：MCP 定向 39 项通过；真实高德 MCP 发现 15 个工具；全仓 1326 项通过；打包与重启通过。
+
+---
+
+## [1.53.0] - 2026-10-20
+
+### 功能：公开面脱敏 + 分享密码强度与爆破锁
+
+`/api/trips/public` 不再返回 `rawInput`、`parsedInput`、`preferences` 与 `shareToken`，
+改用 AI 摘要 `summary`；公开详情与分享读取不再回显 `shareToken`。
+新增 `SharePasswordPolicy`（至少 8 位、字母+数字、UTF-8 ≤72 字节）与
+`SharePasswordAttemptService`（token+IP 与 token 两级计数，达阈值返回 429）。
+`ClientIpResolver` 上移 common-module，auth-service 与 trip-service 共用同一 IP 口径。
+
+**验证**：全仓测试通过；密码强度与爆破锁定单测通过；前端分享弹窗/分享页回归通过。
+
+---
+
 ## [1.52.0] - 2026-10-20
 
 ### 功能：私密链接/密码分享闭环，分享配置与导出权限全面收口

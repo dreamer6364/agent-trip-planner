@@ -11,6 +11,63 @@ TripForge 的所有 Bug 修复都会记录在此文件中。
 
 ---
 
+## [1.56.2] - 2026-11-22
+
+### 修复：`/api/agent/clarify` 前端 30s 超时早于后端 60s 预算
+
+**问题描述**：提交规划前调用澄清接口时，前端全局 Axios 默认 30s 超时，后端配置 60s。
+实测一次澄清耗时 30.68s，前端报 `ApiError: 请求超时，请重试` 并降级为直接规划，
+但后端仍继续执行 LLM + 高德 POI 调用；用户既看到误导性错误文案，后端也白跑。
+
+**原因**：前后端超时预算没有对齐，且降级提示沿用了「请求超时，请重试」这种致命错误文案。
+
+**修复**：
+- 后端 `plan.clarify.timeout-seconds` 由 60s 收敛到 45s。
+- 前端 `planApi.clarify` 单独设置 60s 超时，保留 15s 网络/排队余量。
+- 超时降级改为 info 提示「智能挑选超时，已按原需求继续规划」，中英文案同步。
+
+**验证**：`npm run build` 通过；全仓测试 1347 项，0 失败 / 0 错误 / 1 跳过；
+打包 BUILD SUCCESS；8081–8086 全部 UP；冒烟 `/api/agent/clarify` 耗时 40.8s，
+success=true，candidates=4，未再触发前端超时。
+
+---
+
+## [1.56.1] - 2026-10-23
+
+### 修复：从介绍页登录后被带入新建规划页
+
+介绍页未登录主 CTA 原先把 `/trips/create` 预置为登录 redirect 目标，导致登录后直接进入新建规划页。
+现改为跳 `/login`，登录成功由 `AuthPage` 默认进入 `/dashboard`。
+
+**验证**：构建产物中未登录分支为 `push("/login")`，已无 `push("/trips/create")`；打包与 6/6 UP。
+
+---
+
+## [1.56.0] - 2026-10-23
+
+### 修复：MCP `isError=true` 被工具层当成成功 observation
+
+`AmapMcpService.callTool` 原先返回「工具返回错误: ...」，`McpAgentTool` 只识别「错误」/「Error」前缀，
+导致 `isError=true` 被当成成功 observation。现统一补 `错误：` 前缀，并把空成功结果改为
+`错误：工具没有返回内容`；`McpAgentTool` 正确返回 `MCP_ERROR` / `MCP_EMPTY`。
+新增 `McpAgentToolTest` 与 `AmapMcpServiceTest` 的 `isError` 用例。
+
+**验证**：定向 39 项、Plan Service 382 项、全仓 1355 项通过；打包与 6/6 UP；天气与 ReAct 冒烟通过。
+
+---
+
+## [1.53.0] - 2026-10-20
+
+### 修复：公开列表泄露原始输入与分享凭据；分享密码无强度与防爆破限制
+
+公开列表 `/api/trips/public` 原先返回 `rawInput`、`parsedInput`、`preferences`、`shareToken`；
+分享密码没有强度要求，也没有尝试次数限制。本轮把公开响应改为摘要 `summary`，
+新增密码强度策略与 token+IP / token 两级爆破锁定，并把 `ClientIpResolver` 上移 common-module 统一口径。
+
+**验证**：全仓测试通过；密码强度/爆破锁定单测通过；前端分享页与分享弹窗回归通过。
+
+---
+
 ## [1.52.0] - 2026-10-20
 
 ### 修复：密码分享被公开面绕过；撤销后链接仍可访问；分享配置外泄；公开页被 401 轮询踢回登录

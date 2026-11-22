@@ -701,6 +701,7 @@
     "modalTitle": "Let's break down your vague request first",
     "modalSubtitle": "Pick what you'd like to visit, or add preferences, then start planning",
     "clarifying": "Understanding your request…",
+    "timeoutFallback": "Smart suggestions timed out; continuing with your original request",
     "confirmAndPlan": "Confirm & Plan",
     "skipAndPlan": "Skip & Plan",
     "candidatesTitle": "Candidates",

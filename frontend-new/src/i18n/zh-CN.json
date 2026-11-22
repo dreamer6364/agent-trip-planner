@@ -701,6 +701,7 @@
     "modalTitle": "先把模糊的需求拆开挑一挑",
     "modalSubtitle": "勾选你想去的，或补充偏好，再开始规划",
     "clarifying": "正在理解你的需求…",
+    "timeoutFallback": "智能挑选超时，已按你的原需求继续规划",
     "confirmAndPlan": "确认并规划",
     "skipAndPlan": "跳过，直接规划",
     "candidatesTitle": "候选景点",
