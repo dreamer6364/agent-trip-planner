@@ -161,6 +161,12 @@ node check-time.js           # 校验近 2 小时行程版本的时间/餐次约
 
 详见 [TESTING.md](TESTING.md)。改动版本必须同步登记 [docs/CHANGELOG.md](docs/CHANGELOG.md) / [docs/BUGFIX.md](docs/BUGFIX.md)。
 
+### CI 门禁
+
+- `build-test.yml`：push/PR 自动执行前端 `npm ci && npm run build`、Maven 全量测试与打包，并上传 jar 产物；自带 MySQL/Redis service，不依赖本机已启动的微服务。
+- `init-sql-check.yml`：在一次性数据库上回放 `init-sql/*.sql`，验证全新初始化与幂等性。
+- `quality-gate.yml`：禁止模式棘轮检查，新增 `System.out.println` / `@SuppressWarnings` / `Thread.sleep(` 会让 CI 失败（存量见 `scripts/forbidden-patterns-baseline.txt`）。
+
 ## 项目结构
 
 ```
