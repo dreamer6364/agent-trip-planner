@@ -58,6 +58,16 @@
             <artifactId>mysql-connector-j</artifactId>
         </dependency>
 
+        <!-- 数据库版本化迁移：trip-service 为唯一迁移执行方，避免多服务并发迁移同一库 -->
+        <dependency>
+            <groupId>org.flywaydb</groupId>
+            <artifactId>flyway-core</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.flywaydb</groupId>
+            <artifactId>flyway-mysql</artifactId>
+        </dependency>
+
         <!-- Kafka -->
         <dependency>
             <groupId>org.springframework.kafka</groupId>

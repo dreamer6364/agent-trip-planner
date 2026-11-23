@@ -200,6 +200,9 @@ gateway/src/main/resources/static/
 # 数据库 schema 是源码资产，覆盖上方 *.sql 规则
 !init-sql/
 !init-sql/*.sql
+# Flyway 迁移脚本同样是源码资产
+!trip-service/src/main/resources/db/migration/
+!trip-service/src/main/resources/db/migration/*.sql
 
 # 运行时调试/报告产物
 agent-fallback-debug.txt

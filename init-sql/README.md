@@ -54,3 +54,20 @@ java -cp "<spring-security-crypto.jar>;<spring-jcl.jar>" \
 ```bash
 ./scripts/verify-init-sql.sh     # 全新环境回放 + 幂等复跑 + 存量漂移收敛
 ```
+
+## 与 Flyway 的关系（v1.58.0）
+
+本目录仍是「脚本来源」和 `init-sql-check.yml` 的输入；自 1.58.0 起，应用启动时的
+版本化迁移由 **trip-service** 独占执行，脚本位于
+`trip-service/src/main/resources/db/migration/`：
+
+| init-sql 脚本 | Flyway 迁移 |
+|---------------|-------------|
+| `01_schema.sql` | `V1__schema.sql` |
+| `02_indexes.sql` | `V2__indexes.sql` |
+| `04_migration_20260926.sql` | `V3__migration_20260926.sql` |
+| `05_migration_20261016.sql` | `V4__migration_20261016.sql` |
+| `06_migration_20261022.sql` | `V5__migration_20261022.sql` |
+
+新增迁移时两边必须同步，并递增 Flyway 版本号。存量库通过
+`baseline-on-migrate=true` + `baseline-version=5` 只登记历史、不重放 V1~V5。

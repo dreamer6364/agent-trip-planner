@@ -11,6 +11,31 @@ TripForge 的所有重要变更都会记录在此文件中。
 
 ---
 
+## [1.58.0] - 2026-11-23
+
+### 功能：数据库迁移接入 Flyway，版本化与校验由框架接管
+
+此前建库完全依赖手工按顺序执行 `init-sql/*.sql`，多环境容易漏执行或顺序错乱。
+本轮把脚本转换为 Flyway 版本化迁移，并指定 trip-service 为唯一迁移执行方，
+避免多个服务启动时并发迁移同一库。
+
+- `init-sql/01~06` 原样复制为 `trip-service/src/main/resources/db/migration/V1__schema.sql`
+  至 `V5__migration_20261022.sql`，脚本内容不变。
+- `trip-service/pom.xml` 增加 `flyway-core` 与 `flyway-mysql`；Spring Boot BOM 管理版本。
+- `application.yml` 配置 `baseline-on-migrate=true`、`baseline-version=5`：存量库只写历史表、
+  不重放 V1~V5；全新空库仍按 V1~V5 顺序执行。可用 `FLYWAY_ENABLED=false` 关闭。
+- `init-sql/` 保留为脚本来源与 CI `init-sql-check.yml` 的输入；后续新增迁移需同时更新
+  `init-sql/` 与 `db/migration/`，并递增版本号。
+
+**涉及文件**：`trip-service/pom.xml`、`trip-service/src/main/resources/application.yml`、
+`trip-service/src/main/resources/db/migration/V1~V5`（新增）、本文件。
+
+**验证结果**：`mvn -o -pl trip-service -am compile` 通过；`mvn -o -pl trip-service test`
+341 项通过；全仓测试与打包见本轮 CI 记录。离线构建需先在线解析一次
+`jackson-dataformat-toml`（Flyway 传递依赖），已缓存。
+
+---
+
 ## [1.57.0] - 2026-11-22
 
 ### 功能：Agent 轻量可观测指标，并修正澄清链路重试导致的预算膨胀

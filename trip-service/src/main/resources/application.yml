@@ -20,6 +20,17 @@ spring:
       idle-timeout: 600000
       max-lifetime: 1800000
 
+  # 数据库版本化迁移（P2-11）：trip-service 是唯一迁移执行方。
+  # 存量库已由 init-sql 建到 V5，因此 baseline-on-migrate=true + baseline-version=5，
+  # 首次接入时只写入历史表、不重放 V1~V5；全新空库仍会按 V1~V5 顺序执行。
+  flyway:
+    enabled: ${FLYWAY_ENABLED:true}
+    locations: classpath:db/migration
+    baseline-on-migrate: true
+    baseline-version: 5
+    validate-on-migrate: true
+    table: flyway_schema_history
+
   data:
     redis:
       host: ${REDIS_HOST:localhost}
