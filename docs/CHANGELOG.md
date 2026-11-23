@@ -11,6 +11,23 @@ TripForge 的所有重要变更都会记录在此文件中。
 
 ---
 
+## [1.59.0] - 2026-11-23
+
+### 功能：架构边界自动守卫与高德地图 Canvas 警告降级开关
+
+- **架构边界（P2-13）**：新增 ArchUnit 依赖与 `ServiceBoundaryTest`（gateway 模块），
+  自动校验 trip/plan/gateway/notification/worker 之间不存在跨服务内部包依赖；
+  放在最后构建的 gateway 模块，保证 sibling `target/classes` 已就绪。
+- **地图警告（P2-14）**：新增 `VITE_AMAP_ENABLE_SATELLITE` 构建开关（默认 true）。
+  设为 false 时隐藏卫星图层按钮并禁用切换，减少高德 JS API 内部 Canvas `getImageData`
+  读回带来的 `willReadFrequently` 控制台警告；该警告来自第三方 SDK，不影响功能。
+- README 补充「已知前端警告」说明。
+
+**验证结果**：`npm run build` 通过；全仓测试 1355 项，0 失败 / 0 错误 / 1 跳过
+（新增 4 项架构测试）；打包 BUILD SUCCESS；8081–8086 全部 UP。
+
+---
+
 ## [1.58.0] - 2026-11-23
 
 ### 功能：数据库迁移接入 Flyway，版本化与校验由框架接管

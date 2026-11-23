@@ -7,6 +7,7 @@ declare module '*.vue' {
 }
 
 declare const __VITE_AMAP_KEY__: string
+declare const __VITE_AMAP_ENABLE_SATELLITE__: boolean
 
 interface ImportMetaEnv {
   readonly VITE_API_BASE: string

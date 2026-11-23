@@ -167,6 +167,14 @@ node check-time.js           # 校验近 2 小时行程版本的时间/餐次约
 - `init-sql-check.yml`：在一次性数据库上回放 `init-sql/*.sql`，验证全新初始化与幂等性。
 - `quality-gate.yml`：禁止模式棘轮检查，新增 `System.out.println` / `@SuppressWarnings` / `Thread.sleep(` 会让 CI 失败（存量见 `scripts/forbidden-patterns-baseline.txt`）。
 
+### 已知前端警告
+
+高德 JS API 2.0 内部会调用 Canvas `getImageData`，Chrome 控制台可能出现
+`Canvas2D: Multiple readback operations using getImageData are faster with willReadFrequently`。
+这是 SDK 内部实现产生的性能提示，不是业务代码缺陷，也不影响地图功能。
+如对性能敏感，可在 `.env` 设置 `VITE_AMAP_ENABLE_SATELLITE=false`：前端会隐藏卫星图层切换按钮，
+减少一类额外的 Canvas 读回。
+
 ## 项目结构
 
 ```

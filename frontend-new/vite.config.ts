@@ -35,5 +35,10 @@ export default defineConfig({
   },
   define: {
     __VITE_AMAP_KEY__: JSON.stringify(process.env.VITE_AMAP_KEY || loadRootEnv('VITE_AMAP_KEY')),
+    // 卫星图层会触发高德 JS API 额外的 Canvas getImageData 读回，部分浏览器会给出
+    // willReadFrequently 性能警告。设为 false 时隐藏切换按钮并禁用卫星图层。
+    __VITE_AMAP_ENABLE_SATELLITE__: JSON.stringify(
+      (process.env.VITE_AMAP_ENABLE_SATELLITE || loadRootEnv('VITE_AMAP_ENABLE_SATELLITE') || 'true') === 'true'
+    ),
   },
 })

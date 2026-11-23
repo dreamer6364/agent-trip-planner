@@ -51,6 +51,7 @@ const emit = defineEmits<{
 const mapContainer = ref<HTMLElement | null>(null)
 const amapLoaded = ref(false)
 const mapLoading = ref(true)
+const satelliteEnabled = __VITE_AMAP_ENABLE_SATELLITE__
 const mapType = ref<'standard' | 'satellite'>('standard')
 const selectedActivity = ref<Activity | null>(null)
 const mapPanelVisible = ref(false)
@@ -919,7 +920,7 @@ function fitMapView() {
 }
 
 function toggleMapType() {
-  if (!map) return
+  if (!map || !satelliteEnabled) return
   mapType.value = mapType.value === 'standard' ? 'satellite' : 'standard'
   if (mapType.value === 'satellite') {
     map.setLayers([new (window as any).AMap.TileLayer.Satellite()])
@@ -1084,6 +1085,7 @@ onUnmounted(() => {
     <!-- Map Controls -->
     <div class="absolute right-3 top-3 z-10 flex flex-col gap-2">
       <button
+        v-if="satelliteEnabled"
         class="flex h-9 w-9 items-center justify-center rounded-lg bg-white/90 text-surface-600 shadow-card backdrop-blur-sm transition-all hover:bg-white hover:text-brand-600 hover:shadow-card-hover"
         :title="t('tripMap.toggleType')"
         @click="toggleMapType"
