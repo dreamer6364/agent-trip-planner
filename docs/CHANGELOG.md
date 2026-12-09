@@ -11,6 +11,18 @@ TripForge 的所有重要变更都会记录在此文件中。
 
 ---
 
+## [1.59.2] - 2026-12-09
+
+### 文档：量化评测复测与快照同步
+
+- `docs/evals/understanding-latest.md`：40 条语料复测（1.59.1），总准确率仍 90.0%
+  （本机 LLM 不可用，40 条全走规则兜底）；语义诊断 4/4、改时长 3/4。
+- `docs/evals/quantitative-report-2026-10-28.md`：追加 2026-12-09 复测段——
+  三处解析缺陷仍在（「第 N 天的」前缀不剥、`NAME_BEFORE_DURATION` 贪婪回溯、
+  泛指替换不走 needChoice），LLM 丢 day 仅限 LLM 路径；parse 规则路径
+  P50 964ms / avg 2064ms；头部注明测试规模现状以 TESTING.md（1364 项）为准。
+- 删除空的 `docs/生成记录/` 目录（正式目录为 `docs/generation-log/`）。
+
 ## [1.59.1] - 2026-12-09
 
 ### 文档：按 as-built 现实重写架构/模块/API/PRD/测试/README
