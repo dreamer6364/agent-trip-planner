@@ -1,3134 +1,1109 @@
-# Agent Trip Planner 前端 API 接口文档
+# TripForge REST API 文档（As-Built）
 
-> **版本**: v1.0  
-> **基础地址**: `http://localhost:8080` (通过 Gateway 网关)  
-> **最后更新**: 2026-09-17
+> **基础地址**：`http://localhost:8086`（统一经 Gateway 进入）
+> **最后核对**：2026-12-09（版本 1.59.1）
+> **对照代码**：各服务 `*Controller.java` 与 `common-module` 的 `ApiResponse`
+> **重要**：本文只写已实现的接口；未实现的设计（如独立 geo-service、Socket.io）不再出现。
 
 ---
 
 ## 目录
 
 1. [通用约定](#1-通用约定)
-2. [认证服务 Auth (端口 8081)](#2-认证服务-auth)
-3. [行程服务 Trip (端口 8082)](#3-行程服务-trip)
-4. [规划服务 Plan (端口 8083)](#4-规划服务-plan)
-5. [通知服务 Notification (端口 8085)](#5-通知服务-notification)
-6. [WebSocket 接入](#6-websocket-接入)
-7. [前端典型使用流程](#7-前端典型使用流程)
-8. [TypeScript 类型参考](#8-typescript-类型参考)
+2. [认证与用户（auth-service）](#2-认证与用户auth-service)
+3. [行程与版本（trip-service）](#3-行程与版本trip-service)
+4. [分享、导出、对话与替代方案](#4-分享导出对话与替代方案)
+5. [内部接口（仅服务间）](#5-内部接口仅服务间)
+6. [规划与地图（plan-service）](#6-规划与地图plan-service)
+7. [Agent 能力（plan-service）](#7-agent-能力plan-service)
+8. [通知（notification-service）](#8-通知notification-service)
+9. [WebSocket](#9-websocket)
+10. [网关与健康检查](#10-网关与健康检查)
+11. [前端超时与典型流程](#11-前端超时与典型流程)
+12. [TypeScript 类型参考](#12-typescript-类型参考)
 
 ---
 
 ## 1. 通用约定
 
-### 1.1 统一响应格式
+### 1.1 认证
 
-所有接口统一使用 `ApiResponse` 封装：
+除公开接口外，请求需携带：
+
+```
+Authorization: Bearer <accessToken>
+```
+
+- Access Token：JWT RS256，有效期 **15 分钟**。
+- Refresh Token：**30 天**，刷新时轮换；旧 token 再用会触发重放检测。
+- 网关负责验签与吊销名单校验；下游服务信任网关注入的 `X-User-Id`。
+- 服务间调用使用内部令牌；`/api/internal/**` 从网关访问一律 **404**。
+
+### 1.2 统一响应
+
+`ApiResponse<T>` 使用 `@JsonInclude(NON_NULL)`，空字段不输出。
+
+**成功**
 
 ```json
 {
-  "code": 200,
-  "message": "success",
-  "data": { ... },
-  "timestamp": 1726550400000
+  "success": true,
+  "data": { },
+  "meta": {
+    "page": 1,
+    "size": 20,
+    "total": 42,
+    "totalPages": 3,
+    "version": 2
+  },
+  "requestId": "c1f0…"
 }
 ```
 
-**错误响应示例：**
+**失败**
 
 ```json
 {
-  "code": 40001,
-  "message": "参数校验失败",
-  "data": null,
-  "timestamp": 1726550400000,
-  "errors": [
-    { "field": "email", "message": "邮箱格式不正确" }
-  ]
+  "success": false,
+  "error": {
+    "code": "NOT_FOUND",
+    "message": "行程 不存在: 6993…",
+    "details": { "field": "..." }
+  },
+  "requestId": "c1f0…"
 }
 ```
 
-### 1.2 认证方式
+> 不存在顶层 `code` / `message` / `timestamp` 字段。分页信息在 `meta` 或 `data` 内
+> （不同接口略有差异，见各接口说明）。
 
-采用 JWT (JSON Web Token) 认证，在请求头中携带 Bearer Token：
+### 1.3 错误码
 
-```
-Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
-```
+| code | HTTP | 含义 |
+|------|------|------|
+| `VALIDATION_ERROR` | 400 | 参数校验失败，`details` 含字段错误 |
+| `PARAM_TYPE_MISMATCH` | 400 | 参数类型不匹配 |
+| `UNAUTHORIZED` | 401 | 未登录/令牌无效/分享密码错误 |
+| `FORBIDDEN` | 403 | 无权访问该资源 |
+| `NOT_FOUND` | 404 | 资源不存在 |
+| `CONFLICT` | 409 | 状态冲突 |
+| `GEOCODE_FAILED` | 422 | 地点无法识别 |
+| `TIME_WINDOW_CONFLICT` | 422 | 时间窗冲突 |
+| `RATE_LIMITED` | 429 | 触发限流/分享密码尝试过多 |
+| `PLANNING_FAILED` | 500 | 规划失败 |
+| `PLANNING_TIMEOUT` | 504 | 规划超时 |
+| `INTERNAL_ERROR` | 500 | 未预期错误 |
 
-Token 生命周期：
-- **Access Token**: 有效期 30 分钟
-- **Refresh Token**: 有效期 7 天
+### 1.4 分页与编码
 
-### 1.3 分页参数
+- `trip` 列表：`page` 从 **1** 开始，默认 `size=20`。
+- `notification` 列表：`page` 从 **0** 开始（Spring Data `Pageable`）。
+- 请求/响应统一 UTF-8；网关会给缺失 charset 的 JSON 补 `application/json;charset=UTF-8`。
+- 中文请求体请显式使用 UTF-8 编码，避免 PowerShell/终端默认编码造成乱码。
 
-| 参数名 | 类型 | 必填 | 说明 |
-|--------|------|------|------|
-| page | number | 否 | 页码，默认 1 |
-| size | number | 否 | 每页条数，默认 20，最大 100 |
-| sort | string | 否 | 排序字段，如 `createdAt,desc` |
+### 1.5 限流
 
-**分页响应格式：**
+| 路由 | 限额 | 维度 |
+|------|------|------|
+| `/api/auth/**` | 10 req/s（burst 20） | IP + 路径 |
+| `/api/trips/**`、`/api/plan/**`、`/api/agent/**` | 50 req/s（burst 100） | 用户，未登录回退 IP |
+| `/api/notifications/**`、`/ws/**` | 100 req/s（burst 200） | IP |
 
-```json
-{
-  "content": [],
-  "totalElements": 100,
-  "totalPages": 5,
-  "number": 0,
-  "size": 20
-}
-```
-
-### 1.4 错误码表
-
-| 错误码 | 说明 |
-|--------|------|
-| 200 | 成功 |
-| 400 | 请求参数错误 |
-| 401 | 未认证/Token过期 |
-| 403 | 无权限访问 |
-| 404 | 资源不存在 |
-| 409 | 资源冲突 |
-| 429 | 请求过于频繁 |
-| 500 | 服务器内部错误 |
-| 10001 | 用户不存在 |
-| 10002 | 密码错误 |
-| 10003 | 用户已被禁用 |
-| 10004 | 邮箱已注册 |
-| 20001 | 行程不存在 |
-| 20002 | 无权操作此行程 |
-| 20003 | 行程状态不允许此操作 |
-| 30001 | 规划任务不存在 |
-| 30002 | 规划正在进行中 |
-| 30003 | 解析输入失败 |
-| 40001 | 通知不存在 |
+超限返回 **429**（网关直接返回，无业务响应体）。
 
 ---
 
-## 2. 认证服务 Auth
+## 2. 认证与用户（auth-service）
 
-> **服务端口**: 8081  
-> **基础路径**: `/auth`
+### 2.1 注册
 
----
-
-### 2.1 用户注册
-
-**POST** `/auth/register`
-
-**请求体：**
+`POST /api/auth/register`
 
 ```json
 {
-  "username": "zhangsan",
-  "email": "zhangsan@example.com",
+  "email": "user@example.com",
   "password": "Abc@1234",
-  "nickname": "张三"
+  "confirmPassword": "Abc@1234",
+  "name": "小明"
 }
 ```
 
-**响应示例：**
+密码规则：8–72 字符，至少包含小写、大写、数字、特殊字符 `@$!%*?&`。
+
+**200**
 
 ```json
 {
-  "code": 200,
-  "message": "注册成功",
+  "success": true,
   "data": {
-    "userId": "usr_a1b2c3d4e5f6",
-    "username": "zhangsan",
-    "email": "zhangsan@example.com",
-    "nickname": "张三",
-    "createdAt": "2026-09-17T10:30:00Z"
-  },
-  "timestamp": 1726550400000
-}
-```
-
-**TypeScript 类型：**
-
-```typescript
-interface RegisterRequest {
-  username: string;
-  email: string;
-  password: string; // 8-72字符，必须含大小写字母+数字+特殊字符
-  nickname?: string;
-}
-
-interface RegisterResponse {
-  userId: string;
-  username: string;
-  email: string;
-  nickname: string;
-  createdAt: string;
-}
-```
-
----
-
-### 2.2 用户登录
-
-**POST** `/auth/login`
-
-**请求体：**
-
-```json
-{
-  "email": "zhangsan@example.com",
-  "password": "Abc@1234"
-}
-```
-
-**响应示例：**
-
-```json
-{
-  "code": 200,
-  "message": "登录成功",
-  "data": {
-    "accessToken": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
-    "refreshToken": "dGhpcyBpcyBhIHJlZnJlc2ggdG9rZW4...",
-    "expiresIn": 1800,
+    "accessToken": "eyJ…",
+    "refreshToken": "eyJ…",
     "tokenType": "Bearer",
+    "expiresIn": 900,
     "user": {
-      "userId": "usr_a1b2c3d4e5f6",
-      "username": "zhangsan",
-      "email": "zhangsan@example.com",
-      "nickname": "张三",
-      "avatar": null
+      "id": "uuid",
+      "email": "user@example.com",
+      "name": "小明",
+      "avatarUrl": null,
+      "status": "active",
+      "lastLoginAt": null,
+      "createdAt": "2026-12-09T10:00:00"
     }
-  },
-  "timestamp": 1726550400000
+  }
 }
 ```
 
-**TypeScript 类型：**
+### 2.2 登录
 
-```typescript
-interface LoginRequest {
-  email: string;
-  password: string;
-}
-
-interface LoginResponse {
-  accessToken: string;
-  refreshToken: string;
-  expiresIn: number; // 秒
-  tokenType: string;
-  user: UserInfo;
-}
-
-interface UserInfo {
-  userId: string;
-  username: string;
-  email: string;
-  nickname: string;
-  avatar: string | null;
-}
-```
-
----
-
-### 2.3 刷新 Token
-
-**POST** `/auth/refresh`
-
-**请求体：**
+`POST /api/auth/login`
 
 ```json
 {
-  "refreshToken": "dGhpcyBpcyBhIHJlZnJlc2ggdG9rZW4..."
+  "email": "user@example.com",
+  "password": "Abc@1234",
+  "deviceId": "web-chrome",
+  "rememberMe": false
 }
 ```
 
-**响应示例：**
+- `deviceId` 可选；也可通过 `X-Device-Id` 头传。
+- 连续失败会按 `email + IP` 计数并短时锁定。
+- 返回结构同注册。
+
+### 2.3 刷新令牌
+
+`POST /api/auth/refresh`
+
+```json
+{ "refreshToken": "eyJ…", "deviceId": "web-chrome" }
+```
+
+**200**：返回新的 `accessToken` + `refreshToken`（轮换），`user` 字段为空。
+
+### 2.4 登出
+
+`POST /api/auth/logout`
+
+- 需要 `Authorization`；可选 `X-Refresh-Token`、`X-Device-Id`。
+- 撤销 refresh token，并把当前 access token 按 `jti` 写入吊销名单。
+- **200** `{ "success": true }`。
+
+### 2.5 当前用户
+
+| 方法 | 路径 | 说明 |
+|------|------|------|
+| GET | `/api/auth/me` | 当前用户资料 |
+| PUT | `/api/auth/me` | 更新 `name` / `avatarUrl` |
+| PUT | `/api/auth/me/password` | 修改密码 |
+
+修改密码请求：
 
 ```json
 {
-  "code": 200,
-  "message": "刷新成功",
+  "currentPassword": "Abc@1234",
+  "newPassword": "Xyz@5678",
+  "confirmNewPassword": "Xyz@5678"
+}
+```
+
+改密成功后：全部 refresh token 撤销、当前 access 吊销、用户 token 代次 +1
+（此前签发的所有 access 立即失效）。
+
+### 2.6 头像
+
+| 方法 | 路径 | 说明 |
+|------|------|------|
+| POST | `/api/auth/me/avatar` | `multipart/form-data`，字段名 `file` |
+| GET | `/api/auth/avatars/{filename}` | 公开读取头像 |
+
+上传会校验大小与文件魔数，文件名由服务端生成。
+
+### 2.7 用户偏好
+
+`GET /api/auth/preferences`
+
+```json
+{
+  "success": true,
   "data": {
-    "accessToken": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
-    "refreshToken": "bmV3IHJlZnJlc2ggdG9rZW4...",
-    "expiresIn": 1800,
-    "tokenType": "Bearer"
-  },
-  "timestamp": 1726550400000
+    "userId": "uuid",
+    "visitDurationDefaults": { "museum": 180, "park": 90 },
+    "mealDurations": { "breakfast": 45, "lunch": 90, "dinner": 90 },
+    "activeWindow": { "start": "08:00", "end": "23:00" },
+    "blockedPeriods": [{ "start": "13:00", "end": "14:00" }],
+    "intensity": "moderate",
+    "dietaryTags": ["local"],
+    "accessibility": false,
+    "homeLocation": null,
+    "workLocation": null,
+    "preferredTransportModes": ["transit", "walk"],
+    "updatedAt": "2026-12-09T10:00:00"
+  }
 }
 ```
 
-**TypeScript 类型：**
+| 方法 | 路径 | 说明 |
+|------|------|------|
+| PUT | `/api/auth/preferences` | 全量覆盖 |
+| PATCH | `/api/auth/preferences` | 局部更新 |
 
-```typescript
-interface RefreshTokenRequest {
-  refreshToken: string;
-}
+### 2.8 批量作者名（服务间，不经网关）
 
-interface RefreshTokenResponse {
-  accessToken: string;
-  refreshToken: string;
-  expiresIn: number;
-  tokenType: string;
-}
-```
+`GET /api/users/names?ids=uuid1,uuid2`
+
+**200** `data` 为 `{ "uuid1": "小明", ... }`；仅供 `trip-service` 通过 Feign 填充公开行程卡片的
+`authorName`。**网关没有 `/api/users/**` 路由**，外部请直接读取行程响应里的 `authorName`。
+
+> 说明：`AuthUserClient` 直连 `http://localhost:8081`，不经过 8086。
 
 ---
 
-### 2.4 用户登出
-
-**POST** `/auth/logout`
-
-**请求头：** `Authorization: Bearer <accessToken>`
-
-**请求体：** 无
-
-**响应示例：**
-
-```json
-{
-  "code": 200,
-  "message": "登出成功",
-  "data": null,
-  "timestamp": 1726550400000
-}
-```
-
----
-
-### 2.5 获取当前用户信息
-
-**GET** `/auth/me`
-
-**请求头：** `Authorization: Bearer <accessToken>`
-
-**响应示例：**
-
-```json
-{
-  "code": 200,
-  "message": "success",
-  "data": {
-    "userId": "usr_a1b2c3d4e5f6",
-    "username": "zhangsan",
-    "email": "zhangsan@example.com",
-    "nickname": "张三",
-    "avatar": "https://cdn.example.com/avatars/usr_a1b2c3d4e5f6.jpg",
-    "phone": "138****8888",
-    "createdAt": "2026-09-17T10:30:00Z",
-    "updatedAt": "2026-09-17T12:00:00Z"
-  },
-  "timestamp": 1726550400000
-}
-```
-
-**TypeScript 类型：**
-
-```typescript
-interface UserProfile {
-  userId: string;
-  username: string;
-  email: string;
-  nickname: string;
-  avatar: string | null;
-  phone: string | null;
-  createdAt: string;
-  updatedAt: string;
-}
-```
-
----
-
-### 2.6 更新个人信息
-
-**PUT** `/auth/me`
-
-**请求头：** `Authorization: Bearer <accessToken>`
-
-**请求体：**
-
-```json
-{
-  "nickname": "三哥",
-  "phone": "13812345678",
-  "avatar": "https://cdn.example.com/new-avatar.jpg"
-}
-```
-
-**响应示例：**
-
-```json
-{
-  "code": 200,
-  "message": "更新成功",
-  "data": {
-    "userId": "usr_a1b2c3d4e5f6",
-    "username": "zhangsan",
-    "email": "zhangsan@example.com",
-    "nickname": "三哥",
-    "avatar": "https://cdn.example.com/new-avatar.jpg",
-    "phone": "13812345678",
-    "createdAt": "2026-09-17T10:30:00Z",
-    "updatedAt": "2026-09-17T14:30:00Z"
-  },
-  "timestamp": 1726550400000
-}
-```
-
-**TypeScript 类型：**
-
-```typescript
-interface UpdateProfileRequest {
-  nickname?: string;
-  phone?: string;
-  avatar?: string;
-}
-```
-
----
-
-### 2.7 修改密码
-
-**PUT** `/auth/password`
-
-**请求头：** `Authorization: Bearer <accessToken>`
-
-**请求体：**
-
-```json
-{
-  "oldPassword": "Abc@1234",
-  "newPassword": "Def@5678"
-}
-```
-
-**密码规则**: 8-72字符，必须包含大写字母、小写字母、数字和特殊字符
-
-**响应示例：**
-
-```json
-{
-  "code": 200,
-  "message": "密码修改成功，请重新登录",
-  "data": null,
-  "timestamp": 1726550400000
-}
-```
-
-**TypeScript 类型：**
-
-```typescript
-interface ChangePasswordRequest {
-  oldPassword: string;
-  newPassword: string; // 8-72字符，含大小写字母+数字+特殊字符
-}
-```
-
----
-
-### 2.8 获取用户偏好
-
-**GET** `/auth/preferences`
-
-**请求头：** `Authorization: Bearer <accessToken>`
-
-**响应示例：**
-
-```json
-{
-  "code": 200,
-  "message": "success",
-  "data": {
-    "transportMode": "mixed",
-    "intensity": "standard",
-    "budget": "medium",
-    "language": "zh-CN",
-    "currency": "CNY",
-    "notifications": {
-      "email": true,
-      "push": true,
-      "sms": false
-    },
-    "defaultCity": "上海"
-  },
-  "timestamp": 1726550400000
-}
-```
-
-**TypeScript 类型：**
-
-```typescript
-interface UserPreferences {
-  transportMode: TransportMode;
-  intensity: IntensityLevel;
-  budget: 'low' | 'medium' | 'high';
-  language: string;
-  currency: string;
-  notifications: NotificationSettings;
-  defaultCity: string;
-}
-
-type TransportMode = 'walk' | 'transit' | 'drive' | 'bike' | 'mixed';
-type IntensityLevel = 'relaxed' | 'standard' | 'packed';
-
-interface NotificationSettings {
-  email: boolean;
-  push: boolean;
-  sms: boolean;
-}
-```
-
----
-
-### 2.9 更新用户偏好 (PUT)
-
-**PUT** `/auth/preferences`
-
-**请求头：** `Authorization: Bearer <accessToken>`
-
-**请求体（完整替换）：**
-
-```json
-{
-  "transportMode": "transit",
-  "intensity": "relaxed",
-  "budget": "high",
-  "language": "zh-CN",
-  "currency": "CNY",
-  "notifications": {
-    "email": true,
-    "push": false,
-    "sms": false
-  },
-  "defaultCity": "北京"
-}
-```
-
-**响应示例：**
-
-```json
-{
-  "code": 200,
-  "message": "偏好更新成功",
-  "data": {
-    "transportMode": "transit",
-    "intensity": "relaxed",
-    "budget": "high",
-    "language": "zh-CN",
-    "currency": "CNY",
-    "notifications": {
-      "email": true,
-      "push": false,
-      "sms": false
-    },
-    "defaultCity": "北京"
-  },
-  "timestamp": 1726550400000
-}
-```
-
----
-
-### 2.10 更新用户偏好 (PATCH)
-
-**PATCH** `/auth/preferences`
-
-**请求头：** `Authorization: Bearer <accessToken>`
-
-**请求体（部分更新）：**
-
-```json
-{
-  "transportMode": "bike"
-}
-```
-
-**响应示例：**
-
-```json
-{
-  "code": 200,
-  "message": "偏好更新成功",
-  "data": {
-    "transportMode": "bike",
-    "intensity": "relaxed",
-    "budget": "high",
-    "language": "zh-CN",
-    "currency": "CNY",
-    "notifications": {
-      "email": true,
-      "push": false,
-      "sms": false
-    },
-    "defaultCity": "北京"
-  },
-  "timestamp": 1726550400000
-}
-```
-
-**TypeScript 类型：**
-
-```typescript
-interface UpdatePreferencesRequest {
-  transportMode?: TransportMode;
-  intensity?: IntensityLevel;
-  budget?: 'low' | 'medium' | 'high';
-  language?: string;
-  currency?: string;
-  notifications?: Partial<NotificationSettings>;
-  defaultCity?: string;
-}
-```
-
----
-
-## 3. 行程服务 Trip
-
-> **服务端口**: 8082  
-> **基础路径**: `/trips`
-
----
+## 3. 行程与版本（trip-service）
 
 ### 3.1 创建行程
 
-**POST** `/trips`
-
-**请求头：** `Authorization: Bearer <accessToken>`
-
-**请求体：**
+`POST /api/trips`（需登录）
 
 ```json
 {
-  "title": "2026年国庆日本关西之旅",
-  "description": "京都、大阪、奈良 7 天深度游",
-  "destination": "日本关西",
-  "startDate": "2026-10-01",
-  "endDate": "2026-10-07",
-  "budget": 15000,
-  "currency": "CNY",
-  "travelers": 2,
-  "tags": ["日本", "关西", "文化", "美食"],
-  "coverImage": null
-}
-```
-
-**响应示例：**
-
-```json
-{
-  "code": 200,
-  "message": "行程创建成功",
-  "data": {
-    "tripId": "trip_x1y2z3a4b5c6",
-    "title": "2026年国庆日本关西之旅",
-    "description": "京都、大阪、奈良 7 天深度游",
-    "destination": "日本关西",
-    "startDate": "2026-10-01",
-    "endDate": "2026-10-07",
-    "budget": 15000,
-    "currency": "CNY",
-    "travelers": 2,
-    "tags": ["日本", "关西", "文化", "美食"],
-    "coverImage": null,
-    "status": "DRAFT",
-    "ownerId": "usr_a1b2c3d4e5f6",
-    "createdAt": "2026-09-17T10:30:00Z",
-    "updatedAt": "2026-09-17T10:30:00Z"
-  },
-  "timestamp": 1726550400000
-}
-```
-
-**TypeScript 类型：**
-
-```typescript
-interface CreateTripRequest {
-  title: string;
-  description?: string;
-  destination: string;
-  startDate: string; // YYYY-MM-DD
-  endDate: string;   // YYYY-MM-DD
-  budget?: number;
-  currency?: string;
-  travelers?: number;
-  tags?: string[];
-  coverImage?: string | null;
-}
-
-type TripStatus = 'DRAFT' | 'PLANNING' | 'PLANNED' | 'IN_PROGRESS' | 'COMPLETED' | 'CANCELLED';
-
-interface Trip {
-  tripId: string;
-  title: string;
-  description: string | null;
-  destination: string;
-  startDate: string;
-  endDate: string;
-  budget: number | null;
-  currency: string;
-  travelers: number;
-  tags: string[];
-  coverImage: string | null;
-  status: TripStatus;
-  ownerId: string;
-  createdAt: string;
-  updatedAt: string;
-}
-```
-
----
-
-### 3.2 查询行程列表
-
-**GET** `/trips`
-
-**请求头：** `Authorization: Bearer <accessToken>`
-
-**查询参数：**
-
-| 参数名 | 类型 | 必填 | 说明 |
-|--------|------|------|------|
-| page | number | 否 | 页码，默认 1 |
-| size | number | 否 | 每页条数，默认 20 |
-| status | string | 否 | 按状态筛选 |
-| keyword | string | 否 | 搜索关键词（标题/描述） |
-| tag | string | 否 | 按标签筛选 |
-| startDateFrom | string | 否 | 开始日期下限 |
-| startDateTo | string | 否 | 开始日期上限 |
-| sort | string | 否 | 排序，默认 `createdAt,desc` |
-
-**请求示例：**
-
-```
-GET /trips?page=1&size=10&status=PLANNED&keyword=日本
-```
-
-**响应示例：**
-
-```json
-{
-  "code": 200,
-  "message": "success",
-  "data": {
-    "content": [
-      {
-        "tripId": "trip_x1y2z3a4b5c6",
-        "title": "2026年国庆日本关西之旅",
-        "destination": "日本关西",
-        "startDate": "2026-10-01",
-        "endDate": "2026-10-07",
-        "status": "PLANNED",
-        "coverImage": "https://cdn.example.com/trips/trip_x1y2z3a4b5c6.jpg",
-        "daysCount": 7,
-        "createdAt": "2026-09-17T10:30:00Z"
-      }
-    ],
-    "totalElements": 1,
-    "totalPages": 1,
-    "number": 0,
-    "size": 10
-  },
-  "timestamp": 1726550400000
-}
-```
-
-**TypeScript 类型：**
-
-```typescript
-interface TripListQuery {
-  page?: number;
-  size?: number;
-  status?: TripStatus;
-  keyword?: string;
-  tag?: string;
-  startDateFrom?: string;
-  startDateTo?: string;
-  sort?: string;
-}
-
-interface TripSummary {
-  tripId: string;
-  title: string;
-  destination: string;
-  startDate: string;
-  endDate: string;
-  status: TripStatus;
-  coverImage: string | null;
-  daysCount: number;
-  createdAt: string;
-}
-```
-
----
-
-### 3.3 获取行程详情
-
-**GET** `/trips/{tripId}`
-
-**请求头：** `Authorization: Bearer <accessToken>`
-
-**响应示例：**
-
-```json
-{
-  "code": 200,
-  "message": "success",
-  "data": {
-    "tripId": "trip_x1y2z3a4b5c6",
-    "title": "2026年国庆日本关西之旅",
-    "description": "京都、大阪、奈良 7 天深度游",
-    "destination": "日本关西",
-    "startDate": "2026-10-01",
-    "endDate": "2026-10-07",
-    "budget": 15000,
-    "currency": "CNY",
-    "travelers": 2,
-    "tags": ["日本", "关西", "文化", "美食"],
-    "coverImage": "https://cdn.example.com/trips/trip_x1y2z3a4b5c6.jpg",
-    "status": "PLANNED",
-    "ownerId": "usr_a1b2c3d4e5f6",
-    "days": [
-      {
-        "dayNumber": 1,
-        "date": "2026-10-01",
-        "title": "抵达大阪",
-        "location": "大阪",
-        "items": [
-          {
-            "itemId": "item_a1b2c3",
-            "order": 1,
-            "title": "关西国际机场",
-            "type": "attraction",
-            "location": {
-              "lat": 34.4347,
-              "lng": 135.2441,
-              "address": "大阪府泉南郡田尻町"
-            },
-            "startTime": "14:00",
-            "endTime": "15:00",
-            "duration": 60,
-            "priority": "must",
-            "notes": "乘坐南海电铁前往难波"
-          }
-        ]
-      }
-    ],
-    "createdAt": "2026-09-17T10:30:00Z",
-    "updatedAt": "2026-09-17T12:00:00Z"
-  },
-  "timestamp": 1726550400000
-}
-```
-
-**TypeScript 类型：**
-
-```typescript
-interface TripDetail extends Trip {
-  days: TripDay[];
-}
-
-interface TripDay {
-  dayNumber: number;
-  date: string;
-  title: string;
-  location: string;
-  items: TripItem[];
-}
-
-interface TripItem {
-  itemId: string;
-  order: number;
-  title: string;
-  type: string;
-  location: GeoLocation;
-  startTime: string;
-  endTime: string;
-  duration: number; // 分钟
-  priority: PriorityLevel;
-  notes: string | null;
-}
-
-interface GeoLocation {
-  lat: number;
-  lng: number;
-  address: string;
-}
-
-type PriorityLevel = 'must' | 'recommended' | 'optional' | 'excluded';
-```
-
----
-
-### 3.4 更新行程
-
-**PUT** `/trips/{tripId}`
-
-**请求头：** `Authorization: Bearer <accessToken>`
-
-**请求体：**
-
-```json
-{
-  "title": "2026年国庆日本关西深度游",
-  "description": "更新：增加神户行程",
-  "budget": 20000,
-  "travelers": 3,
-  "tags": ["日本", "关西", "文化", "美食", "温泉"]
-}
-```
-
-**响应示例：**
-
-```json
-{
-  "code": 200,
-  "message": "行程更新成功",
-  "data": {
-    "tripId": "trip_x1y2z3a4b5c6",
-    "title": "2026年国庆日本关西深度游",
-    "description": "更新：增加神户行程",
-    "destination": "日本关西",
-    "startDate": "2026-10-01",
-    "endDate": "2026-10-07",
-    "budget": 20000,
-    "currency": "CNY",
-    "travelers": 3,
-    "tags": ["日本", "关西", "文化", "美食", "温泉"],
-    "coverImage": null,
-    "status": "PLANNED",
-    "ownerId": "usr_a1b2c3d4e5f6",
-    "createdAt": "2026-09-17T10:30:00Z",
-    "updatedAt": "2026-09-17T15:00:00Z"
-  },
-  "timestamp": 1726550400000
-}
-```
-
-**TypeScript 类型：**
-
-```typescript
-interface UpdateTripRequest {
-  title?: string;
-  description?: string;
-  destination?: string;
-  startDate?: string;
-  endDate?: string;
-  budget?: number;
-  currency?: string;
-  travelers?: number;
-  tags?: string[];
-  coverImage?: string | null;
-}
-```
-
----
-
-### 3.5 删除行程
-
-**DELETE** `/trips/{tripId}`
-
-**请求头：** `Authorization: Bearer <accessToken>`
-
-**响应示例：**
-
-```json
-{
-  "code": 200,
-  "message": "行程删除成功",
-  "data": null,
-  "timestamp": 1726550400000
-}
-```
-
----
-
-### 3.6 触发行程规划
-
-**POST** `/trips/{tripId}/plan`
-
-**请求头：** `Authorization: Bearer <accessToken>`
-
-**请求体：**
-
-```json
-{
-  "requirements": "希望每天上午安排一个必去景点，下午自由活动，晚上体验当地美食。交通方式以地铁和步行为主。",
+  "title": "成都三日游",
+  "rawInput": "想 11 月去成都玩三天，喜欢熊猫和老街，节奏别太赶",
+  "timeStart": "2026-11-20T09:00:00",
+  "timeEnd": "2026-11-22T18:00:00",
   "transportMode": "mixed",
-  "intensity": "standard",
-  "preferences": {
-    "avoidCrowds": true,
-    "preferLocalFood": true,
-    "museumPriority": "recommended"
-  }
-}
-```
-
-**响应示例：**
-
-```json
-{
-  "code": 200,
-  "message": "规划任务已提交",
-  "data": {
-    "taskId": "task_m1n2o3p4q5r6",
-    "tripId": "trip_x1y2z3a4b5c6",
-    "status": "PENDING",
-    "createdAt": "2026-09-17T10:30:00Z"
-  },
-  "timestamp": 1726550400000
-}
-```
-
-**TypeScript 类型：**
-
-```typescript
-interface PlanTripRequest {
-  requirements: string;
-  transportMode?: TransportMode;
-  intensity?: IntensityLevel;
-  preferences?: Record<string, any>;
-}
-
-interface PlanTask {
-  taskId: string;
-  tripId: string;
-  status: TaskStatus;
-  createdAt: string;
-}
-
-type TaskStatus = 'pending' | 'running' | 'completed' | 'failed' | 'dead_letter';
-```
-
----
-
-### 3.7 公开行程
-
-**PUT** `/trips/{tripId}/public`
-
-**请求头：** `Authorization: Bearer <accessToken>`
-
-**请求体：**
-
-```json
-{
-  "isPublic": true
-}
-```
-
-**响应示例：**
-
-```json
-{
-  "code": 200,
-  "message": "行程已公开",
-  "data": {
-    "tripId": "trip_x1y2z3a4b5c6",
-    "isPublic": true,
-    "publicUrl": "https://trip.example.com/public/trip_x1y2z3a4b5c6"
-  },
-  "timestamp": 1726550400000
-}
-```
-
-**TypeScript 类型：**
-
-```typescript
-interface SetPublicRequest {
-  isPublic: boolean;
-}
-
-interface SetPublicResponse {
-  tripId: string;
-  isPublic: boolean;
-  publicUrl: string;
-}
-```
-
----
-
-### 3.8 分享链接访问
-
-**GET** `/trips/share/{shareToken}`
-
-**无需认证**
-
-**响应示例：**
-
-```json
-{
-  "code": 200,
-  "message": "success",
-  "data": {
-    "tripId": "trip_x1y2z3a4b5c6",
-    "title": "2026年国庆日本关西之旅",
-    "description": "京都、大阪、奈良 7 天深度游",
-    "destination": "日本关西",
-    "startDate": "2026-10-01",
-    "endDate": "2026-10-07",
-    "travelers": 2,
-    "ownerNickname": "三哥",
-    "days": [...],
-    "sharedAt": "2026-09-17T16:00:00Z",
-    "expiresAt": "2026-10-31T23:59:59Z"
-  },
-  "timestamp": 1726550400000
-}
-```
-
-**TypeScript 类型：**
-
-```typescript
-interface SharedTripView {
-  tripId: string;
-  title: string;
-  description: string;
-  destination: string;
-  startDate: string;
-  endDate: string;
-  travelers: number;
-  ownerNickname: string;
-  days: TripDay[];
-  sharedAt: string;
-  expiresAt: string | null;
-}
-```
-
----
-
-### 3.9 版本列表
-
-**GET** `/trips/{tripId}/versions`
-
-**请求头：** `Authorization: Bearer <accessToken>`
-
-**响应示例：**
-
-```json
-{
-  "code": 200,
-  "message": "success",
-  "data": [
-    {
-      "versionId": "ver_a1b2c3d4",
-      "tripId": "trip_x1y2z3a4b5c6",
-      "versionNumber": 1,
-      "label": "初始版本",
-      "isCurrent": false,
-      "createdAt": "2026-09-17T10:30:00Z"
-    },
-    {
-      "versionId": "ver_e5f6g7h8",
-      "tripId": "trip_x1y2z3a4b5c6",
-      "versionNumber": 2,
-      "label": "增加神户行程",
-      "isCurrent": true,
-      "createdAt": "2026-09-17T15:00:00Z"
-    }
+  "pace": "relaxed",
+  "city": "成都",
+  "preferences": { "dietaryTags": ["local"] },
+  "places": [
+    { "name": "成都大熊猫繁育研究基地", "priority": "must", "type": "scenic" }
   ],
-  "timestamp": 1726550400000
+  "status": "planning"
 }
 ```
 
-**TypeScript 类型：**
+字段说明：
 
-```typescript
-interface TripVersion {
-  versionId: string;
-  tripId: string;
-  versionNumber: number;
-  label: string;
-  isCurrent: boolean;
-  createdAt: string;
-}
-```
+| 字段 | 必填 | 说明 |
+|------|------|------|
+| `title` | 否 | ≤200 字符；缺省时由服务端生成 |
+| `rawInput` | 是 | ≤10000 字符，自然语言需求 |
+| `timeStart` / `timeEnd` | 是 | `LocalDateTime`；后端只校验非空，**未强制**校验结束晚于开始（前端表单会校验） |
+| `transportMode` | 否 | `walk` / `transit` / `drive` / `bike` / `mixed`，默认 `mixed` |
+| `pace` | 否 | `compact` / `moderate` / `relaxed`，默认 `moderate` |
+| `city` | 否 | 显式城市，优先级最高 |
+| `places` | 否 | 结构化地点，`priority`：`must/recommended/optional/excluded` |
+| `status` | 否 | 传 `draft` 时只落库，不触发解析/规划 |
 
----
+**行为**
 
-### 3.10 版本详情
+- 非 `draft`：同步调用 `plan-service` 解析 + 规划，成功返回 **201**；失败走内联模板兜底。
+- `draft`：只写 `trips` + 初始版本，立即返回 **201**。
+- 前端创建超时为 **300s**（`API_TIMEOUTS.planning`）。
 
-**GET** `/trips/{tripId}/versions/{versionId}`
+**201** `data` 为 `TripResponse`（字段见 §12）。
 
-**请求头：** `Authorization: Bearer <accessToken>`
+### 3.2 查询行程
 
-**响应示例：**
+| 方法 | 路径 | 说明 |
+|------|------|------|
+| GET | `/api/trips?page=1&size=20&keyword=&status=` | 我的行程分页 |
+| GET | `/api/trips/{id}` | 详情，含 `latestVersion` |
+| GET | `/api/trips/public?page=1&size=20&keyword=` | 公开行程广场，免登录 |
+| GET | `/api/trips/shared/{token}?password=` | 分享访问，免登录 |
+
+列表响应：
 
 ```json
 {
-  "code": 200,
-  "message": "success",
+  "success": true,
   "data": {
-    "versionId": "ver_a1b2c3d4",
-    "tripId": "trip_x1y2z3a4b5c6",
-    "versionNumber": 1,
-    "label": "初始版本",
-    "isCurrent": false,
-    "snapshot": {
-      "title": "2026年国庆日本关西之旅",
-      "days": [...]
-    },
-    "createdAt": "2026-09-17T10:30:00Z"
+    "items": [ { "id": "…", "title": "成都三日游", "status": "completed" } ],
+    "total": 3,
+    "page": 1,
+    "size": 20,
+    "totalPages": 1
   },
-  "timestamp": 1726550400000
+  "meta": { "page": 1, "size": 20, "total": 3 }
+}
+```
+
+`keyword` 对标题、描述、地点名做模糊匹配；`status` 可选
+`draft/planning/completed/failed/archived`。
+
+### 3.3 更新与删除
+
+| 方法 | 路径 | 说明 |
+|------|------|------|
+| PUT | `/api/trips/{id}` | 更新标题/时间/交通/节奏/偏好/公开状态 |
+| DELETE | `/api/trips/{id}` | 软删除，**200** |
+
+更新请求字段：`title`、`timeStart`、`timeEnd`、`transportMode`、`pace`、`status`、
+`preferences`、`isPublic`。
+
+### 3.4 触发规划 / 换版
+
+`POST /api/trips/{id}/plan?baseVersionId={id}&variant=true`
+
+- **同步执行**：创建新版本后立即通过 Feign 调 `plan-service`，请求会阻塞到规划完成才返回。
+  虽然返回 **202**，但响应体只有一条 `message`，不包含行程内容；前端按
+  `API_TIMEOUTS.planning`（300s）等待，完成后再查版本。
+- 响应中的 `message` 仍为历史文案「规划任务已提交…」，不代表后台异步执行。
+
+```json
+{ "success": true, "data": { "message": "规划任务已提交，请通过 WebSocket 等待结果" } }
+```
+
+- `variant=true`：主题不变，排除基准版本已用 POI，生成内容不同的新路线。
+- 与 `POST /api/trips/{id}/versions` 的区别：后者才是投递 Kafka 的异步重规划。
+
+### 3.5 保存编辑后的活动
+
+`POST /api/trips/{id}/activities`
+
+请求体为前端编辑后的活动 JSON（结构由 `TripVersionResponse.activities` 决定）。
+**200** `{ "message": "保存成功" }`。
+
+### 3.6 版本管理
+
+| 方法 | 路径 | 说明 |
+|------|------|------|
+| GET | `/api/trips/{id}/versions?page=1&size=20` | 版本历史 |
+| GET | `/api/trips/{id}/versions/{versionNum}` | 指定版本 |
+| POST | `/api/trips/{id}/versions` | 基于反馈创建新版本（异步） |
+| POST | `/api/trips/{id}/versions/{versionNum}/rollback` | 回滚 |
+| POST | `/api/trips/{id}/versions/{versionNum}/fork?title=` | 派生新行程 |
+
+**创建版本请求**
+
+```json
+{
+  "feedback": "把午餐改成素食，西湖想多待一小时",
+  "baseVersionId": "version-id",
+  "changes": { }
+}
+```
+
+- **202**，返回新版本（`status=planning`）。
+- 服务端投递 `planning.replan.jobs`，worker 完成后回写。
+- 版本号从 1 递增；`parentVersionId` 记录回溯链。
+
+**回滚请求**
+
+```json
+{ "reason": "更喜欢上一版" }
+```
+
+`RollbackVersionRequest` 的字段可选；回滚生成的新版本会继承目标版本内容。
+
+**版本响应**
+
+```json
+{
+  "id": "version-id",
+  "tripId": "trip-id",
+  "versionNum": 2,
+  "parentVersionId": "v1",
+  "activities": [ ],
+  "routes": [ ],
+  "conflicts": [ ],
+  "stats": { "totalDurationMin": 480, "travelMin": 90 },
+  "feedback": "把午餐改成素食",
+  "solverMeta": { },
+  "status": "completed",
+  "createdAt": "2026-12-09T10:00:00"
 }
 ```
 
 ---
 
-### 3.11 创建新版本
+## 4. 分享、导出、对话与替代方案
 
-**POST** `/trips/{tripId}/versions`
+### 4.1 分享
 
-**请求头：** `Authorization: Bearer <accessToken>`
+| 方法 | 路径 | 说明 |
+|------|------|------|
+| POST | `/api/trips/{id}/share` | 生成/更新分享链接 |
+| GET | `/api/trips/{id}/share` | 查询分享信息 |
+| DELETE | `/api/trips/{id}/share` | 撤销分享 |
+| GET | `/api/trips/shared/{token}` | 公开访问（免登录） |
 
-**请求体：**
-
-```json
-{
-  "label": "调整第3天行程"
-}
-```
-
-**响应示例：**
+**生成分享请求**
 
 ```json
 {
-  "code": 200,
-  "message": "版本创建成功",
-  "data": {
-    "versionId": "ver_i9j0k1l2",
-    "tripId": "trip_x1y2z3a4b5c6",
-    "versionNumber": 3,
-    "label": "调整第3天行程",
-    "isCurrent": true,
-    "createdAt": "2026-09-17T16:30:00Z"
-  },
-  "timestamp": 1726550400000
+  "isPublic": true,
+  "expireDays": 7,
+  "password": "1234",
+  "allowExport": true,
+  "shareTitle": "成都三日游",
+  "shareDescription": "熊猫 + 老街"
 }
 ```
 
-**TypeScript 类型：**
+**分享响应**
 
-```typescript
-interface CreateVersionRequest {
-  label: string;
+```json
+{
+  "shareToken": "abc123",
+  "shareUrl": "http://localhost:8086/s/abc123",
+  "isPublic": true,
+  "expiresAt": "2026-12-16T10:00:00",
+  "viewCount": 0
 }
 ```
+
+- 密码使用 BCrypt 存储，**不返回明文**。
+- 公开访问若设了密码，传 `?password=1234` 或 `X-Share-Password: 1234`。
+- 密码错误 → **401**；按 `token + IP` 连续失败会短时锁定 → **429**。
+- 分享链接过期/撤销 → **404**。
+
+### 4.2 导出
+
+| 方法 | 路径 | 说明 |
+|------|------|------|
+| GET | `/api/trips/{id}/export` | 返回导出元数据 |
+| GET | `/api/trips/{id}/export/file` | 直接下载文件（`application/octet-stream` 或对应 MIME） |
+
+查询参数（`ExportTripRequest`）：
+
+| 参数 | 默认 | 说明 |
+|------|------|------|
+| `format` | `json` | 仅支持 `json` / `ics` / `pdf` / `template`；其它值返回 400 |
+| `version` | 最新 | 指定版本号 |
+| `includeMap` | `true` | 是否包含地图（PDF 渲染时使用） |
+| `includeStats` | `true` | 是否包含统计 |
+| `language` | `zh-CN` | 导出语言 |
+| `timezone` | `Asia/Shanghai` | 时区 |
+
+> 控制器注释里出现过 `PNG`，但 `TripExportService` 的 switch 没有实现该分支，传 `png` 会报
+> 「不支持的导出格式」。前端只暴露 JSON / ICS / PDF / 模板四种。
+
+元数据响应：
+
+```json
+{
+  "downloadUrl": "/api/trips/{id}/export/file?format=pdf",
+  "filename": "成都三日游.pdf",
+  "fileSize": 123456,
+  "contentType": "application/pdf",
+  "expiresAt": "2026-12-09T11:00:00"
+}
+```
+
+文件下载响应带 `Content-Disposition`（含 RFC 5987 中文文件名）。
+
+### 4.3 对话改稿
+
+| 方法 | 路径 | 说明 |
+|------|------|------|
+| POST | `/api/trips/{tripId}/chat` | 发送改稿/问答/推荐指令 |
+| GET | `/api/trips/{tripId}/chat?limit=` | 对话历史 |
+| POST | `/api/trips/{tripId}/chat/{messageId}/choose` | 选择候选地点并落地 |
+| POST | `/api/trips/{tripId}/chat/{messageId}/apply-suggestion` | 应用建议 |
+| POST | `/api/trips/{tripId}/chat/{messageId}/fit-choice` | 时间放不下时的取舍 |
+| GET | `/api/trips/{tripId}/chat/memories` | 查询改稿记忆 |
+| DELETE | `/api/trips/{tripId}/chat/memories` | 清空改稿记忆 |
+
+**发送消息**
+
+```json
+{ "message": "把故宫换成颐和园" }
+```
+
+处理链路：
+
+```
+trip-service
+  → plan-service /api/agent/parse-edit-intent（15s，规则兜底）
+      ├─ 有明确 action：replace/remove/add/retime → 校验 → 生成新版本
+      └─ 无 action：/api/agent/chat（30s×2）→ 规则文案兜底
+  → 写 trip_chat_messages（+ assistant_memories）
+```
+
+响应包含助手回复、意图、是否已落地、产生的版本 ID 等字段（以实际 DTO 为准）。
+
+**选择候选**
+
+```json
+{ "name": "颐和园", "lat": 39.999, "lng": 116.275, "durationMin": 150 }
+```
+
+### 4.4 替代方案
+
+| 方法 | 路径 | 说明 |
+|------|------|------|
+| POST | `/api/trips/{tripId}/alternatives` | 为某个活动找替代地点 |
+| POST | `/api/trips/{tripId}/replace` | 应用替代地点 |
+
+找替代请求：
+
+```json
+{
+  "tripId": "trip-id",
+  "activityId": "activity-id",
+  "activityName": "故宫",
+  "seq": 2,
+  "city": "北京",
+  "activityType": "scenic",
+  "limit": 5,
+  "budget": 200,
+  "radiusKm": 5
+}
+```
+
+### 4.5 封面
+
+`GET /api/trips/covers?city=成都&limit=6`
+
+返回封面候选 URL 列表，用于创建页/分享页。
 
 ---
 
-### 3.12 回滚版本
+## 5. 内部接口（仅服务间）
 
-**POST** `/trips/{tripId}/versions/{versionId}/rollback`
+以下接口**不能经网关访问**（网关直接返回 404），只允许带内部令牌直连 `trip-service:8082`。
 
-**请求头：** `Authorization: Bearer <accessToken>`
+| 方法 | 路径 | 调用方 | 说明 |
+|------|------|--------|------|
+| GET | `/api/internal/trips/{tripId}` | worker | 行程上下文 |
+| GET | `/api/internal/trips/{tripId}/versions/latest` | worker | 最新版本 |
+| GET | `/api/internal/trips/{tripId}/versions/{versionId}` | worker | 指定版本 |
+| POST | `/api/internal/trips/{tripId}/versions` | worker | 回写规划结果 |
+| PATCH | `/api/internal/planning-tasks/{taskId}/status` | worker/plan | 更新任务状态 |
 
-**响应示例：**
-
-```json
-{
-  "code": 200,
-  "message": "版本回滚成功",
-  "data": {
-    "versionId": "ver_a1b2c3d4",
-    "tripId": "trip_x1y2z3a4b5c6",
-    "versionNumber": 1,
-    "label": "初始版本",
-    "isCurrent": true,
-    "createdAt": "2026-09-17T10:30:00Z"
-  },
-  "timestamp": 1726550400000
-}
-```
+认证头：`X-Internal-Token: <GATEWAY_INTERNAL_TOKEN>` 或服务间专用令牌。
 
 ---
 
-### 3.13 分支新建
+## 6. 规划与地图（plan-service）
 
-**POST** `/trips/{tripId}/branches`
+### 6.1 解析预览
 
-**请求头：** `Authorization: Bearer <accessToken>`
-
-**请求体：**
+`POST /api/plan/parse-preview`
 
 ```json
 {
-  "branchName": "尝试性方案",
-  "description": "尝试不同的行程安排",
-  "baseVersionId": "ver_a1b2c3d4"
-}
-```
-
-**响应示例：**
-
-```json
-{
-  "code": 200,
-  "message": "分支创建成功",
-  "data": {
-    "branchId": "br_m3n4o5p6",
-    "branchName": "尝试性方案",
-    "description": "尝试不同的行程安排",
-    "baseVersionId": "ver_a1b2c3d4",
-    "createdAt": "2026-09-17T17:00:00Z"
-  },
-  "timestamp": 1726550400000
-}
-```
-
-**TypeScript 类型：**
-
-```typescript
-interface CreateBranchRequest {
-  branchName: string;
-  description?: string;
-  baseVersionId: string;
-}
-
-interface Branch {
-  branchId: string;
-  branchName: string;
-  description: string | null;
-  baseVersionId: string;
-  createdAt: string;
-}
-```
-
----
-
-### 3.14 生成分享链接
-
-**POST** `/trips/{tripId}/share`
-
-**请求头：** `Authorization: Bearer <accessToken>`
-
-**请求体：**
-
-```json
-{
-  "expiresInDays": 30,
-  "allowDownload": true,
-  "password": null
-}
-```
-
-**响应示例：**
-
-```json
-{
-  "code": 200,
-  "message": "分享链接生成成功",
-  "data": {
-    "shareToken": "sh_a1b2c3d4e5f6",
-    "shareUrl": "https://trip.example.com/share/sh_a1b2c3d4e5f6",
-    "expiresAt": "2026-10-17T17:00:00Z",
-    "allowDownload": true,
-    "hasPassword": false
-  },
-  "timestamp": 1726550400000
-}
-```
-
-**TypeScript 类型：**
-
-```typescript
-interface CreateShareRequest {
-  expiresInDays?: number; // 默认30天
-  allowDownload?: boolean;
-  password?: string | null;
-}
-
-interface ShareInfo {
-  shareToken: string;
-  shareUrl: string;
-  expiresAt: string | null;
-  allowDownload: boolean;
-  hasPassword: boolean;
-}
-```
-
----
-
-### 3.15 撤销分享
-
-**DELETE** `/trips/{tripId}/share`
-
-**请求头：** `Authorization: Bearer <accessToken>`
-
-**响应示例：**
-
-```json
-{
-  "code": 200,
-  "message": "分享已撤销",
-  "data": null,
-  "timestamp": 1726550400000
-}
-```
-
----
-
-### 3.16 获取分享信息
-
-**GET** `/trips/{tripId}/share`
-
-**请求头：** `Authorization: Bearer <accessToken>`
-
-**响应示例：**
-
-```json
-{
-  "code": 200,
-  "message": "success",
-  "data": {
-    "shareToken": "sh_a1b2c3d4e5f6",
-    "shareUrl": "https://trip.example.com/share/sh_a1b2c3d4e5f6",
-    "expiresAt": "2026-10-17T17:00:00Z",
-    "allowDownload": true,
-    "hasPassword": false,
-    "viewCount": 42,
-    "createdAt": "2026-09-17T17:00:00Z"
-  },
-  "timestamp": 1726550400000
-}
-```
-
----
-
-### 3.17 导出行程
-
-**GET** `/trips/{tripId}/export`
-
-**请求头：** `Authorization: Bearer <accessToken>`
-
-**查询参数：**
-
-| 参数名 | 类型 | 必填 | 说明 |
-|--------|------|------|------|
-| format | string | 否 | 导出格式：pdf / json / csv，默认 pdf |
-
-**请求示例：**
-
-```
-GET /trips/trip_x1y2z3a4b5c6/export?format=pdf
-```
-
-**响应示例（PDF）：**
-
-返回二进制流，Content-Type: `application/pdf`
-
-**响应示例（JSON）：**
-
-```json
-{
-  "code": 200,
-  "message": "导出成功",
-  "data": {
-    "downloadUrl": "https://cdn.example.com/exports/trip_x1y2z3a4b5c6.pdf",
-    "expiresAt": "2026-09-17T19:00:00Z"
-  },
-  "timestamp": 1726550400000
-}
-```
-
-**TypeScript 类型：**
-
-```typescript
-type ExportFormat = 'pdf' | 'json' | 'csv';
-
-interface ExportResponse {
-  downloadUrl: string;
-  expiresAt: string;
-}
-```
-
----
-
-## 4. 规划服务 Plan
-
-> **服务端口**: 8083  
-> **基础路径**: `/plan`
-
----
-
-### 4.1 解析预览
-
-**POST** `/plan/parse-preview`
-
-**请求头：** `Authorization: Bearer <accessToken>`
-
-**请求体：**
-
-```json
-{
-  "tripId": "trip_x1y2z3a4b5c6",
-  "inputText": "我想去日本京都玩5天，喜欢寺庙和美食，预算1万人民币，交通以地铁和步行为主",
+  "rawInput": "周末去杭州，想去西湖和灵隐寺",
+  "timeStart": "2026-12-12T09:00:00",
+  "timeEnd": "2026-12-13T18:00:00",
   "transportMode": "mixed",
-  "intensity": "standard"
+  "preferences": { }
 }
 ```
 
-**响应示例：**
+**200**
 
 ```json
 {
-  "code": 200,
-  "message": "解析完成",
-  "data": {
-    "parsedDestination": "日本京都",
-    "parsedDays": 5,
-    "parsedBudget": 10000,
-    "parsedInterests": ["寺庙", "美食"],
-    "parsedTransportMode": "mixed",
-    "parsedIntensity": "standard",
-    "suggestions": [
-      "建议增加奈良作为一日游目的地",
-      "推荐体验京都传统町屋住宿"
-    ],
-    "confidence": 0.92
+  "parsedInput": {
+    "places": [ { "name": "西湖", "priority": "must", "type": "scenic" } ],
+    "meals": [ { "type": "lunch", "preference": "杭帮菜" } ],
+    "timeRange": { "start": "2026-12-12T09:00:00", "end": "2026-12-13T18:00:00" },
+    "transportMode": "mixed",
+    "preferences": {},
+    "rawInput": "周末去杭州，想去西湖和灵隐寺"
   },
-  "timestamp": 1726550400000
+  "valid": true,
+  "warning": null
 }
 ```
 
-**TypeScript 类型：**
+> `/parse-preview` 返回的是 `ParsedInput` DTO，**不含** `city` / `avoid`；
+> 城市与排除项由 `/api/agent/parse` 的 Map 结果提供。
 
-```typescript
-interface ParsePreviewRequest {
-  tripId: string;
-  inputText: string;
-  transportMode?: TransportMode;
-  intensity?: IntensityLevel;
-}
+### 6.2 任务进度
 
-interface ParsePreviewResponse {
-  parsedDestination: string;
-  parsedDays: number | null;
-  parsedBudget: number | null;
-  parsedInterests: string[];
-  parsedTransportMode: TransportMode;
-  parsedIntensity: IntensityLevel;
-  suggestions: string[];
-  confidence: number; // 0-1
+| 方法 | 路径 | 说明 |
+|------|------|------|
+| GET | `/api/plan/tasks/{taskId}` | 单任务进度 |
+| GET | `/api/plan/trips/{tripId}/tasks` | 行程全部任务 |
+
+```json
+{
+  "taskId": "…",
+  "tripId": "…",
+  "versionId": "…",
+  "taskType": "planning",
+  "status": "running",
+  "progress": 60,
+  "stage": "solve",
+  "message": "正在求解行程",
+  "solverStats": { },
+  "errorMessage": null,
+  "resultVersionId": null,
+  "startedAt": "2026-12-09T10:00:00",
+  "completedAt": null,
+  "createdAt": "2026-12-09T09:59:58",
+  "retryCount": 0
 }
 ```
+
+`status`：`pending/running/completed/failed`；`stage`：
+`parse_input/geocode/build_model/solve/route/persist`。
+
+### 6.3 地理编码
+
+| 方法 | 路径 | 说明 |
+|------|------|------|
+| POST | `/api/plan/geocode` | 单个地理编码 |
+| POST | `/api/plan/batch-geocode` | 批量 |
+| POST | `/api/plan/reverse-geocode?lat=&lng=&source=` | 逆地理编码 |
+| POST | `/api/plan/poi-search` | POI 关键词搜索 |
+
+单个请求：
+
+```json
+{ "query": "西湖", "city": "杭州", "source": "amap" }
+```
+
+响应字段：`query`、`success`、`formattedAddress`、`lat`、`lng`、`location`（WKT）、
+`province`、`city`、`district`、`poiType`、`confidence`、`source`、`errorMessage`。
+
+批量请求：`{ "queries": ["西湖", "灵隐寺"], "city": "杭州", "source": "amap" }`
+→ `data.results` 为数组。
+
+POI 搜索：`{ "keyword": "咖啡", "city": "成都", "limit": 10 }` → 返回含坐标/地址/评分的列表。
+
+### 6.4 地图工具
+
+| 方法 | 路径 | 说明 |
+|------|------|------|
+| POST | `/api/plan/map/route` | 起终点路线 |
+| POST | `/api/plan/map/distance-matrix` | 多点距离矩阵 |
+
+这两个接口主要供联调/工具调用，业务前端通常不直接使用。
 
 ---
 
-### 4.2 查询任务进度
+## 7. Agent 能力（plan-service）
 
-**GET** `/plan/tasks/{taskId}/progress`
+| 方法 | 路径 | 说明 | 预算/降级 |
+|------|------|------|-----------|
+| POST | `/api/agent/parse` | 自然语言 → 结构化地点/餐饮/城市/排除项 | LLM 单次；失败 `success=false` |
+| POST | `/api/agent/plan` | 早期规划入口 | LLM |
+| POST | `/api/agent/react-plan` | ReAct 工具循环 | 固定 `glm-4-flash`，180s |
+| POST | `/api/agent/plan-itinerary` | 主规划：景点+餐饮+时间窗 → 逐日活动 | LLM 180s 单次；本地模板兜底 |
+| POST | `/api/agent/clarify` | 模糊需求 → 候选 + 澄清问题 | 45s 单次；POI 候选兜底 |
+| POST | `/api/agent/parse-edit-intent` | 改稿意图 | 15s；规则兜底 |
+| POST | `/api/agent/chat` | 对话/问答/推荐 | 30s×2 + 工具 8s；规则兜底 |
+| POST | `/api/agent/recommend-places` | 推荐真实候选地点 | 地图检索；内置地标兜底 |
+| GET | `/api/agent/health` | Agent 自检 | — |
+| GET | `/api/agent/mcp/status` | 高德 MCP 连通性/工具名 | 5s 连接 / 15s 请求 |
+| GET | `/api/agent/observability` | 进程内指标快照 | 重启归零 |
 
-**请求头：** `Authorization: Bearer <accessToken>`
+### 7.1 解析
 
-**响应示例：**
-
-```json
-{
-  "code": 200,
-  "message": "success",
-  "data": {
-    "taskId": "task_m1n2o3p4q5r6",
-    "tripId": "trip_x1y2z3a4b5c6",
-    "status": "running",
-    "currentStage": "SOLVE",
-    "progress": 0.65,
-    "stages": [
-      { "stage": "PARSE_INPUT", "status": "completed", "progress": 1.0 },
-      { "stage": "GEOCODE", "status": "completed", "progress": 1.0 },
-      { "stage": "BUILD_MODEL", "status": "completed", "progress": 1.0 },
-      { "stage": "SOLVE", "status": "running", "progress": 0.45 },
-      { "stage": "ROUTE", "status": "pending", "progress": 0 },
-      { "stage": "PERSIST", "status": "pending", "progress": 0 }
-    ],
-    "startedAt": "2026-09-17T10:30:00Z",
-    "estimatedRemaining": 45,
-    "updatedAt": "2026-09-17T10:32:00Z"
-  },
-  "timestamp": 1726550400000
-}
-```
-
-**TypeScript 类型：**
-
-```typescript
-type PlanStage = 'PARSE_INPUT' | 'GEOCODE' | 'BUILD_MODEL' | 'SOLVE' | 'ROUTE' | 'PERSIST';
-
-interface PlanProgress {
-  taskId: string;
-  tripId: string;
-  status: TaskStatus;
-  currentStage: PlanStage;
-  progress: number; // 0-1
-  stages: StageProgress[];
-  startedAt: string;
-  estimatedRemaining: number; // 预估剩余秒数
-  updatedAt: string;
-}
-
-interface StageProgress {
-  stage: PlanStage;
-  status: TaskStatus;
-  progress: number;
-}
-```
-
----
-
-### 4.3 获取行程任务列表
-
-**GET** `/plan/tasks`
-
-**请求头：** `Authorization: Bearer <accessToken>`
-
-**查询参数：**
-
-| 参数名 | 类型 | 必填 | 说明 |
-|--------|------|------|------|
-| tripId | string | 否 | 按行程筛选 |
-| status | string | 否 | 按状态筛选 |
-| page | number | 否 | 页码 |
-| size | number | 否 | 每页条数 |
-
-**请求示例：**
-
-```
-GET /plan/tasks?tripId=trip_x1y2z3a4b5c6&status=completed
-```
-
-**响应示例：**
+`POST /api/agent/parse`
 
 ```json
 {
-  "code": 200,
-  "message": "success",
-  "data": {
-    "content": [
-      {
-        "taskId": "task_m1n2o3p4q5r6",
-        "tripId": "trip_x1y2z3a4b5c6",
-        "status": "completed",
-        "currentStage": "PERSIST",
-        "progress": 1.0,
-        "createdAt": "2026-09-17T10:30:00Z",
-        "completedAt": "2026-09-17T10:33:00Z"
-      }
-    ],
-    "totalElements": 1,
-    "totalPages": 1,
-    "number": 0,
-    "size": 20
-  },
-  "timestamp": 1726550400000
+  "rawInput": "想 11 月去成都玩三天，喜欢熊猫和老街",
+  "timeStart": "2026-11-20T09:00:00",
+  "timeEnd": "2026-11-22T18:00:00",
+  "transportMode": "mixed",
+  "pace": "relaxed",
+  "city": "成都"
 }
 ```
 
----
+**200** 返回解析 envelope（`data` 内含 `places` / `meals` / `city` / `avoid` 等）。
 
-### 4.4 地理编码
+### 7.2 主规划
 
-**POST** `/plan/geocode`
-
-**请求头：** `Authorization: Bearer <accessToken>`
-
-**请求体：**
+`POST /api/agent/plan-itinerary`
 
 ```json
 {
-  "address": "日本京都岚山天龙寺",
-  "country": "JP"
+  "rawInput": "成都三日游，喜欢熊猫和老街",
+  "timeStart": "2026-11-20T09:00:00",
+  "timeEnd": "2026-11-22T18:00:00",
+  "city": "成都",
+  "pace": "relaxed",
+  "places": [ { "name": "成都大熊猫繁育研究基地", "priority": "must" } ],
+  "meals": [ { "name": "陈麻婆豆腐", "meal": "lunch" } ],
+  "distanceMatrix": "…",
+  "variant": false,
+  "excludePois": [],
+  "basePlanSummary": null,
+  "avoid": []
 }
 ```
 
-**响应示例：**
+响应 `data` 含 `activities`（逐日活动）、`stats`、`planner` 等；无活动时返回
+`PLAN_NO_ACTIVITIES`，由 `trip-service` 触发内联兜底。
+
+### 7.3 澄清
+
+`POST /api/agent/clarify`
 
 ```json
 {
-  "code": 200,
-  "message": "编码成功",
-  "data": {
-    "lat": 35.0152,
-    "lng": 135.6747,
-    "formattedAddress": "〒616-8385 京都府京都市右京区嵯峨天龍寺芒ノ馬場町",
-    "country": "JP",
-    "city": "京都市",
-    "district": "右京区"
-  },
-  "timestamp": 1726550400000
+  "rawInput": "想去点有意思的地方",
+  "city": "成都",
+  "round": 1,
+  "limit": 6,
+  "selected": [],
+  "answers": [],
+  "exclude": []
 }
 ```
 
-**TypeScript 类型：**
-
-```typescript
-interface GeocodeRequest {
-  address: string;
-  country?: string;
-}
-
-interface GeocodeResponse {
-  lat: number;
-  lng: number;
-  formattedAddress: string;
-  country: string;
-  city: string;
-  district: string;
-}
-```
-
----
-
-### 4.5 批量地理编码
-
-**POST** `/plan/geocode/batch`
-
-**请求头：** `Authorization: Bearer <accessToken>`
-
-**请求体：**
+**200**（HTTP 恒为 200，成败看 `success`）：
 
 ```json
 {
-  "addresses": [
-    { "id": "loc_1", "address": "京都岚山天龙寺" },
-    { "id": "loc_2", "address": "大阪道顿堀" },
-    { "id": "loc_3", "address": "奈良公园" }
+  "success": true,
+  "round": 1,
+  "city": "成都",
+  "summary": "已按「有意思」推荐城市地标",
+  "slots": { "city": "成都" },
+  "missingSlots": ["days"],
+  "candidates": [
+    { "name": "宽窄巷子", "lat": 30.66, "lng": 104.05, "reason": "城市地标" }
   ],
-  "country": "JP"
-}
-```
-
-**响应示例：**
-
-```json
-{
-  "code": 200,
-  "message": "批量编码完成",
-  "data": {
-    "results": [
-      {
-        "id": "loc_1",
-        "lat": 35.0152,
-        "lng": 135.6747,
-        "formattedAddress": "〒616-8385 京都府京都市右京区嵯峨天龍寺芒ノ馬場町",
-        "success": true
-      },
-      {
-        "id": "loc_2",
-        "lat": 34.6687,
-        "lng": 135.5013,
-        "formattedAddress": "〒542-0071 大阪府大阪市中央区道頓堀",
-        "success": true
-      },
-      {
-        "id": "loc_3",
-        "lat": 34.6851,
-        "lng": 135.8430,
-        "formattedAddress": "〒630-0811 奈良県奈良市雑司町",
-        "success": true
-      }
-    ],
-    "totalProcessed": 3,
-    "totalSuccess": 3,
-    "totalFailed": 0
-  },
-  "timestamp": 1726550400000
-}
-```
-
-**TypeScript 类型：**
-
-```typescript
-interface BatchGeocodeRequest {
-  addresses: Array<{ id: string; address: string }>;
-  country?: string;
-}
-
-interface BatchGeocodeResponse {
-  results: Array<GeocodeResult & { id: string; success: boolean }>;
-  totalProcessed: number;
-  totalSuccess: number;
-  totalFailed: number;
-}
-
-interface GeocodeResult {
-  lat: number;
-  lng: number;
-  formattedAddress: string;
-}
-```
-
----
-
-### 4.6 逆地理编码
-
-**POST** `/plan/reverse-geocode`
-
-**请求头：** `Authorization: Bearer <accessToken>`
-
-**请求体：**
-
-```json
-{
-  "lat": 35.0152,
-  "lng": 135.6747
-}
-```
-
-**响应示例：**
-
-```json
-{
-  "code": 200,
-  "message": "逆编码成功",
-  "data": {
-    "formattedAddress": "〒616-8385 京都府京都市右京区嵯峨天龍寺芒ノ馬場町",
-    "country": "日本",
-    "countryCode": "JP",
-    "city": "京都市",
-    "district": "右京区",
-    "neighborhood": "嵯峨天龍寺",
-    "postcode": "616-8385"
-  },
-  "timestamp": 1726550400000
-}
-```
-
-**TypeScript 类型：**
-
-```typescript
-interface ReverseGeocodeRequest {
-  lat: number;
-  lng: number;
-}
-
-interface ReverseGeocodeResponse {
-  formattedAddress: string;
-  country: string;
-  countryCode: string;
-  city: string;
-  district: string;
-  neighborhood: string;
-  postcode: string;
-}
-```
-
----
-
-### 4.7 路线规划
-
-**POST** `/plan/route`
-
-**请求头：** `Authorization: Bearer <accessToken>`
-
-**请求体：**
-
-```json
-{
-  "origin": {
-    "lat": 35.0152,
-    "lng": 135.6747
-  },
-  "destination": {
-    "lat": 34.6687,
-    "lng": 135.5013
-  },
-  "transportMode": "transit",
-  "waypoints": [
+  "questions": [
     {
-      "lat": 34.9872,
-      "lng": 135.7594
+      "id": "days",
+      "prompt": "打算玩几天？",
+      "options": ["1 天", "2 天", "3 天"],
+      "allowFreeText": true
     }
   ],
-  "departureTime": "2026-10-02T09:00:00+08:00",
-  "alternatives": true
+  "fallback": false,
+  "notice": null
 }
 ```
 
-**响应示例：**
+- `fallback=true` 表示 LLM 不可用但 POI 给了候选，前端应提示“推荐可能有限”。
+- 澄清不生成行程；前端把选择并入 `rawInput` 后再创建。
+
+### 7.4 改稿意图
+
+`POST /api/agent/parse-edit-intent`
 
 ```json
 {
-  "code": 200,
-  "message": "路线规划成功",
-  "data": {
-    "routes": [
-      {
-        "routeId": "route_a1b2c3",
-        "summary": {
-          "distance": 52800,
-          "duration": 4500,
-          "durationText": "1小时15分钟",
-          "distanceText": "52.8公里"
-        },
-        "steps": [
-          {
-            "instruction": "从岚山天龙寺出发",
-            "transportMode": "walk",
-            "distance": 200,
-            "duration": 120,
-            "departureTime": "2026-10-02T09:00:00+08:00",
-            "arrivalTime": "2026-10-02T09:02:00+08:00"
-          },
-          {
-            "instruction": "乘坐JR嵯峨野线到京都站",
-            "transportMode": "transit",
-            "distance": 15000,
-            "duration": 900,
-            "departureTime": "2026-10-02T09:02:00+08:00",
-            "arrivalTime": "2026-10-02T09:17:00+08:00",
-            "transitDetails": {
-              "line": "JR嵯峨野線",
-              "departureStop": "嵯峨嵐山",
-              "arrivalStop": "京都",
-              "stops": 12
-            }
-          }
-        ],
-        "polyline": "encoded_polyline_string..."
-      }
-    ],
-    "alternativeCount": 2,
-    "queryTime": "2026-10-02T09:00:00+08:00"
-  },
-  "timestamp": 1726550400000
+  "rawInput": "把故宫换成颐和园",
+  "city": "北京",
+  "activities": [ { "name": "故宫", "seq": 2 } ],
+  "history": [],
+  "memories": [],
+  "round": 1
 }
 ```
 
-**TypeScript 类型：**
+**200**：`action` 为 `replace/remove/add/retime` 或 `null`；`null` 表示不是改稿，
+由调用方转普通对话。解析失败不会抛 500，也不会写行程。
 
-```typescript
-interface RouteRequest {
-  origin: GeoLocation;
-  destination: GeoLocation;
-  transportMode: TransportMode;
-  waypoints?: GeoLocation[];
-  departureTime?: string;
-  alternatives?: boolean;
-}
+### 7.5 对话
 
-interface RouteResponse {
-  routes: Route[];
-  alternativeCount: number;
-  queryTime: string;
-}
+`POST /api/agent/chat`
 
-interface Route {
-  routeId: string;
-  summary: RouteSummary;
-  steps: RouteStep[];
-  polyline: string;
+```json
+{
+  "message": "第二天下午有什么推荐？",
+  "city": "成都",
+  "activities": [ ],
+  "history": [ { "role": "user", "content": "…" } ],
+  "memories": [ ]
 }
+```
 
-interface RouteSummary {
-  distance: number; // 米
-  duration: number; // 秒
-  durationText: string;
-  distanceText: string;
-}
+### 7.6 推荐地点
 
-interface RouteStep {
-  instruction: string;
-  transportMode: TransportMode;
-  distance: number;
-  duration: number;
-  departureTime: string;
-  arrivalTime: string;
-  transitDetails?: TransitDetails;
-}
+`POST /api/agent/recommend-places`
 
-interface TransitDetails {
-  line: string;
-  departureStop: string;
-  arrivalStop: string;
-  stops: number;
+```json
+{
+  "city": "成都",
+  "query": "安静的咖啡馆",
+  "exclude": ["星巴克"],
+  "limit": 5
 }
+```
+
+响应含候选列表与 `source`（地图/内置兜底），便于前端标注来源。
+
+### 7.7 MCP 状态与指标
+
+`GET /api/agent/mcp/status`
+
+```json
+{
+  "enabled": true,
+  "connected": true,
+  "endpointHost": "mcp.amap.com",
+  "toolCount": 15,
+  "tools": ["maps_geo", "maps_route", "…"],
+  "lastError": null,
+  "lastToolError": null
+}
+```
+
+不返回任何密钥或完整 URL。
+
+`GET /api/agent/observability`
+
+返回澄清、MCP、工具调用的次数/成功率/耗时快照；进程重启归零，不依赖 Prometheus。
+
+---
+
+## 8. 通知（notification-service）
+
+| 方法 | 路径 | 说明 |
+|------|------|------|
+| GET | `/api/notifications?page=0&size=20` | 分页（`page` 从 0 开始） |
+| GET | `/api/notifications/unread?limit=50` | 未读列表 |
+| GET | `/api/notifications/unread-count` | 未读数 |
+| PUT | `/api/notifications/read` | 批量已读，body 为 ID 数组 |
+| PUT | `/api/notifications/{id}/read` | 单条已读 |
+| PUT | `/api/notifications/read-all` | 全部已读 |
+| DELETE | `/api/notifications/cleanup` | 清理旧通知（保留最近 100 条） |
+
+通知对象：
+
+```json
+{
+  "id": "uuid",
+  "type": "COMPLETED",
+  "title": "行程规划完成",
+  "content": "成都三日游 已生成",
+  "data": { "tripId": "…", "versionId": "…" },
+  "read": false,
+  "priority": "normal",
+  "createdAt": "2026-12-09T10:00:00"
+}
+```
+
+`type`：`PROGRESS` / `COMPLETED` / `FAILED` / `REPLAN_COMPLETED` / `REPLAN_FAILED` /
+`SYSTEM` / `SHARE`。
+
+`GET /unread-count` 返回 `{ "count": 3 }`。
+
+> `/api/ws-test/**` 是联调辅助接口（progress/completed/failed/broadcast/sessions/kickout），
+> 不属于业务契约，生产环境不应暴露给终端用户。
+
+---
+
+## 9. WebSocket
+
+### 9.1 服务端实际端点
+
+```
+STOMP over SockJS: /ws/notify
+```
+
+握手鉴权：
+
+- `?token=<JWT>`，或
+- `Authorization: Bearer <JWT>`
+
+服务端校验签名、`exp`、`sub`，并检查吊销名单。
+
+订阅目的地（必须带 `/user` 前缀；裸 `/queue/**` 会被握手拦截器拒绝）：
+
+| 目的地 | 内容 |
+|--------|------|
+| `/user/queue/progress` | 规划进度 `{taskId, tripId, percent, stage, message}` |
+| `/user/queue/notification` | 完成/失败/系统通知 |
+
+服务端配置：`enableSimpleBroker("/queue", "/topic")`、`setUserDestinationPrefix("/user")`、
+`setApplicationDestinationPrefixes("/app")`。
+
+### 9.2 前端现状（重要）
+
+- `PlanningPage.vue` 先尝试**原生 WebSocket** `/ws/planning/{taskId}`；后端没有该 handler。
+- 连接失败后自动降级为每 **2 秒**轮询 `GET /api/trips/{id}`（以及任务进度接口）。
+- `sockjs-client` / `@stomp/stompjs` 已安装，但业务代码尚未订阅 STOMP。
+- 因此当前可靠的实时性保障是轮询；STOMP 是服务端已就绪、前端待接入的能力。
+
+---
+
+## 10. 网关与健康检查
+
+| 路径 | 说明 |
+|------|------|
+| `GET /actuator/health` | 各服务健康检查（公开） |
+| `GET /actuator/info` | 需认证/管理权限（按服务配置） |
+| `GET /api/internal/**` | 网关直接 404 |
+
+各服务端口：
+
+| 服务 | 地址 |
+|------|------|
+| gateway | `http://localhost:8086` |
+| auth-service | `http://localhost:8081` |
+| trip-service | `http://localhost:8082` |
+| plan-service | `http://localhost:8083` |
+| planning-worker | `http://localhost:8084` |
+| notification-service | `http://localhost:8085` |
+
+前端开发代理：Vite 将 `/api` 与 `/ws` 代理到 `http://localhost:8086`。
+
+---
+
+## 11. 前端超时与典型流程
+
+### 11.1 超时预算（`frontend-new/src/api/timeouts.ts`）
+
+| 场景 | 前端超时 | 后端预算 |
+|------|----------|----------|
+| 默认请求 | 30s | — |
+| 快速解析/预览 | 15s | 解析单次 |
+| 澄清 | 60s | 45s（单次） |
+| 创建/规划 | 300s | LLM 180s（单次） |
+| 对话 | 120s | 30s × 2 + 工具 8s |
+
+原则：**前端超时 > 后端预算**，让后端有机会返回结构化错误或兜底结果。
+
+### 11.2 创建行程
+
+```
+1. POST /api/auth/login                 → accessToken
+2. POST /api/trips                      → 201 TripResponse（同步规划，返回时已 completed/failed）
+3. GET  /api/trips/{id}/versions/{n}    → 渲染时间轴/地图
+```
+
+### 11.3 反馈重规划（异步）与主动重规划（同步）
+
+```
+# 异步：基于自然语言反馈创建新版本
+1. POST /api/trips/{id}/versions        → 202 新版本(planning)
+2. 轮询 GET /api/trips/{id}             → status=completed
+3. GET  /api/trips/{id}/versions        → 对比/回滚
+
+# 同步：重新规划 / 换版
+1. POST /api/trips/{id}/plan            → 202，但请求阻塞至规划完成
+2. GET  /api/trips/{id}/versions        → 查看新版本
+```
+
+### 11.4 分享
+
+```
+1. POST /api/trips/{id}/share           → shareUrl
+2. 访客 GET /api/trips/shared/{token}   → 只读行程
+3. 设密码时带 ?password= 或 X-Share-Password
 ```
 
 ---
 
-## 5. 通知服务 Notification
-
-> **服务端口**: 8085  
-> **基础路径**: `/notifications`
-
----
-
-### 5.1 通知列表
-
-**GET** `/notifications`
-
-**请求头：** `Authorization: Bearer <accessToken>`
-
-**查询参数：**
-
-| 参数名 | 类型 | 必填 | 说明 |
-|--------|------|------|------|
-| page | number | 否 | 页码，默认 1 |
-| size | number | 否 | 每页条数，默认 20 |
-| type | string | 否 | 按通知类型筛选 |
-| isRead | boolean | 否 | 按已读状态筛选 |
-
-**请求示例：**
-
-```
-GET /notifications?page=1&size=20&type=COMPLETED
-```
-
-**响应示例：**
-
-```json
-{
-  "code": 200,
-  "message": "success",
-  "data": {
-    "content": [
-      {
-        "notificationId": "ntf_a1b2c3d4",
-        "type": "COMPLETED",
-        "title": "行程规划完成",
-        "content": "您的「日本关西之旅」规划已完成，请查看详情",
-        "metadata": {
-          "tripId": "trip_x1y2z3a4b5c6",
-          "taskId": "task_m1n2o3p4q5r6"
-        },
-        "isRead": false,
-        "createdAt": "2026-09-17T10:33:00Z"
-      }
-    ],
-    "totalElements": 5,
-    "totalPages": 1,
-    "number": 0,
-    "size": 20
-  },
-  "timestamp": 1726550400000
-}
-```
-
-**TypeScript 类型：**
-
-```typescript
-type NotificationType = 'PROGRESS' | 'COMPLETED' | 'FAILED' | 'REPLAN' | 'SYSTEM' | 'SHARE';
-
-interface Notification {
-  notificationId: string;
-  type: NotificationType;
-  title: string;
-  content: string;
-  metadata: Record<string, any>;
-  isRead: boolean;
-  createdAt: string;
-}
-```
-
----
-
-### 5.2 未读通知列表
-
-**GET** `/notifications/unread`
-
-**请求头：** `Authorization: Bearer <accessToken>`
-
-**查询参数：**
-
-| 参数名 | 类型 | 必填 | 说明 |
-|--------|------|------|------|
-| page | number | 否 | 页码，默认 1 |
-| size | number | 否 | 每页条数，默认 20 |
-
-**响应示例：**
-
-```json
-{
-  "code": 200,
-  "message": "success",
-  "data": {
-    "content": [
-      {
-        "notificationId": "ntf_e5f6g7h8",
-        "type": "PROGRESS",
-        "title": "行程规划中",
-        "content": "您的「日本关西之旅」正在规划中，当前进度65%",
-        "metadata": {
-          "tripId": "trip_x1y2z3a4b5c6",
-          "progress": 0.65
-        },
-        "isRead": false,
-        "createdAt": "2026-09-17T10:32:00Z"
-      }
-    ],
-    "totalElements": 1,
-    "totalPages": 1,
-    "number": 0,
-    "size": 20
-  },
-  "timestamp": 1726550400000
-}
-```
-
----
-
-### 5.3 未读通知数量
-
-**GET** `/notifications/unread/count`
-
-**请求头：** `Authorization: Bearer <accessToken>`
-
-**响应示例：**
-
-```json
-{
-  "code": 200,
-  "message": "success",
-  "data": {
-    "count": 3
-  },
-  "timestamp": 1726550400000
-}
-```
-
-**TypeScript 类型：**
-
-```typescript
-interface UnreadCountResponse {
-  count: number;
-}
-```
-
----
-
-### 5.4 标记已读
-
-**PUT** `/notifications/{notificationId}/read`
-
-**请求头：** `Authorization: Bearer <accessToken>`
-
-**响应示例：**
-
-```json
-{
-  "code": 200,
-  "message": "已标记为已读",
-  "data": null,
-  "timestamp": 1726550400000
-}
-```
-
----
-
-### 5.5 全部已读
-
-**PUT** `/notifications/read-all`
-
-**请求头：** `Authorization: Bearer <accessToken>`
-
-**响应示例：**
-
-```json
-{
-  "code": 200,
-  "message": "全部已标记为已读",
-  "data": {
-    "markedCount": 3
-  },
-  "timestamp": 1726550400000
-}
-```
-
-**TypeScript 类型：**
-
-```typescript
-interface MarkAllReadResponse {
-  markedCount: number;
-}
-```
-
----
-
-### 5.6 清理通知
-
-**DELETE** `/notifications/clean`
-
-**请求头：** `Authorization: Bearer <accessToken>`
-
-**查询参数：**
-
-| 参数名 | 类型 | 必填 | 说明 |
-|--------|------|------|------|
-| type | string | 否 | 清理指定类型的通知 |
-| before | string | 否 | 清理此时间之前的通知 (ISO 8601) |
-| readOnly | boolean | 否 | 仅清理已读通知 |
-
-**请求示例：**
-
-```
-DELETE /notifications/clean?readOnly=true
-```
-
-**响应示例：**
-
-```json
-{
-  "code": 200,
-  "message": "清理完成",
-  "data": {
-    "deletedCount": 12
-  },
-  "timestamp": 1726550400000
-}
-```
-
-**TypeScript 类型：**
-
-```typescript
-interface CleanNotificationsQuery {
-  type?: NotificationType;
-  before?: string;
-  readOnly?: boolean;
-}
-
-interface CleanNotificationsResponse {
-  deletedCount: number;
-}
-```
-
----
-
-## 6. WebSocket 接入
-
-### 6.1 连接地址
-
-```
-ws://localhost:8080/ws
-```
-
-### 6.2 协议
-
-支持以下子协议（通过 `Sec-WebSocket-Protocol` 头传递）：
-
-```
-v1规划进度, v1通知推送
-```
-
-### 6.3 认证
-
-连接时通过查询参数传递 JWT Token：
-
-```
-ws://localhost:8080/ws?token=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
-```
-
-或者通过第一条消息认证：
-
-```json
-{
-  "type": "auth",
-  "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."
-}
-```
-
-### 6.4 订阅主题
-
-连接成功后，发送订阅消息：
-
-```json
-{
-  "type": "subscribe",
-  "topics": [
-    "trip.trip_x1y2z3a4b5c6.progress",
-    "user.usr_a1b2c3d4e5f6.notifications"
-  ]
-}
-```
-
-**订阅消息格式：**
-
-```json
-{
-  "type": "subscribed",
-  "topics": [
-    "trip.trip_x1y2z3a4b5c6.progress",
-    "user.usr_a1b2c3d4e5f6.notifications"
-  ]
-}
-```
-
-### 6.5 ProgressMessage 数据格式
-
-**规划进度推送：**
-
-```json
-{
-  "type": "progress",
-  "topic": "trip.trip_x1y2z3a4b5c6.progress",
-  "data": {
-    "taskId": "task_m1n2o3p4q5r6",
-    "tripId": "trip_x1y2z3a4b5c6",
-    "status": "running",
-    "currentStage": "SOLVE",
-    "progress": 0.65,
-    "message": "正在求解最优路线...",
-    "stages": [
-      { "stage": "PARSE_INPUT", "status": "completed", "progress": 1.0 },
-      { "stage": "GEOCODE", "status": "completed", "progress": 1.0 },
-      { "stage": "BUILD_MODEL", "status": "completed", "progress": 1.0 },
-      { "stage": "SOLVE", "status": "running", "progress": 0.45 },
-      { "stage": "ROUTE", "status": "pending", "progress": 0 },
-      { "stage": "PERSIST", "status": "pending", "progress": 0 }
-    ],
-    "updatedAt": "2026-09-17T10:32:00Z"
-  },
-  "timestamp": 1726550400000
-}
-```
-
-**规划完成推送：**
-
-```json
-{
-  "type": "plan_completed",
-  "topic": "trip.trip_x1y2z3a4b5c6.progress",
-  "data": {
-    "taskId": "task_m1n2o3p4q5r6",
-    "tripId": "trip_x1y2z3a4b5c6",
-    "status": "completed",
-    "message": "行程规划已完成",
-    "result": {
-      "daysCount": 7,
-      "totalActivities": 35,
-      "estimatedCost": 12500
-    },
-    "completedAt": "2026-09-17T10:33:00Z"
-  },
-  "timestamp": 1726550400000
-}
-```
-
-**通知推送：**
-
-```json
-{
-  "type": "notification",
-  "topic": "user.usr_a1b2c3d4e5f6.notifications",
-  "data": {
-    "notificationId": "ntf_i9j0k1l2",
-    "type": "COMPLETED",
-    "title": "行程规划完成",
-    "content": "您的「日本关西之旅」规划已完成",
-    "metadata": {
-      "tripId": "trip_x1y2z3a4b5c6"
-    },
-    "createdAt": "2026-09-17T10:33:00Z"
-  },
-  "timestamp": 1726550400000
-}
-```
-
-**TypeScript 类型：**
-
-```typescript
-interface WebSocketMessage {
-  type: string;
-  topic?: string;
-  data?: any;
-  timestamp?: number;
-}
-
-interface ProgressMessage {
-  taskId: string;
-  tripId: string;
-  status: TaskStatus;
-  currentStage: PlanStage;
-  progress: number;
-  message: string;
-  stages: StageProgress[];
-  updatedAt: string;
-}
-
-interface PlanCompletedMessage {
-  taskId: string;
-  tripId: string;
-  status: 'completed';
-  message: string;
-  result: {
-    daysCount: number;
-    totalActivities: number;
-    estimatedCost: number;
-  };
-  completedAt: string;
-}
-
-interface NotificationPush {
-  notificationId: string;
-  type: NotificationType;
-  title: string;
-  content: string;
-  metadata: Record<string, any>;
-  createdAt: string;
-}
-```
-
-### 6.6 心跳保活
-
-客户端应每 30 秒发送心跳：
-
-```json
-{
-  "type": "ping"
-}
-```
-
-服务端响应：
-
-```json
-{
-  "type": "pong"
-}
-```
-
----
-
-## 7. 前端典型使用流程
-
-### 流程一：注册登录
-
-```typescript
-// 1. 注册
-const registerRes = await fetch('/auth/register', {
-  method: 'POST',
-  headers: { 'Content-Type': 'application/json' },
-  body: JSON.stringify({
-    username: 'zhangsan',
-    email: 'zhangsan@example.com',
-    password: 'Abc@1234',
-    nickname: '张三'
-  })
-});
-
-// 2. 登录
-const loginRes = await fetch('/auth/login', {
-  method: 'POST',
-  headers: { 'Content-Type': 'application/json' },
-  body: JSON.stringify({
-    email: 'zhangsan@example.com',
-    password: 'Abc@1234'
-  })
-});
-const { accessToken, refreshToken, user } = loginRes.data.data;
-
-// 3. 存储 Token
-localStorage.setItem('accessToken', accessToken);
-localStorage.setItem('refreshToken', refreshToken);
-```
-
-### 流程二：创建行程
-
-```typescript
-const createTripRes = await fetch('/trips', {
-  method: 'POST',
-  headers: {
-    'Content-Type': 'application/json',
-    'Authorization': `Bearer ${localStorage.getItem('accessToken')}`
-  },
-  body: JSON.stringify({
-    title: '2026年国庆日本关西之旅',
-    destination: '日本关西',
-    startDate: '2026-10-01',
-    endDate: '2026-10-07',
-    budget: 15000,
-    travelers: 2,
-    tags: ['日本', '关西']
-  })
-});
-const { tripId } = createTripRes.data.data;
-```
-
-### 流程三：查看规划进度
-
-```typescript
-// 方式一：轮询
-const pollProgress = async (taskId: string) => {
-  const interval = setInterval(async () => {
-    const res = await fetch(`/plan/tasks/${taskId}/progress`, {
-      headers: { 'Authorization': `Bearer ${accessToken}` }
-    });
-    const { status, progress, currentStage } = res.data.data;
-
-    console.log(`阶段: ${currentStage}, 进度: ${(progress * 100).toFixed(0)}%`);
-
-    if (status === 'completed' || status === 'failed') {
-      clearInterval(interval);
-    }
-  }, 3000);
-};
-
-// 方式二：WebSocket（推荐）
-const ws = new WebSocket('ws://localhost:8080/ws?token=' + accessToken);
-ws.onopen = () => {
-  ws.send(JSON.stringify({
-    type: 'subscribe',
-    topics: [`trip.${tripId}.progress`]
-  }));
-};
-ws.onmessage = (event) => {
-  const msg = JSON.parse(event.data);
-  if (msg.type === 'progress') {
-    console.log(`规划进度: ${(msg.data.progress * 100).toFixed(0)}%`);
-  } else if (msg.type === 'plan_completed') {
-    console.log('规划完成！');
-  }
-};
-```
-
-### 流程四：查看行程详情
-
-```typescript
-const tripDetailRes = await fetch(`/trips/${tripId}`, {
-  headers: { 'Authorization': `Bearer ${accessToken}` }
-});
-const trip = tripDetailRes.data.data;
-
-// 渲染行程卡片
-trip.days.forEach(day => {
-  console.log(`第${day.dayNumber}天 - ${day.title}`);
-  day.items.forEach(item => {
-    console.log(`  ${item.startTime} ${item.title} [${item.priority}]`);
-  });
-});
-```
-
-### 流程五：分享导出
-
-```typescript
-// 1. 生成分享链接
-const shareRes = await fetch(`/trips/${tripId}/share`, {
-  method: 'POST',
-  headers: {
-    'Content-Type': 'application/json',
-    'Authorization': `Bearer ${accessToken}`
-  },
-  body: JSON.stringify({ expiresInDays: 30 })
-});
-const { shareUrl } = shareRes.data.data;
-console.log(`分享链接: ${shareUrl}`);
-
-// 2. 导出 PDF
-const exportRes = await fetch(`/trips/${tripId}/export?format=pdf`, {
-  headers: { 'Authorization': `Bearer ${accessToken}` }
-});
-const { downloadUrl } = exportRes.data.data;
-window.open(downloadUrl);
-```
-
----
-
-## 8. TypeScript 类型参考
-
-### 通用类型
-
-```typescript
-/** 统一响应格式 */
-interface ApiResponse<T = any> {
-  code: number;
-  message: string;
-  data: T;
-  timestamp: number;
-  errors?: Array<{ field: string; message: string }>;
-}
-
-/** 分页响应 */
-interface PageResponse<T> {
-  content: T[];
-  totalElements: number;
-  totalPages: number;
-  number: number;
-  size: number;
-}
-
-/** 分页请求参数 */
-interface PageRequest {
-  page?: number;
-  size?: number;
-  sort?: string;
-}
-
-/** 地理位置 */
-interface GeoLocation {
-  lat: number;
-  lng: number;
-  address: string;
-}
-
-/** 交通方式 */
-type TransportMode = 'walk' | 'transit' | 'drive' | 'bike' | 'mixed';
-
-/** 优先级 */
-type PriorityLevel = 'must' | 'recommended' | 'optional' | 'excluded';
-
-/** 行程强度 */
-type IntensityLevel = 'relaxed' | 'standard' | 'packed';
-
-/** 行程状态 */
-type TripStatus = 'DRAFT' | 'PLANNING' | 'PLANNED' | 'IN_PROGRESS' | 'COMPLETED' | 'CANCELLED';
-
-/** 任务状态 */
-type TaskStatus = 'pending' | 'running' | 'completed' | 'failed' | 'dead_letter';
-
-/** 规划阶段 */
-type PlanStage = 'PARSE_INPUT' | 'GEOCODE' | 'BUILD_MODEL' | 'SOLVE' | 'ROUTE' | 'PERSIST';
-
-/** 通知类型 */
-type NotificationType = 'PROGRESS' | 'COMPLETED' | 'FAILED' | 'REPLAN' | 'SYSTEM' | 'SHARE';
-
-/** 导出格式 */
-type ExportFormat = 'pdf' | 'json' | 'csv';
-```
-
-### Auth 服务类型
-
-```typescript
-interface RegisterRequest {
-  username: string;
-  email: string;
-  password: string;
-  nickname?: string;
-}
-
-interface RegisterResponse {
-  userId: string;
-  username: string;
-  email: string;
-  nickname: string;
-  createdAt: string;
-}
-
-interface LoginRequest {
-  email: string;
-  password: string;
-}
-
-interface LoginResponse {
-  accessToken: string;
-  refreshToken: string;
-  expiresIn: number;
-  tokenType: string;
-  user: UserInfo;
-}
-
-interface UserInfo {
-  userId: string;
-  username: string;
-  email: string;
-  nickname: string;
-  avatar: string | null;
-}
-
-interface RefreshTokenRequest {
-  refreshToken: string;
-}
-
-interface RefreshTokenResponse {
-  accessToken: string;
-  refreshToken: string;
-  expiresIn: number;
-  tokenType: string;
-}
-
-interface UserProfile {
-  userId: string;
-  username: string;
-  email: string;
-  nickname: string;
-  avatar: string | null;
-  phone: string | null;
-  createdAt: string;
-  updatedAt: string;
-}
-
-interface UpdateProfileRequest {
-  nickname?: string;
-  phone?: string;
-  avatar?: string;
-}
-
-interface ChangePasswordRequest {
-  oldPassword: string;
-  newPassword: string;
-}
-
-interface UserPreferences {
-  transportMode: TransportMode;
-  intensity: IntensityLevel;
-  budget: 'low' | 'medium' | 'high';
-  language: string;
-  currency: string;
-  notifications: NotificationSettings;
-  defaultCity: string;
-}
-
-interface NotificationSettings {
-  email: boolean;
-  push: boolean;
-  sms: boolean;
-}
-
-interface UpdatePreferencesRequest {
-  transportMode?: TransportMode;
-  intensity?: IntensityLevel;
-  budget?: 'low' | 'medium' | 'high';
-  language?: string;
-  currency?: string;
-  notifications?: Partial<NotificationSettings>;
-  defaultCity?: string;
-}
-```
-
-### Trip 服务类型
-
-```typescript
-interface CreateTripRequest {
-  title: string;
-  description?: string;
-  destination: string;
-  startDate: string;
-  endDate: string;
-  budget?: number;
-  currency?: string;
-  travelers?: number;
-  tags?: string[];
-  coverImage?: string | null;
+## 12. TypeScript 类型参考
+
+```ts
+interface ApiResponse<T> {
+  success: boolean
+  data?: T
+  error?: { code: string; message: string; details?: Record<string, unknown> }
+  meta?: { page?: number; size?: number; total?: number; totalPages?: number; version?: number }
+  requestId?: string
 }
 
 interface Trip {
-  tripId: string;
-  title: string;
-  description: string | null;
-  destination: string;
-  startDate: string;
-  endDate: string;
-  budget: number | null;
-  currency: string;
-  travelers: number;
-  tags: string[];
-  coverImage: string | null;
-  status: TripStatus;
-  ownerId: string;
-  createdAt: string;
-  updatedAt: string;
-}
-
-interface TripDetail extends Trip {
-  days: TripDay[];
-}
-
-interface TripDay {
-  dayNumber: number;
-  date: string;
-  title: string;
-  location: string;
-  items: TripItem[];
-}
-
-interface TripItem {
-  itemId: string;
-  order: number;
-  title: string;
-  type: string;
-  location: GeoLocation;
-  startTime: string;
-  endTime: string;
-  duration: number;
-  priority: PriorityLevel;
-  notes: string | null;
-}
-
-interface TripListQuery extends PageRequest {
-  status?: TripStatus;
-  keyword?: string;
-  tag?: string;
-  startDateFrom?: string;
-  startDateTo?: string;
-}
-
-interface TripSummary {
-  tripId: string;
-  title: string;
-  destination: string;
-  startDate: string;
-  endDate: string;
-  status: TripStatus;
-  coverImage: string | null;
-  daysCount: number;
-  createdAt: string;
-}
-
-interface UpdateTripRequest {
-  title?: string;
-  description?: string;
-  destination?: string;
-  startDate?: string;
-  endDate?: string;
-  budget?: number;
-  currency?: string;
-  travelers?: number;
-  tags?: string[];
-  coverImage?: string | null;
-}
-
-interface PlanTripRequest {
-  requirements: string;
-  transportMode?: TransportMode;
-  intensity?: IntensityLevel;
-  preferences?: Record<string, any>;
-}
-
-interface PlanTask {
-  taskId: string;
-  tripId: string;
-  status: TaskStatus;
-  createdAt: string;
-}
-
-interface SetPublicRequest {
-  isPublic: boolean;
-}
-
-interface SetPublicResponse {
-  tripId: string;
-  isPublic: boolean;
-  publicUrl: string;
-}
-
-interface SharedTripView {
-  tripId: string;
-  title: string;
-  description: string;
-  destination: string;
-  startDate: string;
-  endDate: string;
-  travelers: number;
-  ownerNickname: string;
-  days: TripDay[];
-  sharedAt: string;
-  expiresAt: string | null;
+  id: string
+  userId: string
+  title: string
+  rawInput: string
+  summary?: string
+  parsedInput?: unknown
+  timeStart: string
+  timeEnd: string
+  transportMode: 'walk' | 'transit' | 'drive' | 'bike' | 'mixed'
+  pace: 'compact' | 'moderate' | 'relaxed'
+  preferences?: Record<string, unknown>
+  status: 'draft' | 'planning' | 'completed' | 'failed' | 'archived'
+  currentVersionId?: string
+  isPublic?: boolean
+  shareToken?: string
+  viewCount?: number
+  city?: string
+  activityCount?: number
+  landmarks?: string[]
+  authorName?: string
+  latestVersion?: TripVersion
+  createdAt: string
+  updatedAt: string
 }
 
 interface TripVersion {
-  versionId: string;
-  tripId: string;
-  versionNumber: number;
-  label: string;
-  isCurrent: boolean;
-  createdAt: string;
+  id: string
+  tripId: string
+  versionNum: number
+  parentVersionId?: string
+  activities: Activity[]
+  routes?: RouteInfo[]
+  conflicts?: unknown[]
+  stats?: Record<string, number>
+  feedback?: string
+  solverMeta?: unknown
+  status: string
+  createdAt: string
 }
 
-interface CreateVersionRequest {
-  label: string;
+interface Activity {
+  id?: string
+  seq: number
+  day?: number
+  poiName: string
+  activityType: string
+  priority: string
+  scheduledStart?: string
+  scheduledEnd?: string
+  durationMin: number
+  travelDurationMin?: number
+  travelDistanceKm?: number
+  transportMode?: string
+  status: string
+  notes?: string
+  poiCategory?: string
+  poiAddress?: string
+  lat?: number
+  lng?: number
+  rating?: number
+  cost?: string
 }
 
-interface CreateBranchRequest {
-  branchName: string;
-  description?: string;
-  baseVersionId: string;
+interface RouteInfo {
+  from: string
+  to: string
+  mode: string
+  distance?: number
+  duration?: number
+  distance_km?: number
+  duration_min?: number
+  polyline?: string
 }
 
-interface Branch {
-  branchId: string;
-  branchName: string;
-  description: string | null;
-  baseVersionId: string;
-  createdAt: string;
-}
-
-interface CreateShareRequest {
-  expiresInDays?: number;
-  allowDownload?: boolean;
-  password?: string | null;
-}
-
-interface ShareInfo {
-  shareToken: string;
-  shareUrl: string;
-  expiresAt: string | null;
-  allowDownload: boolean;
-  hasPassword: boolean;
-}
-
-interface ExportResponse {
-  downloadUrl: string;
-  expiresAt: string;
-}
-```
-
-### Plan 服务类型
-
-```typescript
-interface ParsePreviewRequest {
-  tripId: string;
-  inputText: string;
-  transportMode?: TransportMode;
-  intensity?: IntensityLevel;
-}
-
-interface ParsePreviewResponse {
-  parsedDestination: string;
-  parsedDays: number | null;
-  parsedBudget: number | null;
-  parsedInterests: string[];
-  parsedTransportMode: TransportMode;
-  parsedIntensity: IntensityLevel;
-  suggestions: string[];
-  confidence: number;
-}
-
-interface PlanProgress {
-  taskId: string;
-  tripId: string;
-  status: TaskStatus;
-  currentStage: PlanStage;
-  progress: number;
-  stages: StageProgress[];
-  startedAt: string;
-  estimatedRemaining: number;
-  updatedAt: string;
-}
-
-interface StageProgress {
-  stage: PlanStage;
-  status: TaskStatus;
-  progress: number;
-}
-
-interface GeocodeRequest {
-  address: string;
-  country?: string;
-}
-
-interface GeocodeResponse {
-  lat: number;
-  lng: number;
-  formattedAddress: string;
-  country: string;
-  city: string;
-  district: string;
-}
-
-interface BatchGeocodeRequest {
-  addresses: Array<{ id: string; address: string }>;
-  country?: string;
-}
-
-interface BatchGeocodeResponse {
-  results: Array<GeocodeResult & { id: string; success: boolean }>;
-  totalProcessed: number;
-  totalSuccess: number;
-  totalFailed: number;
-}
-
-interface ReverseGeocodeRequest {
-  lat: number;
-  lng: number;
-}
-
-interface ReverseGeocodeResponse {
-  formattedAddress: string;
-  country: string;
-  countryCode: string;
-  city: string;
-  district: string;
-  neighborhood: string;
-  postcode: string;
-}
-
-interface RouteRequest {
-  origin: GeoLocation;
-  destination: GeoLocation;
-  transportMode: TransportMode;
-  waypoints?: GeoLocation[];
-  departureTime?: string;
-  alternatives?: boolean;
-}
-
-interface RouteResponse {
-  routes: Route[];
-  alternativeCount: number;
-  queryTime: string;
-}
-
-interface Route {
-  routeId: string;
-  summary: RouteSummary;
-  steps: RouteStep[];
-  polyline: string;
-}
-
-interface RouteSummary {
-  distance: number;
-  duration: number;
-  durationText: string;
-  distanceText: string;
-}
-
-interface RouteStep {
-  instruction: string;
-  transportMode: TransportMode;
-  distance: number;
-  duration: number;
-  departureTime: string;
-  arrivalTime: string;
-  transitDetails?: TransitDetails;
-}
-
-interface TransitDetails {
-  line: string;
-  departureStop: string;
-  arrivalStop: string;
-  stops: number;
-}
-```
-
-### Notification 服务类型
-
-```typescript
 interface Notification {
-  notificationId: string;
-  type: NotificationType;
-  title: string;
-  content: string;
-  metadata: Record<string, any>;
-  isRead: boolean;
-  createdAt: string;
-}
-
-interface UnreadCountResponse {
-  count: number;
-}
-
-interface MarkAllReadResponse {
-  markedCount: number;
-}
-
-interface CleanNotificationsQuery {
-  type?: NotificationType;
-  before?: string;
-  readOnly?: boolean;
-}
-
-interface CleanNotificationsResponse {
-  deletedCount: number;
-}
-```
-
-### WebSocket 类型
-
-```typescript
-interface WebSocketMessage {
-  type: string;
-  topic?: string;
-  data?: any;
-  timestamp?: number;
-}
-
-interface ProgressMessage {
-  taskId: string;
-  tripId: string;
-  status: TaskStatus;
-  currentStage: PlanStage;
-  progress: number;
-  message: string;
-  stages: StageProgress[];
-  updatedAt: string;
-}
-
-interface PlanCompletedMessage {
-  taskId: string;
-  tripId: string;
-  status: 'completed';
-  message: string;
-  result: {
-    daysCount: number;
-    totalActivities: number;
-    estimatedCost: number;
-  };
-  completedAt: string;
-}
-
-interface NotificationPush {
-  notificationId: string;
-  type: NotificationType;
-  title: string;
-  content: string;
-  metadata: Record<string, any>;
-  createdAt: string;
+  id: string
+  type:
+    | 'PROGRESS'
+    | 'COMPLETED'
+    | 'FAILED'
+    | 'REPLAN_COMPLETED'
+    | 'REPLAN_FAILED'
+    | 'SYSTEM'
+    | 'SHARE'
+  title: string
+  content: string
+  data?: Record<string, unknown>
+  read: boolean
+  priority: 'low' | 'normal' | 'high' | 'urgent'
+  createdAt: string
 }
 ```
 
 ---
 
-## 附录：常见问题
+## 13. 已废弃/未实现的接口说法
 
-### Token 过期处理
+以下内容在旧文档中出现过，但**当前代码不存在**，请勿再按旧契约调用：
 
-```typescript
-// 拦截器示例
-api.interceptors.response.use(
-  (response) => response,
-  async (error) => {
-    if (error.response?.status === 401) {
-      const refreshToken = localStorage.getItem('refreshToken');
-      if (refreshToken) {
-        try {
-          const res = await fetch('/auth/refresh', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ refreshToken })
-          });
-          const { accessToken, refreshToken: newRefreshToken } = res.data.data;
-          localStorage.setItem('accessToken', accessToken);
-          localStorage.setItem('refreshToken', newRefreshToken);
-          // 重试原请求
-          error.config.headers['Authorization'] = `Bearer ${accessToken}`;
-          return api(error.config);
-        } catch (e) {
-          // 刷新失败，跳转登录
-          localStorage.clear();
-          window.location.href = '/login';
-        }
-      }
-    }
-    return Promise.reject(error);
-  }
-);
-```
-
-### WebSocket 重连机制
-
-```typescript
-class WSClient {
-  private ws: WebSocket | null = null;
-  private reconnectAttempts = 0;
-  private maxReconnectAttempts = 5;
-
-  connect(token: string) {
-    this.ws = new WebSocket(`ws://localhost:8080/ws?token=${token}`);
-
-    this.ws.onclose = () => {
-      if (this.reconnectAttempts < this.maxReconnectAttempts) {
-        setTimeout(() => {
-          this.reconnectAttempts++;
-          this.connect(token);
-        }, Math.pow(2, this.reconnectAttempts) * 1000);
-      }
-    };
-
-    this.ws.onopen = () => {
-      this.reconnectAttempts = 0;
-      // 心跳
-      setInterval(() => {
-        this.ws?.send(JSON.stringify({ type: 'ping' }));
-      }, 30000);
-    };
-  }
-}
-```
-
----
-
-> **文档维护**: 请在 API 变更时同步更新此文档
+| 旧说法 | 现状 |
+|--------|------|
+| 基础地址 `http://localhost:8080` | 网关实际端口 **8086** |
+| 顶层 `code` / `message` / `timestamp` | 实际为 `success` / `data` / `error` / `meta` |
+| `/api/plans/**` | 实际为 `/api/plan/**` 与 `/api/agent/**` |
+| 独立 `geo-service` / `Solver Engine` | 未实现；地图在 plan-service，求解在 worker 进程内 |
+| Socket.io 实时推送 | 服务端是 STOMP/SockJS `/ws/notify`；前端未接入，降级轮询 |
+| 创建行程“提交即返回 taskId” | 实际同步规划，成功后才返回 201 |
+| OR-Tools CP-SAT 精确求解 | `CpSatSolver` 占位，实际 `HeuristicSolver` |

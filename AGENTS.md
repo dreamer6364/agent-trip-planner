@@ -19,16 +19,18 @@
 | 技术 | 版本 | 说明 |
 |------|------|------|
 | Java | 21 (LTS) | 必须使用 |
-| Spring Boot | 3.1.5 | 框架基础 |
-| Spring Cloud | 2022.0.5 | 微服务治理 |
-| Maven | 3.8+ | 构建工具 |
+| Spring Boot | 3.5.16 | 框架基础 |
+| Spring Cloud | 2025.0.3 | 微服务治理 |
+| Maven | 3.9.6（wrapper） | 构建工具；仓库自带 `mvnw` |
+| MyBatis-Plus | 3.5.10.1 | 数据访问 |
+| Flyway | Boot BOM 管理 | 数据库迁移（仅 trip-service 执行） |
 | MySQL | 8.0 | 带 Spatial Extension |
 | Redis | 7.x | 缓存/Session |
-| Kafka | 3.6 | 消息队列 |
+| Kafka | Confluent 7.5.0 | 消息队列（ZooKeeper 模式） |
 | Lombok | 1.18.30 | 代码简化（必须） |
 | MapStruct | 1.5.5.Final | 对象映射（推荐） |
 | Hutool | 5.8.22 | 工具库 |
-| LangChain4j | - | LLM 集成 |
+| LangChain4j | 0.35.0 | LLM 集成（plan-service） |
 
 ### 2.2 前端技术栈
 
@@ -57,8 +59,8 @@
 @AllArgsConstructor
 @TableName("table_name")
 public class TripEntity {
-    @TableId(type = IdType.ASSIGN_ID)
-    private Long id;
+    @TableId(type = IdType.ASSIGN_UUID)
+    private String id;
     
     @NotBlank(message = "标题不能为空")
     @Size(max = 200)
@@ -68,7 +70,7 @@ public class TripEntity {
     private LocalDateTime updatedAt;
     
     @TableField(fill = FieldFill.INSERT)
-    private Long createdBy;
+    private String createdBy;
 }
 
 // 2. Service 层使用 @Transactional 注解
@@ -78,7 +80,7 @@ public class TripService {
     private final TripRepository tripRepository;
     
     @Transactional(rollbackFor = Exception.class)
-    public Trip createTrip(TripCreateRequest request, Long userId) {
+    public Trip createTrip(TripCreateRequest request, String userId) {
         // 实现
     }
 }
@@ -91,7 +93,7 @@ public class TripController {
     @PostMapping
     public ResponseEntity<ApiResponse<Trip>> createTrip(
             @Valid @RequestBody TripCreateRequest request,
-            @AuthenticationPrincipal Long userId) {
+            @AuthenticationPrincipal String userId) {
         // 实现
     }
 }
@@ -115,8 +117,7 @@ public class TripController {
 
 ```
 com.tripplanner.{module}.controller    # 控制器
-com.tripplanner.{module}.service       # 业务逻辑
-com.tripplanner.{module}.service.impl  # Service 实现
+com.tripplanner.{module}.service       # 业务逻辑（当前工程不强制 service.impl 分层）
 com.tripplanner.{module}.repository    # 数据访问
 com.tripplanner.{module}.entity        # 实体类
 com.tripplanner.{module}.dto           # 数据传输对象
@@ -173,21 +174,21 @@ async function submit() {
 | **Gateway** | 路由、鉴权、限流 | 禁止业务逻辑 |
 | **Auth Service** | 用户认证、JWT | 禁止行程相关逻辑 |
 | **Trip Service** | 行程 CRUD、版本管理 | 禁止 AI/LLM 调用 |
-| **Plan Service** | 输入解析、任务创建 | 禁止直接写库（通过 Trip Service） |
-| **Planning Worker** | 求解优化、路线计算 | 禁止暴露 HTTP 接口 |
-| **Notification Service** | WebSocket 推送 | 禁止业务逻辑 |
+| **Plan Service** | 输入解析、任务创建、LLM/Agent、地图能力 | 禁止写行程/版本表（只写自己的 `planning_tasks`、`geocode_cache`） |
+| **Planning Worker** | 求解优化、路线补全、结果回写 | 禁止暴露业务 HTTP 接口（仅 Actuator） |
+| **Notification Service** | 通知持久化、WebSocket/STOMP 推送 | 禁止行程/规划业务 |
 
 ### 4.2 服务间通信
 
 ```java
-// ✅ 正确: 通过 Kafka 异步通信
-kafkaTemplate.send("planning-jobs", planningJob);
+// ✅ 正确: 通过 Kafka 异步通信（topic 以 planning.* 为准）
+kafkaTemplate.send("planning.jobs", planningJob);
 
 // ✅ 正确: 通过 HTTP 调用其他服务
 @FeignClient(name = "trip-service")
 public interface TripClient {
-    @GetMapping("/internal/trips/{id}")
-    Trip getTripById(@PathVariable Long id);
+    @GetMapping("/api/internal/trips/{id}")
+    Trip getTripById(@PathVariable String id);
 }
 
 // ❌ 禁止: 直接访问其他服务的数据库
@@ -251,15 +252,20 @@ public ResponseEntity<?> createTrip(
     // @Valid 触发 JSR 380 验证
 }
 
-// DTO 中定义验证规则
+// DTO 中定义验证规则（与现有 CreateTripRequest 一致）
 public class TripCreateRequest {
-    @NotBlank(message = "标题不能为空")
-    @Size(max = 200, message = "标题最多200字")
+    @Size(max = 200, message = "标题长度不能超过 200 字符")
     private String title;
-    
+
+    @NotBlank(message = "行程描述不能为空")
+    @Size(max = 10000, message = "描述长度不能超过 10000 字符")
+    private String rawInput;
+
     @NotNull(message = "开始时间不能为空")
-    @Future(message = "开始时间必须是未来时间")
-    private LocalDateTime startTime;
+    private LocalDateTime timeStart;
+
+    @NotNull(message = "结束时间不能为空")
+    private LocalDateTime timeEnd;
 }
 ```
 
@@ -269,12 +275,13 @@ public class TripCreateRequest {
 
 ### 6.1 测试结构
 
-```
-src/test/java/
-├── unit/           # 单元测试（无外部依赖）
-├── integration/    # 集成测试（数据库、Redis）
-└── e2e/           # 端到端测试
-```
+当前工程**没有** `unit/`、`integration/`、`e2e/` 分层目录，测试类直接放在各模块标准的
+`src/test/java` 下，按被测包组织（如 `service/`、`controller/`、`security/`）。新增测试沿用
+现有包路径即可，不要为了“分层”另建一套目录。
+
+- 单元测试：JUnit 5 + Mockito + AssertJ，不依赖外部服务。
+- 上下文测试：`@SpringBootTest` + 进程内桩（参考 gateway 的 `StubDownstreamServers`）。
+- 端到端脚本：根目录 `e2e-*.js` / `scripts/verify-*.mjs`，需服务已启动，不作为 CI 必跑项。
 
 ### 6.2 测试命名
 
@@ -285,7 +292,7 @@ class TripServiceTest {
     void createTrip_normalCase_shouldReturnTripId() {
         // Given
         TripCreateRequest request = createValidRequest();
-        Long userId = 1L;
+        String userId = "user-1";
         
         // When
         Trip result = tripService.createTrip(request, userId);
@@ -379,7 +386,7 @@ public class TripService {
      * @throws BusinessException 当用户行程数超过限制时
      */
     @Transactional(rollbackFor = Exception.class)
-    public Trip createTrip(TripCreateRequest request, Long userId) {
+    public Trip createTrip(TripCreateRequest request, String userId) {
         // 实现
     }
 }
@@ -424,7 +431,7 @@ public class TripController {
 2. 条目须包含：改动点、涉及文件、原因/设计要点、**验证方式与结果**（可附验证表格）
 3. 版本号三段十进制，基线 1.11.0，只增不改历史条目
 4. 涉及前端功能改动时，必须同步执行并在验证结果中登记：
-   `npm run build` → `robocopy frontend-new\dist gateway\src\main\resources\static /MIR` → `mvn -o package -DskipTests` → `.\start-all.ps1 -Action restart`
+   `npm run build` → `robocopy frontend-new\dist gateway\src\main\resources\static /MIR` → `.\mvnw.cmd -o package -DskipTests` → `.\start-all.ps1 -Action restart`
 5. 完成变更后自查：`docs/CHANGELOG.md` / `docs/BUGFIX.md` 顶部是否已有本次版本号条目
 
 ---
@@ -438,13 +445,18 @@ public class TripController {
 - 分页查询使用游标分页（大数据量）
 
 ```java
-// ✅ 正确: 使用 JOIN 查询
-@Query("SELECT t FROM Trip t JOIN FETCH t.activities WHERE t.id = :id")
-Optional<Trip> findByIdWithActivities(@Param("id") Long id);
+// ✅ 正确: 一次批量查询（MyBatis-Plus 注解 SQL）
+@Select("SELECT * FROM activities WHERE trip_id = #{tripId} ORDER BY seq")
+List<Activity> findByTripId(@Param("tripId") String tripId);
 
-// ❌ 禁止: N+1 查询
-Trip trip = tripRepository.findById(id);
-List<Activity> activities = activityRepository.findByTripId(trip.getId()); // N次查询
+// ✅ 正确: 列表场景批量加载关联数据，避免逐条查询
+Map<String, List<Activity>> byTrip = activityRepository.findByTripIds(tripIds)
+        .stream().collect(Collectors.groupingBy(Activity::getTripId));
+
+// ❌ 禁止: 循环里逐条查（N+1）
+for (Trip trip : trips) {
+    activities.addAll(activityRepository.findByTripId(trip.getId()));
+}
 ```
 
 ### 9.2 缓存使用
@@ -452,13 +464,13 @@ List<Activity> activities = activityRepository.findByTripId(trip.getId()); // N�
 ```java
 // 热点数据使用 Redis 缓存
 @Cacheable(value = "trip", key = "#tripId", unless = "#result == null")
-public Trip getTripById(Long tripId) {
-    return tripRepository.findById(tripId).orElse(null);
+public Trip getTripById(String tripId) {
+    return tripRepository.selectById(tripId);
 }
 
 // 缓存失效
 @CacheEvict(value = "trip", key = "#tripId")
-public void deleteTrip(Long tripId) {
+public void deleteTrip(String tripId) {
     tripRepository.deleteById(tripId);
 }
 ```
@@ -468,7 +480,7 @@ public void deleteTrip(Long tripId) {
 ```java
 // 耗时操作使用异步
 @Async("taskExecutor")
-public void sendNotification(Long userId, String message) {
+public void sendNotification(String userId, String message) {
     // 异步发送通知
 }
 
@@ -507,7 +519,8 @@ amap:
 FROM eclipse-temurin:21-jre AS runtime
 WORKDIR /app
 COPY target/*.jar app.jar
-EXPOSE 8080
+# 按实际服务端口替换（如 gateway 8086）
+EXPOSE 8086
 ENTRYPOINT ["java", "-jar", "app.jar"]
 ```
 
@@ -557,24 +570,16 @@ ENTRYPOINT ["java", "-jar", "app.jar"]
 
 ## 13. 常用命令
 
-```bash
-# 构建项目
-mvn clean compile
+```powershell
+# Windows（仓库自带 wrapper，无需预装 Maven）
+.\mvnw.cmd clean compile
+.\mvnw.cmd -o test
+.\mvnw.cmd -o package -DskipTests
+.\mvnw.cmd -o -pl trip-service test -Dtest=TripServiceTest
+.\mvnw.cmd spotless:apply
+.\mvnw.cmd spring-boot:run -pl trip-service
 
-# 运行测试
-mvn test
-
-# 打包
-mvn clean package -DskipTests
-
-# 运行单个测试类
-mvn test -Dtest=TripServiceTest
-
-# 代码格式化
-mvn spotless:apply
-
-# 启动服务（开发模式）
-mvn spring-boot:run -pl trip-service
+# Linux / macOS 把 .\mvnw.cmd 换成 ./mvnw
 ```
 
 ---
@@ -588,5 +593,5 @@ mvn spring-boot:run -pl trip-service
 
 ---
 
-**最后更新**: 2026-11-22  
+**最后更新**: 2026-12-09
 **维护者**: TripForge Team

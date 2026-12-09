@@ -1,578 +1,317 @@
-# TESTING.md - 测试规范与指南
+# TESTING.md - 测试规范与指南（As-Built）
 
-本文档定义 Agent Trip Planner 项目的测试策略、规范和执行指南。
-
----
-
-## 1. 测试金字塔
-
-```
-        ┌─────────┐
-        │  E2E    │  少量端到端测试
-        ├─────────┤
-        │ 集成测试 │  服务间交互测试
-        ├─────────┤
-        │ 单元测试 │  大量单元测试（核心）
-        └─────────┘
-```
-
-| 层级 | 目标覆盖率 | 执行频率 | 工具 |
-|------|-----------|----------|------|
-| 单元测试 | ≥80% | 每次提交 | JUnit 5 + Mockito |
-| 集成测试 | ≥60% | 每次合并 | Testcontainers |
-| E2E 测试 | 核心流程 | 发布前 | MockMvc / TestRestTemplate |
+> **最后核对**：2026-12-09（版本 1.59.1）
+> **当前基线**：172 个 `*Test.java`、175 份 Surefire 报告、**1364 项测试**，
+> 0 失败 / 0 错误 / 1 跳过。
+> 本文描述仓库里**实际存在**的测试方式，不描述未采用的 Testcontainers/分层目录方案。
 
 ---
 
-## 2. 目录结构
+## 1. 测试策略
+
+本项目采用“**单元测试为主 + 关键链路 Spring 上下文测试 + 少量端到端脚本**”的组合：
 
 ```
-src/test/java/
-├── unit/                       # 单元测试（无外部依赖）
-│   └── com.tripplanner.{module}
-│       ├── service/
-│       ├── util/
-│       └── ...
-├── integration/                # 集成测试（数据库、Redis、Kafka）
-│   └── com.tripplanner.{module}
-│       ├── repository/
-│       └── ...
-└── e2e/                       # 端到端测试
-    └── com.tripplanner.{module}
-        └── controller/
+┌──────────────────────────────────────────┐
+│ e2e-*.js / verify-*.mjs（需服务启动）      │  少量，手工/按需
+├──────────────────────────────────────────┤
+│ @SpringBootTest（网关安全/限流/路由）      │  少量，进程内闭环
+├──────────────────────────────────────────┤
+│ JUnit 5 + Mockito 单元测试                │  主体，全量 CI
+└──────────────────────────────────────────┘
 ```
+
+| 层级 | 工具 | 执行时机 | 依赖 |
+|------|------|----------|------|
+| 单元测试 | JUnit 5、Mockito、AssertJ | 每次提交/CI | 无外部服务 |
+| 上下文测试 | `@SpringBootTest`、`WebTestClient` | CI | 网关测试用进程内桩，不依赖真实下游 |
+| 端到端脚本 | Node.js 脚本 | 手工/发布前 | 需 8081–8086 已启动 |
+| 初始化校验 | `scripts/verify-init-sql.sh` | 改 `init-sql/**` 时 | 一次性 MySQL |
+
+> 仓库虽然声明了 Testcontainers 依赖（部分模块 `pom.xml`），但**当前没有任何测试使用它**；
+> 这是待清理的依赖，不是测试规范的一部分。
 
 ---
 
-## 3. 单元测试规范
+## 2. 目录结构（实际）
 
-### 3.1 命名规范
+测试代码就在各模块标准的 `src/test/java` 下，**没有** `unit/`、`integration/`、`e2e/` 分层目录。
 
-```java
-// 格式: 方法名_场景_预期结果
-class TripServiceTest {
-    
-    @Test
-    @DisplayName("创建行程 - 正常场景 - 应返回行程ID")
-    void createTrip_normalCase_shouldReturnTripId() { }
-    
-    @Test
-    @DisplayName("创建行程 - 标题为空 - 应抛出验证异常")
-    void createTrip_emptyTitle_shouldThrowValidationException() { }
-    
-    @Test
-    @DisplayName("创建行程 - 用户不存在 - 应抛出404异常")
-    void createTrip_userNotFound_shouldThrowNotFoundException() { }
-}
+```
+common-module/src/test/java/com/tripplanner/common/
+├── annotation/ aspect/ config/ exception/ messaging/ response/ security/ util/ …
+
+auth-service/src/test/java/com/tripplanner/auth/
+├── controller/ service/ security/ util/ …
+
+trip-service/src/test/java/com/tripplanner/trip/
+├── controller/ service/ repository/ security/ util/ event/ …
+
+plan-service/src/test/java/com/tripplanner/plan/
+├── agent/ controller/ service/ util/ …
+
+planning-worker/src/test/java/com/tripplanner/worker/
+├── consumer/ service/ solver/ config/ …
+
+notification-service/src/test/java/com/tripplanner/notification/
+├── config/ controller/ service/ …
+
+gateway/src/test/java/com/tripplanner/gateway/
+├── architecture/   ServiceBoundaryTest（ArchUnit）
+├── config/         安全、限流、路由、CORS、Actuator、StubDownstreamServers
+├── filter/         JWT、客户端 IP
+└── util/
 ```
 
-### 3.2 AAA 模式
+### 各模块测试数量（当前）
+
+| 模块 | 测试类数 |
+|------|----------|
+| common-module | 26 |
+| auth-service | 12 |
+| trip-service | 49 |
+| plan-service | 40 |
+| planning-worker | 17 |
+| notification-service | 14 |
+| gateway | 14 |
+| **合计** | **172** |
+
+Surefire 报告 175 份（部分测试类含嵌套/参数化，报告数与类数不完全一一对应）。
+
+---
+
+## 3. 命名与写法
+
+### 3.1 类名
+
+- 单元测试：`XxxTest`，与被测类同包或放在对应子包。
+- 架构测试：`ServiceBoundaryTest`。
+- 测试替身：`StubXxx` / `FakeXxx`，不叫 `MockXxx`（避免与 Mockito mock 混淆）。
+
+### 3.2 方法名
 
 ```java
 @Test
-void createTrip_normalCase_shouldReturnTripId() {
-    // Arrange (准备)
-    CreateTripRequest request = new CreateTripRequest();
-    request.setTitle("杭州两日游");
-    request.setRawInput("去杭州玩两天");
-    String userId = "user-001";
-    
-    when(tripRepository.insert(any())).thenReturn(1);
-    
-    // Act (执行)
-    TripResponse result = tripService.createTrip(userId, request);
-    
-    // Assert (断言)
-    assertThat(result).isNotNull();
-    assertThat(result.getId()).isNotBlank();
-    assertThat(result.getTitle()).isEqualTo("杭州两日游");
-    verify(tripRepository).insert(any(Trip.class));
+@DisplayName("创建行程 - 空标题 - 应抛出校验异常")
+void createTrip_emptyTitle_shouldThrowValidationError() {
+    // Given
+    // When
+    // Then
 }
 ```
 
-### 3.3 测试模板
+- 使用 `@DisplayName` 写中文场景。
+- Given / When / Then 三段式，断言用 AssertJ。
+- 一个测试只验证一个行为；异常场景单独成例。
+
+### 3.3 Mock 原则
+
+- 单元测试 mock 掉外部依赖（Repository、Redis、Kafka、WebClient）。
+- 不 mock 被测类自身。
+- 对 `WebClient` 用 `exchangeFunction` 打桩，避免起真实 HTTP 服务。
+- 需要验证 JSON 序列化时用真实 `ObjectMapper`，不要 mock。
+
+### 3.4 网关上下文测试
+
+`@SpringBootTest` 的网关测试必须把下游指向进程内替身：
 
 ```java
-@ExtendWith(MockitoExtension.class)
-class ServiceTest {
-
-    @Mock
-    private Repository repository;
-
-    @InjectMocks
-    private Service service;
-
-    @Test
-    @DisplayName("方法名 - 场景 - 预期结果")
-    void methodName_scenario_expectedResult() {
-        // Arrange
-        
-        // Act
-        
-        // Assert
-    }
+@DynamicPropertySource
+static void stubDownstreamUrls(DynamicPropertyRegistry registry) {
+    StubDownstreamServers.register(registry);
 }
 ```
+
+`StubDownstreamServers` 用 JDK `HttpServer` 在随机端口起一个只返回 200 的替身，
+把 `gateway.downstream.*.url` 指过去，避免：
+
+- 开发机 8081–8085 正在运行，下游 401/403 覆盖测试断言；
+- 未启动下游时连接超时把测试拖红。
+
+限流测试再 mock `RedisTokenBucketRateLimiter`，不依赖真实 Redis。
 
 ---
 
-## 4. 集成测试规范
+## 4. 执行方式
 
-### 4.1 Testcontainers 配置
+### 4.1 后端全量测试
 
-```java
-@SpringBootTest
-@Testcontainers
-@ActiveProfiles("test")
-class TripRepositoryIntegrationTest {
+```powershell
+# Windows（仓库自带 wrapper，无需预装 Maven）
+.\mvnw.cmd -o test
 
-    @Container
-    static MySQLContainer<?> mysql = new MySQLContainer<>("mysql:8.0")
-            .withDatabaseName("trip_planner_test")
-            .withUsername("test")
-            .withPassword("test")
-            .withInitScript("init-sql/01_schema.sql");
-
-    @Container
-    static RedisContainer<?> redis = new RedisContainer("redis:7")
-            .withExposedPorts(6379);
-
-    @DynamicPropertySource
-    static void configureProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", mysql::getJdbcUrl);
-        registry.add("spring.datasource.username", mysql::getUsername);
-        registry.add("spring.datasource.password", mysql::getPassword);
-        registry.add("spring.data.redis.host", redis::getHost);
-        registry.add("spring.data.redis.port", redis::getFirstMappedPort);
-    }
-
-    @Autowired
-    private TripRepository tripRepository;
-
-    @Test
-    void insertAndFindById_shouldWork() {
-        // Given
-        Trip trip = createTestTrip();
-        tripRepository.insert(trip);
-
-        // When
-        Trip found = tripRepository.selectById(trip.getId());
-
-        // Then
-        assertThat(found).isNotNull();
-        assertThat(found.getTitle()).isEqualTo(trip.getTitle());
-    }
-}
+# Linux / macOS
+./mvnw -o test
 ```
 
-### 4.2 Kafka 集成测试
+- `-o` 离线模式；首次构建需要联网拉依赖，之后可离线。
+- 只跑单模块：
 
-```java
-@SpringBootTest
-@Testcontainers
-@ActiveProfiles("test")
-class KafkaIntegrationTest {
-
-    @Container
-    static KafkaContainer kafka = new KafkaContainer(DockerImageName.parse("confluentinc/cp-kafka:7.4.0"));
-
-    @Autowired
-    private KafkaTemplate<String, Object> kafkaTemplate;
-
-    @Test
-    void sendAndReceivePlanningJob_shouldWork() {
-        // Given
-        PlanningJob job = new PlanningJob();
-        job.setTripId("trip-001");
-
-        // When & Then
-        CompletableFuture<ConsumerRecord<String, Object>> future = 
-            KafkaTestUtils.getSingleMessage(kafkaTemplate, "planning.jobs");
-        
-        kafkaTemplate.send("planning.jobs", "trip-001", job);
-        
-        ConsumerRecord<String, Object> record = future.get(10, TimeUnit.SECONDS);
-        assertThat(record.value()).isNotNull();
-    }
-}
+```powershell
+.\mvnw.cmd -o -pl trip-service test
 ```
 
----
+- 只跑单个类：
 
-## 5. Controller 测试规范
-
-### 5.1 MockMvc 测试
-
-```java
-@WebMvcTest(TripController.class)
-class TripControllerTest {
-
-    @Autowired
-    private MockMvc mockMvc;
-
-    @MockBean
-    private TripService tripService;
-
-    @Test
-    @DisplayName("创建行程 - 应返回 201")
-    void createTrip_shouldReturn201() throws Exception {
-        // Given
-        CreateTripRequest request = new CreateTripRequest();
-        request.setTitle("杭州两日游");
-        
-        TripResponse response = TripResponse.builder()
-                .id("trip-001")
-                .title("杭州两日游")
-                .build();
-        
-        when(tripService.createTrip(any(), any())).thenReturn(response);
-
-        // When & Then
-        mockMvc.perform(post("/api/trips")
-                .contentType(MediaType.APPLICATION_JSON)
-                .content(objectMapper.writeValueAsString(request))
-                .header("X-User-Id", "user-001"))
-                .andExpect(status().isCreated())
-                .andExpect(jsonPath("$.success").value(true))
-                .andExpect(jsonPath("$.data.id").value("trip-001"));
-    }
-
-    @Test
-    @DisplayName("获取行程 - 不存在 - 应返回 404")
-    void getTrip_notFound_shouldReturn404() throws Exception {
-        // Given
-        when(tripService.getTrip(any(), eq("nonexistent")))
-                .thenThrow(BizException.notFound("行程", "nonexistent"));
-
-        // When & Then
-        mockMvc.perform(get("/api/trips/nonexistent")
-                .header("X-User-Id", "user-001"))
-                .andExpect(status().isNotFound());
-    }
-}
+```powershell
+.\mvnw.cmd -o -pl trip-service test -Dtest=TripServiceTest
 ```
 
----
+- 测试报告：各模块 `target/surefire-reports/`。
 
-## 6. 各模块测试重点
-
-### 6.1 common-module
-
-| 组件 | 测试类型 | 重点 |
-|------|----------|------|
-| `GeoUtils` | 单元测试 | 距离计算精度、边界值 |
-| `JsonUtils` | 单元测试 | 序列化/反序列化、空值处理 |
-| `ApiResponse` | 单元测试 | 静态工厂方法、泛型类型 |
-| `BizException` | 单元测试 | 异常码、HTTP 状态码 |
-| `GatewayHeaderAuthFilter` | 单元测试 | Header 解析、空值处理 |
-
-### 6.2 auth-service
-
-| 组件 | 测试类型 | 重点 |
-|------|----------|------|
-| `UserService` | 单元测试 | 注册、登录、密码验证 |
-| `JwtTokenService` | 单元测试 | Token 生成、解析、验证 |
-| `RefreshTokenService` | 集成测试 | Redis 存储、Token 刷新 |
-| `AuthController` | 集成测试 | 完整认证流程 |
-
-### 6.3 gateway
-
-| 组件 | 测试类型 | 重点 |
-|------|----------|------|
-| `JwtAuthenticationFilter` | 单元测试 | JWT 解析、Header 注入 |
-| `RouteConfig` | 集成测试 | 路由匹配、转发正确性 |
-| `RateLimiterConfig` | 集成测试 | 限流触发、KeyResolver |
-
-### 6.4 trip-service
-
-| 组件 | 测试类型 | 重点 |
-|------|----------|------|
-| `TripService` | 单元测试 | CRUD、权限检查、版本管理 |
-| `TripVersionService` | 单元测试 | 版本创建、回滚、分支 |
-| `TripRepository` | 集成测试 | SQL 正确性、索引命中 |
-| `TripController` | 集成测试 | 完整 API 流程 |
-
-### 6.5 plan-service
-
-| 组件 | 测试类型 | 重点 |
-|------|----------|------|
-| `InputParserService` | 单元测试 | LLM 响应解析、降级逻辑 |
-| `TripPlanningAgent` | 单元测试 | 输入解析、季节过滤 |
-| `GeocodeService` | 集成测试 | 高德 API 调用、缓存 |
-| `RouteService` | 集成测试 | 路线规划、多交通方式 |
-
-### 6.6 planning-worker
-
-| 组件 | 测试类型 | 重点 |
-|------|----------|------|
-| `HeuristicSolver` | 单元测试 | 贪心构造、局部搜索、退火 |
-| `PlanningOrchestrator` | 单元测试 | 求解器选择、降级 |
-| `PlanningJobConsumer` | 集成测试 | Kafka 消费、任务处理 |
-| `ResultPersistService` | 集成测试 | 结果持久化、版本更新 |
-
-### 6.7 notification-service
-
-| 组件 | 测试类型 | 重点 |
-|------|----------|------|
-| `WebSocketSessionManager` | 单元测试 | 会话注册/注销、消息路由 |
-| `NotificationService` | 单元测试 | 通知创建、未读统计 |
-| `PlanningEventConsumer` | 集成测试 | 事件消费、推送 |
-
----
-
-## 7. 测试数据管理
-
-### 7.1 测试数据工厂
-
-```java
-public final class TestDataFactory {
-    
-    private TestDataFactory() {}
-    
-    public static Trip createTrip(String userId, String title) {
-        Trip trip = new Trip();
-        trip.setId(UUID.randomUUID().toString().replace("-", ""));
-        trip.setUserId(userId);
-        trip.setTitle(title);
-        trip.setRawInput("测试行程");
-        trip.setStatus("draft");
-        trip.setViewCount(0);
-        return trip;
-    }
-    
-    public static User createUser(String email) {
-        User user = new User();
-        user.setId(UUID.randomUUID().toString().replace("-", ""));
-        user.setEmail(email);
-        user.setName("Test User");
-        user.setStatus("active");
-        return user;
-    }
-}
-```
-
-### 7.2 测试配置
-
-```yaml
-# application-test.yml
-spring:
-  datasource:
-    url: jdbc:mysql://localhost:3306/trip_planner_test
-    username: test
-    password: test
-  
-  redis:
-    host: localhost
-    port: 6379
-  
-  kafka:
-    bootstrap-servers: localhost:9092
-
-llm:
-  api-key: test-key
-  model: test-model
-
-amap:
-  api-key: test-key
-```
-
----
-
-## 8. 测试执行
-
-### 8.1 Maven 命令
+### 4.2 前端检查
 
 ```bash
-# 运行所有测试
-mvn test
-
-# 运行单元测试（跳过集成测试）
-mvn test -Dtest="*Test" -DfailIfNoTests=false
-
-# 运行单个测试类
-mvn test -Dtest=TripServiceTest
-
-# 运行单个测试方法
-mvn test -Dtest=TripServiceTest#createTrip_normalCase
-
-# 运行集成测试
-mvn verify -Pintegration-test
-
-# 生成覆盖率报告
-mvn jacoco:report
+cd frontend-new
+npm ci
+npm run typecheck     # vue-tsc --noEmit
+npm run build         # typecheck + vite build
 ```
 
-### 8.2 IDE 执行
+前端目前没有单元测试框架；以类型检查、构建和端到端脚本为主。
 
-- **IntelliJ IDEA**: 右键测试类 → Run 'XxxTest'
-- **VS Code**: 安装 Java Test Runner 插件
+### 4.3 端到端脚本（需服务已启动）
+
+```bash
+node verify-rest.js          # REST 回归
+node e2e-pace.js             # 节奏分档（创建真实行程，约 1–2 分钟）
+node e2e-diversity.js        # 多样化与时间约束
+node e2e-dedupe.js           # 去重
+node e2e-distance.js         # 距离/路程校验
+node check-time.js           # 校验近 2 小时行程版本的时间/餐次约束
+node check-meals.js          # 餐次校验
+```
+
+`scripts/` 下还有一批浏览器侧验证脚本（`.mjs`），覆盖：
+
+| 脚本 | 验证点 |
+|------|--------|
+| `verify-token-storage.mjs` | 令牌不再落 localStorage |
+| `verify-chat-edit.mjs` | 对话改稿 |
+| `verify-chat-recommend.mjs` | 推荐地点 |
+| `verify-clarify-selection.mjs` | 澄清选择 |
+| `verify-share-password.mjs` | 分享密码 |
+| `verify-notification-refresh.mjs` | 通知刷新 |
+| `verify-planning-ws-unbind.mjs` | 规划页 WebSocket 解绑/轮询清理 |
+| `verify-task-disposal.mjs` | 定时器/请求清理 |
+| `verify-tripmap-throttle.mjs` | 地图节流 |
+| `verify-trip-form-validation.mjs` | 表单校验 |
+| `verify-route-404.mjs` | 路由兜底 |
+| `verify-theme-sync.mjs` | 主题同步 |
+| `verify-day-fit.mjs` | 单日容量 |
+| `verify-transport.mjs` | 交通方式 |
+| `verify-anaphora.mjs` | 指代消解 |
+| `verify-assistant-insights.mjs` | 助手洞察 |
+| `verify-auto-redirect.mjs` | 完成自动跳转 |
+| `verify-drag-reorder.mjs` | 拖拽排序 |
+| `verify-build-bootstrap.mjs` | 构建引导 |
+| `verify-diagnose.mjs` | 诊断页 |
+
+> 这些脚本不是 CI 必跑项；改动对应功能时应至少跑相关脚本。
+
+### 4.4 数据库初始化校验
+
+```bash
+bash scripts/verify-init-sql.sh
+```
+
+在一次性数据库上回放 `init-sql/*.sql`，再复跑一次验证幂等。CI 中由
+`init-sql-check.yml` 自动执行。
 
 ---
 
-## 9. 测试覆盖率
+## 5. CI 工作流（3 个）
 
-### 9.1 覆盖率要求
+| 工作流 | 触发 | 内容 |
+|--------|------|------|
+| `.github/workflows/build-test.yml` | push / PR / 手动 | MySQL 8 + Redis 7 service；JDK 21；`npm ci && npm run build`；同步前端产物；`./mvnw -B test`；打包并上传 jar |
+| `.github/workflows/init-sql-check.yml` | 改动 `init-sql/**` / 脚本 / compose | 一次性 MySQL 回放全部 SQL，并复跑验证幂等 |
+| `.github/workflows/quality-gate.yml` | 改动 Java 源码 / 棘轮脚本 | 运行 `scripts/check-forbidden-patterns.ps1`，新增禁止模式即失败 |
 
-| 模块 | 最低覆盖率 | 目标覆盖率 |
-|------|-----------|-----------|
-| common-module | 90% | 95% |
-| auth-service | 80% | 85% |
-| gateway | 70% | 80% |
-| trip-service | 80% | 85% |
-| plan-service | 70% | 80% |
-| planning-worker | 80% | 85% |
-| notification-service | 70% | 80% |
+### 5.1 禁止模式棘轮
 
-### 9.2 覆盖率检查
+`scripts/forbidden-patterns-baseline.txt` 记录存量。当前门禁拦截新增：
 
-```xml
-<!-- pom.xml 配置 -->
-<plugin>
-    <groupId>org.jacoco</groupId>
-    <artifactId>jacoco-maven-plugin</artifactId>
-    <version>0.8.11</version>
-    <executions>
-        <execution>
-            <goals>
-                <goal>prepare-agent</goal>
-            </goals>
-        </execution>
-        <execution>
-            <id>report</id>
-            <phase>test</phase>
-            <goals>
-                <goal>report</goal>
-            </goals>
-        </execution>
-    </executions>
-    <configuration>
-        <rules>
-            <rule>
-                <element>BUNDLE</element>
-                <limits>
-                    <limit>
-                        <counter>LINE</counter>
-                        <value>COVEREDRATIO</value>
-                        <minimum>0.80</minimum>
-                    </limit>
-                </limits>
-            </rule>
-        </rules>
-    </configuration>
-</plugin>
+- `System.out.println`
+- 新增 `@SuppressWarnings`
+- `Thread.sleep(`
+
+只允许“存量不增加”，清理后应同步更新 baseline。运行：
+
+```powershell
+.\scripts\check-forbidden-patterns.ps1
 ```
+
+### 5.2 CI 与本地差异
+
+- CI 使用 MySQL/Redis service；本地上下文测试已用 mock/桩隔离，不强制要求基础设施。
+- CI 在 Linux 上跑，路径分隔符/换行/文件权限问题只能在 CI 暴露。
+- 前端构建产物会复制到 `gateway/src/main/resources/static` 后再打包。
 
 ---
 
-## 10. 常见测试场景
+## 6. 覆盖要求与现状
 
-### 10.1 行程规划流程
+`AGENTS.md` 给出的目标覆盖率（Service 80% / Repository 70% / Controller 60% / 工具类 90%）
+仍是代码评审参考，但**当前没有接入 JaCoCo**，CI 不产出覆盖率报告，也不做阈值卡点。
 
-```java
-@Test
-@DisplayName("完整行程规划流程 - 应成功生成行程")
-void fullPlanningFlow_shouldGenerateItinerary() {
-    // 1. 创建行程
-    // 2. 触发规划
-    // 3. 等待异步完成
-    // 4. 验证结果
-    // 5. 验证版本创建
-}
-```
+实际质量保障依靠：
 
-### 10.2 认证授权流程
+1. 针对回归缺陷的定向测试（多数测试类注释直接引用 ISSUE 编号）。
+2. 关键安全语义测试（JWT 轮换/吊销、分享密码、内部路由封禁、Actuator 权限）。
+3. Kafka 重试/DLT/幂等测试。
+4. 时间窗/餐次/交通约束测试。
+5. ArchUnit 模块边界测试。
 
-```java
-@Test
-@DisplayName("登录获取Token - 刷新Token - 访问受保护资源")
-void authFlow_shouldWorkEndToEnd() {
-    // 1. 注册用户
-    // 2. 登录获取 Token
-    // 3. 使用 Token 访问 API
-    // 4. 刷新 Token
-    // 5. 使用新 Token 访问
-}
-```
-
-### 10.3 异常处理流程
-
-```java
-@Test
-@DisplayName("LLM 服务不可用 - 应回退到关键词解析")
-void llmUnavailable_shouldFallbackToKeywordParsing() {
-    // 1. Mock LLM 返回错误
-    // 2. 调用解析服务
-    // 3. 验证回退逻辑
-    // 4. 验证关键词提取结果
-}
-```
+后续若要真正卡覆盖率，需要先引入 JaCoCo 并设定与现状匹配的基线，避免一次性红。
 
 ---
 
-## 11. CI/CD 集成
+## 7. 写测试时的常见坑
 
-### 11.1 GitHub Actions
+| 坑 | 规避方式 |
+|----|----------|
+| 测试依赖本机 8081–8085 | 网关测试用 `StubDownstreamServers`；其它模块 mock 客户端 |
+| 测试依赖真实 Redis/Kafka | 单元测试 mock；上下文测试关闭外溢路径 |
+| `WebTestClient` 默认 5s 超时 | 测试属性里缩短连接/响应超时，或 mock 下游 |
+| 用 `Thread.sleep` 等异步 | 用 Awaitility/轮询断言，或直接验证同步返回值 |
+| 断言日志文本 | 断言行为/状态，不断言日志措辞 |
+| 只测 happy path | 每个校验分支至少一个失败用例 |
+| 测试数据写死时间 | 用相对当前时间构造，避免“过几天就红” |
+| 中文乱码 | 文件 UTF-8；PowerShell 先设 `[Console]::OutputEncoding=[Text.Encoding]::UTF8` |
 
-```yaml
-# .github/workflows/test.yml
-name: Test
+---
 
-on: [push, pull_request]
+## 8. 提交前检查清单
 
-jobs:
-  test:
-    runs-on: ubuntu-latest
-    
-    services:
-      mysql:
-        image: mysql:8.0
-        env:
-          MYSQL_ROOT_PASSWORD: root
-          MYSQL_DATABASE: trip_planner_test
-        ports:
-          - 3306:3306
-      
-      redis:
-        image: redis:7
-        ports:
-          - 6379:6379
-      
-      kafka:
-        image: confluentinc/cp-kafka:7.4.0
-        ports:
-          - 9092:9092
-    
-    steps:
-      - uses: actions/checkout@v4
-      
-      - name: Set up JDK 21
-        uses: actions/setup-java@v3
-        with:
-          java-version: '21'
-          distribution: 'temurin'
-      
-      - name: Run tests
-        run: mvn test
-      
-      - name: Upload coverage
-        uses: codecov/codecov-action@v3
+- [ ] `.\mvnw.cmd -o test` 全绿（至少受影响模块）
+- [ ] 前端改动：`npm run typecheck` + `npm run build`
+- [ ] 新增/修改的接口有对应测试或端到端脚本
+- [ ] 安全相关改动覆盖失败路径（未登录、越权、吊销、限流）
+- [ ] 数据库改动有迁移脚本且幂等（V6+，不可改历史脚本）
+- [ ] 新增禁止模式？跑 `check-forbidden-patterns.ps1`
+- [ ] 更新 `docs/CHANGELOG.md` / `docs/BUGFIX.md`
+- [ ] 没有把密钥、真实用户数据、日志中的令牌带进提交
+
+---
+
+## 9. 当前基线记录
+
+| 指标 | 数值 |
+|------|------|
+| 测试类 | 172 |
+| Surefire 报告 | 175 |
+| 测试总数 | 1364 |
+| 失败 | 0 |
+| 错误 | 0 |
+| 跳过 | 1 |
+| 统计时间 | 2026-12-09 |
+
+复现命令：
+
+```powershell
+.\mvnw.cmd -o test
+# 然后统计 target/surefire-reports/TEST-*.xml
 ```
 
----
-
-## 12. 测试检查清单
-
-每次提交前，确保：
-
-- [ ] 新增代码有对应单元测试
-- [ ] 所有现有测试通过
-- [ ] 测试覆盖率满足最低要求
-- [ ] 测试命名符合规范
-- [ ] 测试数据不依赖外部环境
-- [ ] 集成测试使用 Testcontainers
-- [ ] 无硬编码的测试数据
-- [ ] 测试独立，不依赖执行顺序
-
----
-
-**最后更新**: 2026-09-21
+> 测试数量会随功能变化；更新本表时请以实际 Surefire 结果为准，不要凭记忆填数。

@@ -11,6 +11,63 @@ TripForge 的所有重要变更都会记录在此文件中。
 
 ---
 
+## [1.59.1] - 2026-12-09
+
+### 文档：按 as-built 现实重写架构/模块/API/PRD/测试/README
+
+功能与代码未变，本轮只修正文档与实现脱节的问题。旧文档仍在描述未落地的设计
+（独立 `geo-service`、Socket.io、8080 端口、异步创建任务、CP-SAT 精确求解、
+`code/message/timestamp` 响应格式），会把读者和面试讲解带到错误结论上。
+
+- **`docs/架构设计.md`**：重写为 as-built 架构。明确 7 模块、8081–8086 端口、
+  “创建行程同步 Feign、反馈重规划异步 Kafka”两条链路、Redis 分库、Flyway、
+  安全与可观测性；新增“已知边界”和“设计取舍”。
+- **`docs/后端模块架构.md`**：按实际包结构重写各模块职责、关键类、对外/内部接口、
+  Kafka topic、数据库表归属与依赖方向；删除不存在的 `geo-service`/`Solver Engine` 描述。
+  按代码校正包内类名（`AuthUserClient`、`TripAccessProvider`、`PlanTask` 等），并把
+  `pois`/`audit_logs`/`system_configs` 标注为“只建表、当前无代码读写”，不再归给具体服务。
+- **`docs/API.md`**：基础地址改为 `http://localhost:8086`；统一响应改为
+  `success/data/error/meta/requestId`；补齐 `/api/auth`、`/api/users`、`/api/trips`、
+  `/api/plan`、`/api/agent`、`/api/notifications` 与 STOMP `/ws/notify` 的真实契约；
+  增加“前端轮询兜底”“导出仅 json/ics/pdf/template”等实况说明；`POST /api/trips/{id}/plan`
+  标注为同步阻塞执行（202 仅为历史状态码），`POST /api/trips/{id}/versions` 才是 Kafka 异步；
+  WebSocket 目的地统一为 `/user/queue/progress`、`/user/queue/notification`。
+- **`docs/需求文档.md`**：保留产品需求，补充 ✅/🟡/⬜ 实现状态；超时口径修正为
+  前端澄清 60s / 后端 45s、规划前端 300s / 后端 180s；明确未实现范围
+  （游客本地存储、CP-SAT、多人协作、前端 STOMP、Prometheus 等）。
+- **`TESTING.md`**：改为实际测试结构（标准 `src/test`、无 `unit|integration|e2e` 分层）、
+  `StubDownstreamServers`、网关 `@SpringBootTest` 隔离方式、3 个 CI 工作流、
+  当前 172 个测试类 / 1364 项测试基线；注明 Testcontainers 依赖已声明但未使用。
+- **`README.md`**：技术栈更新为 Spring Boot 3.5.16 / Spring Cloud 2025.0.3 /
+  LangChain4j 0.35.0；快速开始改为“只建空库，Flyway 自动迁移”，移除手工执行
+  `init-sql/01~04`；演示账号口令修正为 `Test@123`；补充文档索引与同步/异步链路说明。
+- **`AGENTS.md`**：同步后端版本表（Boot 3.5.16 / Cloud 2025.0.3 / LangChain4j 0.35.0 等）、
+  服务职责边界（plan-service 只写自己的任务/缓存表）、Kafka topic 与内部接口示例、
+  实际测试目录结构、`mvnw` 命令与 Docker 端口示例；不再把“分层测试目录”“Plan Service
+  禁止直接写库”等与现实现冲突的规则留在规范里。
+- **`docs/generation-log/README.md`**：新增说明，把早期生成记录标记为历史资料，
+  明确其中 Socket.io / 8080 / 独立 geo-service 等设计不是当前契约，并指向 as-built 文档。
+
+**涉及文件**：`docs/架构设计.md`、`docs/后端模块架构.md`、`docs/API.md`、
+`docs/需求文档.md`、`TESTING.md`、`README.md`、`AGENTS.md`、
+`docs/generation-log/README.md`、本文件。
+
+**验证方式与结果**
+
+| 验证项 | 结果 |
+|--------|------|
+| 端口/路径与 `RouteConfig`、各 `application.yml` 核对 | 8081–8086 一致 |
+| 响应结构与 `ApiResponse`/`GlobalExceptionHandler` 核对 | `success/data/error/meta/requestId` 一致 |
+| 数据库表与 `db/migration/V1~V5` 核对 | 13 张表一致；`pois`/`audit_logs`/`system_configs` 确认无 Java 读写点 |
+| 计划任务/地理编码/通知/认证字段与实体、DTO 核对 | 字段名与枚举值一致（含 `REPLAN_COMPLETED`/`REPLAN_FAILED`） |
+| 网关路由与 `RouteConfig` 核对 | 6 条路由、限流阈值、公开路径一致 |
+| `AGENTS.md` 版本/命令/目录与实际 `pom.xml`、`src/test` 核对 | 一致；命令改用 `mvnw` |
+| Markdown 相对链接检查 | 0 个断链 |
+| 测试基线与 `target/surefire-reports` 统计 | 172 类 / 175 报告 / 1364 项，0 失败 / 0 错误 / 1 跳过 |
+| `git diff --check` | 无行尾/空白错误 |
+
+---
+
 ## [1.59.0] - 2026-11-23
 
 ### 功能：架构边界自动守卫与高德地图 Canvas 警告降级开关
