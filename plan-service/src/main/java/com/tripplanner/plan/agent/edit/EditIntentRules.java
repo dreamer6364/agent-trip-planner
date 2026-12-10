@@ -198,7 +198,15 @@ public final class EditIntentRules {
         if (request == null || request.getRawInput() == null || request.getRawInput().isBlank()) {
             return out;
         }
-        String text = request.getRawInput().trim();
+        // v1.62.0：礼貌前缀必须在所有规则之前统一剥掉。
+        // 「请你把博物馆换成咖啡店」里若不剥「请你」，REPLACE 的懒惰名字组会把
+        // 「请你把博物馆」整个吞成 targetName，简称补全便无从下手。
+        // 放在 parse 入口而不是各动作分支里，replace/remove/move/shift 一次全受益。
+        // v1.62.0：礼貌前缀必须在所有规则之前统一剥掉。
+        // 「请你把博物馆换成咖啡店」里若不剥「请你」，REPLACE 的懒惰名字组会把
+        // 「请你把博物馆」整个吞成 targetName，简称补全便无从下手。
+        // 放在 parse 入口而不是各动作分支里，replace/remove/move/shift 一次全受益。
+        String text = stripLead(request.getRawInput().trim());
 
         String prefixName = removePrefixName(text);
         Matcher m = REPLACE.matcher(text);
@@ -738,20 +746,27 @@ public final class EditIntentRules {
     /**
      * 从候选活动清单里找出文本里被提到的那一个（消歧用）。
      *
-     * <p>只做<b>完全相等</b>或<b>互为前缀</b>（较短者 ≥ 2 字）的匹配，刻意不做模糊包含：
-     * "博物馆"是"中国丝绸博物馆"的子串，但两者不是一个地方。
+     * <p>优先级：<b>完全相等 → 互为前缀 → 包含</b>（后两级较短者 ≥ 2 字）。
+     * 前两级是老口径；第三级是口语简称补全（v1.62.0）：用户说"博物馆"，行程里真实景点叫
+     * "警察局博物馆"时，简称是它的后缀子串而非前缀，只做前缀永远定位不到。
+     *
+     * <p>包含匹配<b>仅当行程里只有一个候选包含该词</b>时才采用 —— 多个候选时交回用户
+     * 说清楚，不替用户猜。早期版本"刻意不做模糊包含"正是怕把"博物馆"误配到
+     * "中国丝绸博物馆"，唯一命中约束保留了这份谨慎，同时让"只有一个博物馆"的场景能用。
      */
     public static String matchActivityName(List<Map<String, Object>> activities, String mentioned) {
         if (activities == null || mentioned == null || mentioned.isBlank()) {
             return null;
         }
         String want = mentioned.trim();
+        // 1) 完全相等
         for (Map<String, Object> act : activities) {
             String name = nameOf(act);
             if (name != null && name.equals(want)) {
                 return name;
             }
         }
+        // 2) 互为前缀（较短者 ≥ 2 字）
         for (Map<String, Object> act : activities) {
             String name = nameOf(act);
             if (name == null) {
@@ -763,7 +778,22 @@ public final class EditIntentRules {
                 return name;
             }
         }
-        return null;
+        // 3) 包含匹配：只补口语简称，且行程里必须只有一个候选包含它
+        if (want.length() < 2) {
+            return null;
+        }
+        String hit = null;
+        for (Map<String, Object> act : activities) {
+            String name = nameOf(act);
+            if (name == null || name.length() < 2 || !name.contains(want)) {
+                continue;
+            }
+            if (hit != null) {
+                return null; // 多个候选含同一简称，交回用户说清楚，绝不替用户挑
+            }
+            hit = name;
+        }
+        return hit;
     }
 
     public static String nameOf(Map<String, Object> act) {

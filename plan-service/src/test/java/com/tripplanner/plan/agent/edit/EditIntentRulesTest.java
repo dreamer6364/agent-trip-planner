@@ -139,7 +139,7 @@ class EditIntentRulesTest {
     // ==================== 活动名消歧 ====================
 
     @Test
-    @DisplayName("TC-11 只做相等/前缀匹配，不做包含匹配（博物馆 ≠ 中国丝绸博物馆）")
+    @DisplayName("TC-11 相等/前缀优先；包含匹配仅在唯一命中时补全（口语简称）")
     void activityNameMatchingIsNotSubstring() {
         List<Map<String, Object>> acts = List.of(
                 Map.of("poi_name", "中国丝绸博物馆", "day", 1),
@@ -147,8 +147,13 @@ class EditIntentRulesTest {
 
         assertThat(EditIntentRules.matchActivityName(acts, "中国丝绸博物馆")).isEqualTo("中国丝绸博物馆");
         assertThat(EditIntentRules.matchActivityName(acts, "故宫")).isEqualTo("故宫");
-        // 行程里根本没有「博物馆」这一项，不该硬凑一个出来
-        assertThat(EditIntentRules.matchActivityName(acts, "博物馆")).isNull();
+        // 只有一个候选含「博物馆」时，口语简称应补全成行程里的真实全名（v1.62.0）
+        assertThat(EditIntentRules.matchActivityName(List.of(Map.of("poi_name", "警察局博物馆", "day", 1)),
+                "博物馆")).isEqualTo("警察局博物馆");
+        // 多个候选都含「博物馆」时不替用户猜，交回来说清楚
+        assertThat(EditIntentRules.matchActivityName(List.of(
+                Map.of("poi_name", "中国丝绸博物馆", "day", 1),
+                Map.of("poi_name", "警察局博物馆", "day", 2)), "博物馆")).isNull();
         assertThat(EditIntentRules.matchActivityName(null, "故宫")).isNull();
         assertThat(EditIntentRules.matchActivityName(acts, null)).isNull();
     }

@@ -371,6 +371,119 @@ class IntentParserServiceTest {
         assertEquals(-30, intent.getShiftMin());
     }
 
+    @Test
+    @DisplayName("TC-23 口语简称：把「博物馆」补全成行程里唯一的「警察局博物馆」")
+    void shortNameResolvedToRealActivity() {
+        EditIntentRequest req = request("把博物馆换成星巴克");
+        req.setActivities(List.of(
+                Map.of("poi_name", "警察局博物馆", "day", 1),
+                Map.of("poi_name", "故宫", "day", 2)));
+
+        EditIntent intent = service.parse(req);
+
+        assertEquals("replace", intent.getAction());
+        assertEquals("警察局博物馆", intent.getTargetName(),
+                "用户说简称，解析要对照行程补全成真实全名，否则落地侧永远找不到");
+        assertEquals("星巴克", intent.getNewName(), "新名字是用户自己写的，不能被补全逻辑改写");
+    }
+
+    @Test
+    @DisplayName("TC-24 多个候选含同一简称时不猜，保留原话交回用户说清楚")
+    void shortNameAmbiguous_keepsOriginal() {
+        EditIntentRequest req = request("把博物馆删了");
+        req.setActivities(List.of(
+                Map.of("poi_name", "警察局博物馆", "day", 1),
+                Map.of("poi_name", "中国丝绸博物馆", "day", 2)));
+
+        EditIntent intent = service.parse(req);
+
+        assertEquals("remove", intent.getAction());
+        assertEquals("博物馆", intent.getTargetName(),
+                "两个候选都含「博物馆」时替用户挑一个，可能删错景点");
+    }
+
+    @Test
+    @DisplayName("TC-25 原话没写的目标名不许补全（LLM 幻觉目标不能借补全坐实成真景点）")
+    void shortNameNotInRaw_noResolve() {
+        EditIntentRequest req = request("把它删了");
+        req.setActivities(List.of(Map.of("poi_name", "警察局博物馆", "day", 1)));
+        EditIntent hallucinated = new EditIntent();
+        hallucinated.setAction("remove");
+        hallucinated.setTargetName("博物馆"); // 原话里没有「博物馆」这个词
+
+        EditIntent out = IntentParserService.resolveShortName(hallucinated, req);
+
+        assertEquals("博物馆", out.getTargetName(), "原话没写的词不许补全，否则会删错景点");
+    }
+
+    @Test
+    @DisplayName("TC-26 replace 的 newName 不被补全（那是用户要写入的新地点）")
+    void shortName_replaceNewNameNotTouched() {
+        EditIntentRequest req = request("把博物馆换成故宫");
+        req.setActivities(List.of(
+                Map.of("poi_name", "警察局博物馆", "day", 1),
+                Map.of("poi_name", "故宫博物院", "day", 2)));
+        EditIntent intent = new EditIntent();
+        intent.setAction("replace");
+        intent.setTargetName("博物馆");
+        intent.setNewName("故宫");
+
+        EditIntent out = IntentParserService.resolveShortName(intent, req);
+
+        assertEquals("警察局博物馆", out.getTargetName(), "targetName 仍要补全");
+        assertEquals("故宫", out.getNewName(), "newName 是用户要写入的，不能被改写");
+    }
+
+    @Test
+    @DisplayName("TC-27 swap 的两个名字都补全（都是要定位的行程活动）")
+    void shortName_swapBothResolved() {
+        EditIntentRequest req = request("交换博物馆和美术馆的位置");
+        req.setActivities(List.of(
+                Map.of("poi_name", "警察局博物馆", "day", 1),
+                Map.of("poi_name", "城市美术馆", "day", 2)));
+        EditIntent intent = new EditIntent();
+        intent.setAction("swap");
+        intent.setTargetName("博物馆");
+        intent.setNewName("美术馆");
+
+        EditIntent out = IntentParserService.resolveShortName(intent, req);
+
+        assertEquals("警察局博物馆", out.getTargetName());
+        assertEquals("城市美术馆", out.getNewName());
+    }
+
+    @Test
+    @DisplayName("TC-28 补全后同步 summary，给用户的解释与真正改的对象一致")
+    void shortName_summarySynchronized() {
+        EditIntentRequest req = request("把博物馆换成星巴克");
+        req.setActivities(List.of(Map.of("poi_name", "警察局博物馆", "day", 1)));
+        EditIntent intent = new EditIntent();
+        intent.setAction("replace");
+        intent.setTargetName("博物馆");
+        intent.setNewName("星巴克");
+        intent.setSummary("理解为：把博物馆替换为星巴克");
+
+        EditIntent out = IntentParserService.resolveShortName(intent, req);
+
+        assertEquals("警察局博物馆", out.getTargetName());
+        assertTrue(out.getSummary() != null && out.getSummary().contains("警察局博物馆"),
+                "summary 不同步，用户会以为系统改错了对象");
+    }
+
+    @Test
+    @DisplayName("TC-29 句首礼貌前缀不能被吞进 targetName（请你把博物馆…）")
+    void politePrefixDoesNotBecomeTargetName() {
+        EditIntentRequest req = request("请你把博物馆换成星巴克");
+        req.setActivities(List.of(Map.of("poi_name", "警察局博物馆", "day", 1)));
+
+        EditIntent intent = service.parse(req);
+
+        assertEquals("replace", intent.getAction());
+        assertEquals("警察局博物馆", intent.getTargetName(),
+                "「请你」要从名字里剥掉，否则简称补全和落地查找都对不上");
+        assertEquals("星巴克", intent.getNewName());
+    }
+
     private static EditIntentRequest request(String rawInput) {
         EditIntentRequest r = new EditIntentRequest();
         r.setRawInput(rawInput);

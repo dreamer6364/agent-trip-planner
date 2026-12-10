@@ -159,10 +159,57 @@ public class IntentParserService {
                 chosen.setNotice("没能理解这句改稿指令");
             }
         }
-        // 唯一出口：指代补全（v1.45.0）+ 泛指闸门（v1.42.0）。
+        // 唯一出口：指代补全（v1.45.0）→ 简称补全（v1.62.0）→ 泛指闸门（v1.42.0）。
         // LLM 路径里的 targetName 经常就是一个「它」——两条路径都必须从这里出去，
         // 写成两条 return 必然出现"LLM 那条忘了补"的漏项（ISSUE-052 的教训）。
-        return markNeedChoice(EditIntentRules.resolveAnaphora(chosen, request), request);
+        EditIntent afterAnaphora = EditIntentRules.resolveAnaphora(chosen, request);
+        return markNeedChoice(resolveShortName(afterAnaphora, request), request);
+    }
+
+    /**
+     * 用行程里的真实活动名补全用户口语简称（v1.62.0）。
+     *
+     * <p>用户说「把博物馆换成咖啡店」，行程里真实景点叫「警察局博物馆」时，
+     * 解析出的 targetName=博物馆 在落地侧按精确/前缀都定位不到，整轮改稿就此失败。
+     * 这里在 resolve 唯一出口对照 activities 补成真实全名，LLM 与规则两条路径都覆盖；
+     * 放在出口而不是各解析分支里，是为了让"漏补"在结构上不可能（ISSUE-052 的教训）。
+     *
+     * <p>三条硬约束：
+     * <ol>
+     *   <li>只补原话里确实写出来的词 —— LLM 幻觉出的目标不能借"补全"变成真景点被误删；</li>
+     *   <li>只补要定位的对象：targetName，以及 swap 的 newName（交换"谁和谁"）；
+     *       add/replace 的 newName 是用户要写入的新地点，绝不改写；</li>
+     *   <li>多个候选含同一简称时不补 —— 不替用户挑那个可能改错的对象。</li>
+     * </ol>
+     */
+    static EditIntent resolveShortName(EditIntent intent, EditIntentRequest request) {
+        if (intent == null || request == null || request.getActivities() == null
+                || request.getActivities().isEmpty()) {
+            return intent;
+        }
+        String raw = request.getRawInput() == null ? "" : request.getRawInput();
+        String target = intent.getTargetName();
+        if (target != null && !target.isBlank() && raw.contains(target.trim())) {
+            String real = EditIntentRules.matchActivityName(request.getActivities(), target);
+            if (real != null && !real.equals(target)) {
+                intent.setTargetName(real);
+                String summary = intent.getSummary();
+                if (summary != null && summary.contains(target)) {
+                    intent.setSummary(summary.replace(target, real));
+                }
+            }
+        }
+        // swap 的 newName 同样是行程里要定位的活动，不是要写入的新地点
+        if ("swap".equals(intent.getAction())) {
+            String other = intent.getNewName();
+            if (other != null && !other.isBlank() && raw.contains(other.trim())) {
+                String real = EditIntentRules.matchActivityName(request.getActivities(), other);
+                if (real != null && !real.equals(other)) {
+                    intent.setNewName(real);
+                }
+            }
+        }
+        return intent;
     }
 
     /**
