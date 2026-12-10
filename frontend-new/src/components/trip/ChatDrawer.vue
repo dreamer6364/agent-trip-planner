@@ -600,8 +600,22 @@ const fittingId = ref<string | null>(null)
  * <p>抽成一个是为了两处口径永远一致：漏改任何一处，就会出现
  * "建议点过了还挂着卡片"或"候选被落地结果藏掉"这种不对称行为。
  */
+/** 这条回复里还有没有"等用户点一下"的步骤（多意图时可能与 applied=true 共存） */
+function pendingDecision(msg: TripChatMessage): boolean {
+  if (!msg.resultJson) return false
+  try {
+    const parsed = JSON.parse(msg.resultJson) as { needChoice?: unknown; needFitDecision?: unknown }
+    return parsed.needChoice === true || parsed.needFitDecision === true
+  } catch {
+    return false
+  }
+}
+
 function shouldShowCards(msg: TripChatMessage, index: number): boolean {
-  if (msg.applied) return false
+  // 多意图消息里可能已经落地了一部分（applied=true），但还剩一个待挑地点/待决策的步骤。
+  // 这种卡片必须照常显示；否则用户看到「已删故宫」却找不到刚才推荐的咖啡馆卡片。
+  const pending = pendingDecision(msg)
+  if (msg.applied && !pending) return false
   const hasPickAfter = messages.value
     .slice(index + 1)
     .some((m) => m.role === 'user' && m.content.startsWith('选：'))

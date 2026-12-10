@@ -11,6 +11,39 @@ TripForge 的所有重要变更都会记录在此文件中。
 
 ---
 
+## [1.60.0] - 2026-12-10
+
+### 功能：一句话多意图顺序执行（ISSUE-062）
+
+用户原句「第二天太赶了，把故宫删了，再加个咖啡馆」过去只解析出第一个动作，后两句被静默丢掉。
+现在按说的顺序拆成诊断（只读）+ 删除 + 添加三步执行，合成一条助手回复。
+
+- **`plan-service`**：新增 `MultiIntentSplitter`（只按逗号/分号分句，顿号不切——
+  「把故宫、颐和园删了」是一次动作）；`IntentParserService.parseMulti` 逐小句走
+  `resolve` 唯一出口（LLM 守卫/指代补全/泛指闸门不绕开），凑够两个完整意图才走多意图路径，
+  否则原单意图解析一字不改；不足两意图时 `intents` 字段保持 null。
+  `EditIntent` 新增 `intents` 字段和 `copy()`——顶层字段镜像第一个意图，但必须是副本，
+  否则 JSON 序列化与 `toString()` 自引用递归（反向验证实测栈溢出）。
+- **`trip-service`**：`TripChatService.send()` 检测到 `intents` ≥2 后交给 `applyMulti`：
+  按用户说的顺序逐条调用 `AlternativeService.applyEditIntent` 唯一落地入口，
+  诊断建议按当时那一步的活动算，任一步失败不阻断后续；
+  结果聚合到一条助手消息（`resultJson.steps` 可复盘每步成败），
+  待挑地点/待决策的步骤把候选浮到顶层并保存那条可执行意图供点选继续落地。
+  单意图响应没有 `intents`，这条分支对老行为无感。
+- **`frontend-new`**：`ChatDrawer.shouldShowCards` 认 `pendingDecision`——
+  多意图已经落地一部分（`applied=true`）时，剩余待点卡片不能被隐藏。
+
+### 守卫与验证
+
+- 新增 `MultiIntentParserTest` 6 项、`TripChatMultiIntentTest` 3 项、
+  `scripts/verify-multi-intent.mjs` 23 项契约（分句口径、唯一出口、顺序执行、
+  候选上浮、点选意图、卡片显示共存）。
+- 两级反向验证：A 级 5 个已有文件退回 HEAD → 守卫 19 项红；
+  B 级 3 组语义退化（只执行第一个意图 / 分句误切顿号 / 顶层自引用）→ 守卫与单测均红。
+  B2 初版单测全绿暴露了"退化没打到最危险输入"，补了顿号用例后才真正探出。
+- 全仓 `mvn -o -B clean test` **1364 项全绿**（1 skipped）；前端 `npm run build` 通过，
+  产物已同步到 gateway 静态目录。
+
 ## [1.59.2] - 2026-12-09
 
 ### 文档：量化评测复测与快照同步

@@ -283,9 +283,13 @@ public class AgentController {
                 request.getCity(),
                 request.getActivities() == null ? 0 : request.getActivities().size(),
                 request.getRawInput());
-        EditIntent result = intentParserService.parse(request);
+        EditIntent result = intentParserService.parseMulti(request);
         if (!result.isComplete()) {
             log.warn("改稿意图不完整: action={}, notice={}", result.getAction(), result.getNotice());
+        }
+        if (result.getIntents() != null) {
+            log.info("一句话拆出 {} 个意图: actions={}", result.getIntents().size(),
+                    result.getIntents().stream().map(EditIntent::getAction).toList());
         }
         return ResponseEntity.ok(ApiResponse.success(result));
     }

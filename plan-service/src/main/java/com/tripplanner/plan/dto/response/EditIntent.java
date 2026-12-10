@@ -2,6 +2,8 @@ package com.tripplanner.plan.dto.response;
 
 import lombok.Data;
 
+import java.util.List;
+
 /**
  * 一次「对话改稿」的结构化意图（v1.41.0 功能 2）。
  *
@@ -81,6 +83,42 @@ public class EditIntent {
 
     /** 给用户的解释，例如"理解为：把故宫替换为颐和园" */
     private String summary;
+
+    /**
+     * 一句话里拆出的多个意图，按用户说的顺序排列（v1.60.0）。
+     *
+     * <p>「第二天太赶了，把故宫删了，再加个咖啡馆」是三件事：诊断、删除、添加。
+     * 顶层字段仍镜像第一个意图，老客户端照旧读；能拆出两个以上完整意图时这里才有值，
+     * 单意图保持 null，避免改变既有响应的形状。
+     */
+    private List<EditIntent> intents;
+
+    /**
+     * 浅拷贝（不含 intents）。
+     *
+     * <p>多意图响应里顶层字段要镜像第一个意图，但顶层本身<b>不能</b>就是这个列表里的对象：
+     * 自引用的 toString / JSON 序列化会无限递归（反向验证时踩过一次 StackOverflow）。
+     */
+    public EditIntent copy() {
+        EditIntent c = new EditIntent();
+        c.setAction(action);
+        c.setTargetName(targetName);
+        c.setDay(day);
+        c.setSourceDay(sourceDay);
+        c.setShiftMin(shiftMin);
+        c.setVersionNum(versionNum);
+        c.setTimeOfDay(timeOfDay);
+        c.setNewName(newName);
+        c.setDurationMin(durationMin);
+        c.setNeedChoice(needChoice);
+        c.setPlaceQuery(placeQuery);
+        c.setRawInput(rawInput);
+        c.setConfidence(confidence);
+        c.setFallback(fallback);
+        c.setNotice(notice);
+        c.setSummary(summary);
+        return c;
+    }
 
     /** 动作是否完整（replace 必须同时有 targetName 与 newName） */
     public boolean isComplete() {

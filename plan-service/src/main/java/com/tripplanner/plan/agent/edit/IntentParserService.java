@@ -16,6 +16,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -67,6 +68,56 @@ public class IntentParserService {
      */
     public EditIntent parse(EditIntentRequest request) {
         return resolve(callLlm(request), request);
+    }
+
+    /**
+     * 解析一句可能包含多个动作的话（v1.60.0）。
+     *
+     * <p>「第二天太赶了，把故宫删了，再加个咖啡馆」是一句话里的三件事；只解析出第一个，
+     * 用户会以为后两件被听进去了。这里先按小句逐个解析，凑够两个完整意图才走多意图路径；
+     * 否则退回原来的单意图解析（含 LLM 与全套守卫），老行为一点不改。
+     *
+     * <p>多意图路径刻意只用规则：本机 LLM 429 是常态，逐句再调三次只会把对话拖到超时；
+     * 而这三件事的动词（太赶/删了/加个）规则都能稳定识别。兜底标记如实置为 true。
+     * 幻觉地名/量词猜名等守卫仍由 {@link #resolve} 的唯一出口统一把关。
+     */
+    public EditIntent parseMulti(EditIntentRequest request) {
+        List<String> segments = MultiIntentSplitter.split(request == null ? null : request.getRawInput());
+        List<EditIntent> parts = new ArrayList<>();
+        for (String segment : segments) {
+            EditIntent one = resolve(null, segmentRequest(request, segment));
+            if (one == null || !one.isComplete()) {
+                continue; // 寒暄/听不懂的小句不阻断其它小句，也不占一个动作名额
+            }
+            one.setRawInput(request.getRawInput());
+            if (one.isNeedChoice()) {
+                // 推荐要按整句话检索（「再加个咖啡馆」比「咖啡馆」信息多）
+                one.setPlaceQuery(request.getRawInput());
+            }
+            parts.add(one);
+        }
+        if (parts.size() < 2) {
+            return parse(request);
+        }
+        // 顶层必须是副本：直接把 parts.get(0) 再塞进它自己的 intents，
+        // Jackson 序列化与 Lombok toString 都会自引用递归。
+        EditIntent head = parts.get(0).copy();
+        head.setIntents(List.copyOf(parts));
+        return head;
+    }
+
+    /** 复制一份请求，只把当前小句当作 rawInput；上下文（历史/活动/记忆）原样保留 */
+    private static EditIntentRequest segmentRequest(EditIntentRequest base, String segment) {
+        EditIntentRequest r = new EditIntentRequest();
+        r.setRawInput(segment);
+        if (base != null) {
+            r.setCity(base.getCity());
+            r.setActivities(base.getActivities());
+            r.setHistory(base.getHistory());
+            r.setMemories(base.getMemories());
+            r.setRound(base.getRound());
+        }
+        return r;
     }
 
     /**

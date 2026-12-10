@@ -110,17 +110,15 @@ public class TripChatService {
             return chatTurn(tripId, userId, trip, message.trim(), history);
         }
 
-        // 3) 落地
-        ItineraryEditCommand cmd = toCommand(intent);
-        Map<String, Object> applied;
-        try {
-            applied = alternativeService.applyEditIntent(tripId, userId, cmd);
-        } catch (Exception e) {
-            log.warn("改稿落地失败: tripId={}, intent={}, err={}", tripId, intent, e.toString());
-            applied = new LinkedHashMap<>();
-            applied.put("success", false);
-            applied.put("message", "改稿失败：" + e.getMessage());
+        // 4.5) 一句话多个动作（v1.60.0）：按用户说的顺序逐个落地。
+        //      单意图响应里没有 intents 字段，这一步对老行为完全无感。
+        List<Map<String, Object>> intents = intentsOf(intent);
+        if (intents.size() >= 2) {
+            return applyMulti(tripId, userId, trip, intent, intents);
         }
+
+        // 5) 落地
+        Map<String, Object> applied = applyOne(tripId, userId, toCommand(intent));
 
         // 3.5) 泛指词被硬闸门拦下：去拿一批真实候选，让用户挑（v1.42.0 功能 2A）
         // 这一步失败不该影响对话本身 —— 照样回一句"没找到，你可以直接说名字"
@@ -150,6 +148,157 @@ public class TripChatService {
                     userId, tripId, assistant.getId(), intent, applied);
         }
         return assistant;
+    }
+
+    /**
+     * 多意图顺序落地（v1.60.0）。
+     *
+     * <p>「第二天太赶了，把故宫删了，再加个咖啡馆」按用户说的顺序做三件事：诊断只读不改；
+     * 删除真的落一版；新增是泛指词，硬闸门拦下后去拉候选让用户挑。三件事合成<b>一条</b>
+     * 助手回复 —— 用户发一句话，就该看到一次连贯的回应，而不是三条各自为政的消息。
+     *
+     * <p>每一步都复用 {@link AlternativeService#applyEditIntent} 这个唯一落地入口：
+     * 路程重算、当天顺延、版本提交这些规则一处都不重抄。顺序调用保证后一步看到的是
+     * 前一步改过的行程（例如先删故宫再加咖啡馆，落点不会还按删之前的安排算）。
+     */
+    private TripChatMessage applyMulti(String tripId, String userId, Trip trip,
+                                       Map<String, Object> intent, List<Map<String, Object>> intents) {
+        Map<String, Object> agg = new LinkedHashMap<>();
+        agg.put("tripId", tripId);
+        agg.put("multi", true);
+        List<Map<String, Object>> steps = new ArrayList<>();
+        StringBuilder reply = new StringBuilder();
+        List<String> summaries = new ArrayList<>();
+        List<String> failures = new ArrayList<>();
+        boolean anyApplied = false;
+        boolean diagnosed = false;
+        boolean needChoice = false;
+        boolean needFit = false;
+        Map<String, Object> pendingIntent = null;
+
+        int index = 0;
+        for (Map<String, Object> one : intents) {
+            index++;
+            ItineraryEditCommand cmd = toCommand(one);
+            Map<String, Object> applied = applyOne(tripId, userId, cmd);
+            boolean ok = Boolean.TRUE.equals(applied.get("success"));
+            boolean diag = Boolean.TRUE.equals(applied.get("diagnosed"));
+
+            Map<String, Object> step = new LinkedHashMap<>();
+            step.put("index", index);
+            step.put("action", str(one.get("action")));
+            step.put("summary", str(one.get("summary")));
+            step.put("result", applied);
+            steps.add(step);
+            anyApplied |= ok;
+
+            // 诊断只读：建议照那一步看到的活动算，不在后面的改动里"补算"
+            if (diag && !diagnosed) {
+                diagnosed = true;
+                for (String key : List.of("diagnosed", "day", "level", "diagnosis", "suggestions")) {
+                    if (applied.containsKey(key)) {
+                        agg.put(key, applied.get(key));
+                    }
+                }
+            }
+            // 待用户选择的步骤：候选要浮到顶层，前端的卡片渲染只读顶层字段
+            if (Boolean.TRUE.equals(applied.get("needChoice"))) {
+                needChoice = true;
+                pendingIntent = one;
+                fillCandidates(applied, trip, one);
+                copyIfPresent(agg, applied, "candidates", "candidateSource", "candidateNotice");
+            }
+            if (Boolean.TRUE.equals(applied.get("needFitDecision"))) {
+                needFit = true;
+                pendingIntent = one;
+                copyIfPresent(agg, applied, "needFitDecision", "dayFit");
+            }
+
+            String line = buildReply(one, applied, ok, diag);
+            if (line != null && !line.isBlank()) {
+                if (reply.length() > 0) {
+                    reply.append('\n');
+                }
+                reply.append(index).append(". ").append(line);
+            }
+            if (ok && applied.get("summary") != null) {
+                summaries.add(str(applied.get("summary")));
+            }
+            if (!ok && !diag && !Boolean.TRUE.equals(applied.get("needChoice"))
+                    && !Boolean.TRUE.equals(applied.get("needFitDecision"))) {
+                failures.add(str(applied.get("message")));
+            }
+        }
+
+        if (needChoice) {
+            agg.put("needChoice", true);
+        }
+        if (needFit) {
+            agg.put("needFitDecision", true);
+        }
+        agg.put("steps", steps);
+        agg.put("success", anyApplied);
+        agg.put("summary", String.join("；", summaries));
+        agg.put("message", reply.length() == 0
+                ? (failures.isEmpty() ? "没能完成这几步修改" : String.join("；", failures))
+                : reply.toString());
+
+        TripChatMessage assistant = new TripChatMessage();
+        assistant.setTripId(tripId);
+        assistant.setUserId(userId);
+        assistant.setRole("assistant");
+        // 待选择时，存那条可执行意图：用户点候选后 choose() 要照它落地
+        Map<String, Object> stored = pendingIntent == null ? intent : new LinkedHashMap<>(pendingIntent);
+        stored.put("intents", intents);
+        assistant.setIntentJson(jsonUtils.toJson(stored));
+        assistant.setResultJson(jsonUtils.toJson(agg));
+        assistant.setApplied(anyApplied);
+        assistant.setContent(reply.length() == 0 ? str(agg.get("message")) : reply.toString());
+        if (!anyApplied && !diagnosed) {
+            assistant.setErrorMsg(str(agg.get("message")));
+        }
+        chatRepository.insert(assistant);
+        if (anyApplied) {
+            assistantMemoryService.recordAction(userId, tripId, assistant.getId(), stored, agg);
+        }
+        return assistant;
+    }
+
+    /** 单步落地：失败是业务结果，不让它冒泡打断后续步骤 */
+    private Map<String, Object> applyOne(String tripId, String userId, ItineraryEditCommand cmd) {
+        try {
+            return alternativeService.applyEditIntent(tripId, userId, cmd);
+        } catch (Exception e) {
+            log.warn("改稿落地失败: tripId={}, cmd={}, err={}", tripId, cmd, e.toString());
+            Map<String, Object> r = new LinkedHashMap<>();
+            r.put("success", false);
+            r.put("message", "改稿失败：" + e.getMessage());
+            return r;
+        }
+    }
+
+    /** 解析结果里的多意图列表；老服务没这个字段时返回空列表 */
+    private static List<Map<String, Object>> intentsOf(Map<String, Object> intent) {
+        if (intent == null || !(intent.get("intents") instanceof List<?> list)) {
+            return List.of();
+        }
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (Object o : list) {
+            if (o instanceof Map<?, ?> m) {
+                @SuppressWarnings("unchecked")
+                Map<String, Object> cast = (Map<String, Object>) m;
+                out.add(cast);
+            }
+        }
+        return out;
+    }
+
+    private static void copyIfPresent(Map<String, Object> to, Map<String, Object> from, String... keys) {
+        for (String key : keys) {
+            if (from.containsKey(key)) {
+                to.put(key, from.get(key));
+            }
+        }
     }
 
     /**
