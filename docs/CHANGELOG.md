@@ -11,6 +11,31 @@ TripForge 的所有重要变更都会记录在此文件中。
 
 ---
 
+## [1.61.0] - 2026-12-10
+
+### 功能：通用多意图——无标点连接词、顿号条件拆分、任意动作按序完成（ISSUE-063）
+
+1.60.0 只解决了「用逗号分开的三件事」。用户实际还会说「把故宫删了再加个天坛」（没有逗号）或
+「把故宫删了、加个天坛」（顿号）。现在一次输入里的任意多个、任意类型请求都会按顺序解析并落地。
+
+- **`plan-service`**：`MultiIntentSplitter` 新增连接词分隔（然后/接着/再/另外/并且/同时/还有…），
+  不用标点也能拆；顿号先作候选分隔，再由解析侧的"完整意图"判定决定是否真的拆两步。
+  「把故宫、颐和园删了」切开后凑不够两个完整意图，`parseMulti` 自动整句回退单意图，
+  不会变成两次半截删除。`IntentParserService.parseSegment` 统一做完整性过滤、指代补全与候选查询回填，
+  每个小句仍走 `resolve` 唯一出口，LLM 守卫/泛指闸门一处不绕。
+- **`trip-service`**：`applyMulti` 不对动作类型设白名单，`move/transport/undo/shift/swap` 与
+  `diagnose/remove/add` 一视同仁，按用户说的顺序逐条调用 `AlternativeService.applyEditIntent`。
+- **守卫**：`MultiIntentParserTest` 8 项、`TripChatMultiIntentTest` 4 项、
+  `scripts/verify-multi-intent.mjs` 27 项契约。
+  两级反向验证：A 级 6 文件退 HEAD → 守卫 6 项红 + 单测 2 项红；
+  B1 只执行首个意图 → 守卫 2 项 + 落地单测 3 项红；
+  B2 连接词/顿号不切 → 守卫 1 项 + 单测 2 项红；
+  B3 动作白名单 → 六类动作用例红（期望 6 实得 3）。
+- **验证**：全仓 `mvn -o -B clean test` **1367 项、1 skipped，全绿**。
+  真实链路验证：解析接口一句返回 5 个意图（remove/add/move/transport/undo）；
+  网关对话「第二天太赶了，把锦里删了再加个茶馆」一次返回 diagnose → remove → add 三步且已落地；
+  五条请求版本 remove → add → move → transport → move，`resultJson.steps` 逐步记录成败。
+
 ## [1.60.0] - 2026-12-10
 
 ### 功能：一句话多意图顺序执行（ISSUE-062）

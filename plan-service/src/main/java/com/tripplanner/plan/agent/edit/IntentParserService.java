@@ -85,16 +85,10 @@ public class IntentParserService {
         List<String> segments = MultiIntentSplitter.split(request == null ? null : request.getRawInput());
         List<EditIntent> parts = new ArrayList<>();
         for (String segment : segments) {
-            EditIntent one = resolve(null, segmentRequest(request, segment));
-            if (one == null || !one.isComplete()) {
-                continue; // 寒暄/听不懂的小句不阻断其它小句，也不占一个动作名额
+            EditIntent one = parseSegment(request, segment);
+            if (one != null) {
+                parts.add(one);
             }
-            one.setRawInput(request.getRawInput());
-            if (one.isNeedChoice()) {
-                // 推荐要按整句话检索（「再加个咖啡馆」比「咖啡馆」信息多）
-                one.setPlaceQuery(request.getRawInput());
-            }
-            parts.add(one);
         }
         if (parts.size() < 2) {
             return parse(request);
@@ -104,6 +98,25 @@ public class IntentParserService {
         EditIntent head = parts.get(0).copy();
         head.setIntents(List.copyOf(parts));
         return head;
+    }
+
+    /**
+     * 每个候选小句仍走 resolve 唯一出口；泛指候选按整句话检索。
+     *
+     * <p>顿号只是候选分隔：「把故宫、颐和园删了」切开后只有「颐和园删了」完整，
+     * 凑不够两个完整意图，parseMulti 会整句退回单意图路径（不会落地两次半截删除）。
+     */
+    private EditIntent parseSegment(EditIntentRequest request, String segment) {
+        EditIntent one = resolve(null, segmentRequest(request, segment));
+        if (one == null || !one.isComplete()) {
+            return null; // 寒暄/听不懂的小句不阻断其它小句，也不占一个动作名额
+        }
+        one.setRawInput(request.getRawInput());
+        if (one.isNeedChoice()) {
+            // 推荐要按整句话检索（「再加个咖啡馆」比「咖啡馆」信息多）
+            one.setPlaceQuery(request.getRawInput());
+        }
+        return one;
     }
 
     /** 复制一份请求，只把当前小句当作 rawInput；上下文（历史/活动/记忆）原样保留 */

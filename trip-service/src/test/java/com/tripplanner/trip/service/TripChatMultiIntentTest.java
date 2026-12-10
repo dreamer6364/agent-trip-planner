@@ -152,6 +152,36 @@ class TripChatMultiIntentTest {
     }
 
     @Test
+    @DisplayName("TC-04 六种动作都能顺序落地，落地侧不对动作类型设白名单")
+    void allActionTypesRunInOrder() {
+        Map<String, Object> parsed = new LinkedHashMap<>();
+        parsed.put("action", "diagnose");
+        parsed.put("intents", List.of(diagnose(), remove(), addReal(),
+                action("move"), action("transport"), action("undo")));
+        when(planServiceClient.parseEditIntent(anyString(), anyMap()))
+                .thenReturn(ApiResponse.success(parsed));
+        when(alternativeService.applyEditIntent(anyString(), anyString(), any()))
+                .thenAnswer(inv -> {
+                    ItineraryEditCommand cmd = inv.getArgument(2);
+                    if ("diagnose".equals(cmd.getAction())) {
+                        return Map.of("success", false, "diagnosed", true,
+                                "diagnosis", "第2天偏满", "suggestions", List.of());
+                    }
+                    return Map.of("success", true, "summary", "完成了 " + cmd.getAction());
+                });
+
+        TripChatMessage reply = service.send("t1", "u1", "第二天太赶了，把故宫删了，加个天坛，把恭王府挪到第三天，把交通换成地铁，撤销上一步");
+
+        ArgumentCaptor<ItineraryEditCommand> cmds = ArgumentCaptor.forClass(ItineraryEditCommand.class);
+        verify(alternativeService, times(6)).applyEditIntent(anyString(), anyString(), cmds.capture());
+        assertEquals(List.of("diagnose", "remove", "add", "move", "transport", "undo"),
+                cmds.getAllValues().stream().map(ItineraryEditCommand::getAction).toList(),
+                "任意类型的请求都要按用户说的顺序落地，不能只挑 remove/add");
+        Map<String, Object> result = jsonUtils.fromJson(reply.getResultJson(), Map.class);
+        assertEquals(6, ((List<?>) result.get("steps")).size());
+    }
+
+    @Test
     @DisplayName("TC-03 没有 intents 字段时只执行一次，老行为不变")
     void singleIntentUnchanged() {
         when(planServiceClient.parseEditIntent(anyString(), anyMap()))
@@ -200,6 +230,13 @@ class TripChatMultiIntentTest {
         m.put("action", "add");
         m.put("newName", "天坛");
         m.put("summary", "新增 天坛");
+        return m;
+    }
+
+    private static Map<String, Object> action(String name) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("action", name);
+        m.put("summary", "执行 " + name);
         return m;
     }
 

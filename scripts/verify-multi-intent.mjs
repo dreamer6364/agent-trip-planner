@@ -45,8 +45,12 @@ try {
     assert(!!clause, '分句只用逗号/分号；顿号不能切（否则「把故宫、颐和园删了」变两次删除）');
     assert(splitter.includes('return out.size() >= 2 ? List.copyOf(out) : List.of();'),
       '不足两个小句时必须退回空列表，让调用方走单意图路径');
-    assert(splitter.includes('LEAD.matcher(chunk.trim()).replaceFirst("")'),
+    assert(splitter.includes('LEAD.matcher(candidate.trim()).replaceFirst("")'),
       '小句开头的「然后/再/另外」要剥掉，否则名字会被吞进去');
+    assert(splitter.includes('CONNECTOR.split(chunk)'),
+      '没有逗号时也要按「然后/再/另外」切分，否则「删了故宫再加个天坛」只执行前半句');
+    assert(splitter.includes('ENUM.split(piece)'),
+      '顿号要作为候选分隔拆开；凑不够两个完整意图时 parseMulti 会整句回退');
 
     const dto = read('plan-service/src/main/java/com/tripplanner/plan/dto/response/EditIntent.java');
     assert(dto.includes('private List<EditIntent> intents;'), 'EditIntent 缺 intents 字段，多意图传不到落地侧');
@@ -54,8 +58,8 @@ try {
     const parser = read('plan-service/src/main/java/com/tripplanner/plan/agent/edit/IntentParserService.java');
     const multi = bodyOf(parser, 'public EditIntent parseMulti(EditIntentRequest request)');
     assert(multi.includes('MultiIntentSplitter.split('), 'parseMulti 没有真的分句');
-    assert(multi.includes('resolve(null, segmentRequest(request, segment))'),
-      '每个小句都必须过 resolve 唯一出口，否则 LLM 守卫/指代补全会被绕过');
+    assert(multi.includes('parseSegment(request, segment)'),
+      '每个候选小句都要经 parseSegment 过滤，半截小句不能占动作名额');
     assert(multi.includes('if (parts.size() < 2)') && multi.includes('return parse(request);'),
       '不足两个完整意图时必须退回原单意图解析，不能改变老行为');
     assert(multi.includes('parts.get(0).copy()') && multi.includes('head.setIntents('),
@@ -63,7 +67,12 @@ try {
     const copyBody = bodyOf(dto, 'public EditIntent copy()');
     assert(copyBody.includes('c.setSummary(summary)') && !copyBody.includes('setIntents'),
       'copy() 必须逐字段复制且不复制 intents（否则自引用）');
-    assert(multi.includes('one.setPlaceQuery(request.getRawInput())'),
+
+    const parseSegment = bodyOf(parser,
+      'private EditIntent parseSegment(EditIntentRequest request, String segment)');
+    assert(parseSegment.includes('resolve(null, segmentRequest(request, segment))'),
+      '每个小句都必须过 resolve 唯一出口，否则 LLM 守卫/指代补全会被绕过');
+    assert(parseSegment.includes('one.setPlaceQuery(request.getRawInput())'),
       '泛指小句的推荐查询要用整句话，不能用残缺小句');
 
     const controller = read('plan-service/src/main/java/com/tripplanner/plan/controller/AgentController.java');
@@ -81,6 +90,8 @@ try {
     const applyMulti = bodyOf(chat, 'private TripChatMessage applyMulti(String tripId, String userId, Trip trip,');
     assert(applyMulti.includes('for (Map<String, Object> one : intents)'),
       '没有逐个意图循环，退化成只做第一个');
+    assert(!applyMulti.includes('subList(0, 1)'),
+      '落地不许截成第一个意图；任意多个请求都要按说的顺序执行');
     assert(applyMulti.includes('applyOne(tripId, userId, cmd)'),
       '多意图必须逐条走落地入口，不能自己改行程');
     assert(applyMulti.includes('steps.add(step)') && applyMulti.includes('agg.put("steps", steps)'),

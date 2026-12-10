@@ -77,12 +77,40 @@ class MultiIntentParserTest {
     }
 
     @Test
-    @DisplayName("TC-04 顿号不是分句标志：不能因为误切顿号就多出一个动作")
-    void enumerationNotSplit() {
-        EditIntent out = service.parseMulti(request("把故宫删了、加个天坛"));
+    @DisplayName("TC-04 顿号两边各自是完整请求才拆：两次请求拆两步，列举同一动作不拆")
+    void enumerationSplitOnlyWhenBothSidesAreComplete() {
+        EditIntent two = service.parseMulti(request("把故宫删了、加个天坛"));
 
-        assertNull(out.getIntents(), "顿号不是分句标志；误切会把一句话拆成两次落地");
-        assertEquals("remove", out.getAction());
+        assertNotNull(two.getIntents(), "「删故宫」和「加天坛」是两件事，顿号也该拆开");
+        assertEquals(List.of("remove", "add"),
+                two.getIntents().stream().map(EditIntent::getAction).toList());
+
+        EditIntent one = service.parseMulti(request("把故宫、颐和园删了"));
+        assertNull(one.getIntents(), "顿号列的是同一个动作的两个对象，拆开就成两次半截删除");
+    }
+
+    @Test
+    @DisplayName("TC-07 没有逗号只要连接词就能拆：「删了故宫再加个天坛」")
+    void connectorWithoutPunctuationSplits() {
+        EditIntent out = service.parseMulti(request("把故宫删了再加个天坛"));
+
+        assertNotNull(out.getIntents());
+        assertEquals(List.of("remove", "add"),
+                out.getIntents().stream().map(EditIntent::getAction).toList());
+        assertEquals("天坛", out.getIntents().get(1).getNewName());
+    }
+
+    @Test
+    @DisplayName("TC-08 十类动作里常见的六种都能作为多意图按原顺序落地")
+    void multipleActionTypesAllKept() {
+        EditIntent out = service.parseMulti(request(
+                "第二天太赶了，把故宫删了，加个天坛，把恭王府挪到第三天，把所有交通换成地铁，撤销上一步"));
+
+        assertNotNull(out.getIntents());
+        assertEquals(List.of("diagnose", "remove", "add", "move", "transport", "undo"),
+                out.getIntents().stream().map(EditIntent::getAction).toList());
+        assertEquals(3, out.getIntents().get(3).getDay(), "挪到第三天要读出目的地");
+        assertEquals("地铁", out.getIntents().get(4).getNewName());
     }
 
     @Test
