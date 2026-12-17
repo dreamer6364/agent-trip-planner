@@ -1,6 +1,7 @@
 package com.tripplanner.trip.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.tripplanner.common.exception.BizException;
@@ -185,40 +186,8 @@ public class TripService {
             List<Map<String, Object>> rawActivities = (List<Map<String, Object>>) itineraryData.get("activities");
 
             // 字段名映射：plan-service 返回 name/type/startTime -> poi_name/activity_type/scheduled_start
-            List<Map<String, Object>> activities = new ArrayList<>();
-            int seq = 1;
-            for (Map<String, Object> raw : rawActivities) {
-                Map<String, Object> act = new java.util.LinkedHashMap<>();
-                act.put("id", "act" + seq);
-                act.put("seq", seq);
-                act.put("day", raw.getOrDefault("day", ((seq - 1) / 7) + 1));
-                act.put("poi_name", raw.getOrDefault("name", raw.get("poi_name")));
-                act.put("activity_type", mapActivityType(raw.getOrDefault("type", raw.get("activity_type"))));
-                act.put("scheduled_start", raw.getOrDefault("startTime", raw.get("scheduled_start")));
-                act.put("scheduled_end", raw.getOrDefault("endTime", raw.get("scheduled_end")));
-                act.put("duration_min", raw.getOrDefault("durationMin", raw.getOrDefault("duration_min", 60)));
-                act.put("priority", raw.getOrDefault("priority", "recommended"));
-                act.put("status", "scheduled");
-                act.put("transport_mode", raw.getOrDefault("transportToNext", raw.getOrDefault("transport_mode", "transit")));
-                act.put("travel_duration_min", raw.getOrDefault("travelTimeMin", raw.getOrDefault("travel_duration_min", 0)));
-                // 持久化真实路网距离（km），前端 travel_distance_km / routes.distance_km 共用
-                Object distKm = raw.containsKey("travelDistanceKm")
-                        ? raw.get("travelDistanceKm")
-                        : raw.get("travel_distance_km");
-                if (distKm != null) {
-                    act.put("travel_distance_km", distKm);
-                }
-                if (raw.containsKey("notes")) act.put("slogan", raw.get("notes"));
-                // 地图坐标透传（有则存，前端可直接画点/线）
-                copyCoordIfPresent(raw, act, "lat");
-                copyCoordIfPresent(raw, act, "lng");
-                if (raw.containsKey("poi_address")) act.put("poi_address", raw.get("poi_address"));
-                // 餐厅评分/人均（v1.15.0 餐厅推荐增强，前端评分与人均展示）
-                if (raw.containsKey("rating")) act.put("rating", raw.get("rating"));
-                if (raw.containsKey("cost")) act.put("cost", raw.get("cost"));
-                activities.add(act);
-                seq++;
-            }
+            // （主路径与素材增强兜底共用同一映射，见 mapPlanServiceActivities）
+            List<Map<String, Object>> activities = mapPlanServiceActivities(rawActivities);
 
             // VERIFY_CITY: 校验推荐景点是否在目标城市范围内
             activities = verifyCityOwnership(activities, city, trip.getId());
@@ -256,6 +225,18 @@ public class TripService {
             log.error("AI Agent 规划失败，回退到内联规划: tripId={}, type={}, message={}",
                     trip.getId(), e.getClass().getName(), e.getMessage(), e);
 
+            // 兜底策略升级（1.47.0）：内联静态兜底前，先做素材增强的二次 LLM 规划（只调一次）——
+            // plan-service 侧按目的地取素材（静态城市表命中 → 静态景点；未命中 → 高德在线 POI）
+            // 生成行程并走完整后处理；仍失败才落 InlinePlanningService 确定性兜底
+            try {
+                if (tryEnhancedFallbackPlanning(trip, request, version)) {
+                    return toResponse(trip);
+                }
+            } catch (Exception enhEx) {
+                log.warn("素材增强二次规划失败, 回落内联静态兜底: tripId={}, {}",
+                        trip.getId(), enhEx.getMessage());
+            }
+
             // 回退到内联规划（同样把用户必去景点作为硬约束传入，避免兜底路径把勾选丢掉）
             try {
                 Map<String, Object> result = inlinePlanner.planTrip(trip, request.getPlaces());
@@ -292,6 +273,131 @@ public class TripService {
         }
 
         return toResponse(trip);
+    }
+
+    /**
+     * plan-service 行程活动 → trip-service 落库字段映射
+     * （主路径与素材增强兜底共用，见 {@link #tryEnhancedFallbackPlanning}）。
+     */
+    private List<Map<String, Object>> mapPlanServiceActivities(List<Map<String, Object>> rawActivities) {
+        List<Map<String, Object>> activities = new ArrayList<>();
+        if (rawActivities == null) {
+            return activities;
+        }
+        int seq = 1;
+        for (Map<String, Object> raw : rawActivities) {
+            Map<String, Object> act = new java.util.LinkedHashMap<>();
+            act.put("id", "act" + seq);
+            act.put("seq", seq);
+            act.put("day", raw.getOrDefault("day", ((seq - 1) / 7) + 1));
+            act.put("poi_name", raw.getOrDefault("name", raw.get("poi_name")));
+            act.put("activity_type", mapActivityType(raw.getOrDefault("type", raw.get("activity_type"))));
+            act.put("scheduled_start", raw.getOrDefault("startTime", raw.get("scheduled_start")));
+            act.put("scheduled_end", raw.getOrDefault("endTime", raw.get("scheduled_end")));
+            act.put("duration_min", raw.getOrDefault("durationMin", raw.getOrDefault("duration_min", 60)));
+            act.put("priority", raw.getOrDefault("priority", "recommended"));
+            act.put("status", "scheduled");
+            act.put("transport_mode", raw.getOrDefault("transportToNext", raw.getOrDefault("transport_mode", "transit")));
+            act.put("travel_duration_min", raw.getOrDefault("travelTimeMin", raw.getOrDefault("travel_duration_min", 0)));
+            // 持久化真实路网距离（km），前端 travel_distance_km / routes.distance_km 共用
+            Object distKm = raw.containsKey("travelDistanceKm")
+                    ? raw.get("travelDistanceKm")
+                    : raw.get("travel_distance_km");
+            if (distKm != null) {
+                act.put("travel_distance_km", distKm);
+            }
+            if (raw.containsKey("notes")) act.put("slogan", raw.get("notes"));
+            // 地图坐标透传（有则存，前端可直接画点/线）
+            copyCoordIfPresent(raw, act, "lat");
+            copyCoordIfPresent(raw, act, "lng");
+            if (raw.containsKey("poi_address")) act.put("poi_address", raw.get("poi_address"));
+            // 餐厅评分/人均（v1.15.0 餐厅推荐增强，前端评分与人均展示）
+            if (raw.containsKey("rating")) act.put("rating", raw.get("rating"));
+            if (raw.containsKey("cost")) act.put("cost", raw.get("cost"));
+            activities.add(act);
+            seq++;
+        }
+        return activities;
+    }
+
+    /**
+     * 素材增强的二次 LLM 规划（兜底策略升级 1.47.0）。
+     *
+     * <p>主链路 {@code /plan-itinerary} 失败（LLM 不可用/超时/解析失败）后、内联静态兜底
+     * 之前的中间层：回 plan-service 的 {@code /plan-itinerary/enhanced-fallback} ——
+     * 那边按目的地取素材（静态城市表命中 → 静态景点；未命中 → 高德在线 POI）再调
+     * 一次 LLM，并走完整后处理管道。成功结果按主路径同一套字段映射与校验落库，
+     * planner 标记 {@code enhanced-fallback} 如实暴露来源。
+     *
+     * <p>只尝试一次：主路径已含调用层/解析层重试，此处再失败说明 LLM 大概率整体不可用，
+     * 继续重调只是白等 —— 抛出异常由调用方回落 {@link InlinePlanningService} 内联静态兜底。
+     *
+     * <p>city 不透传：走到兜底说明解析环节可能已失败，plan-service 从 rawInput 现场识别。
+     *
+     * @return true=已落库（enhanced-fallback）；异常/失败由调用方捕获后回落内联兜底
+     */
+    private boolean tryEnhancedFallbackPlanning(Trip trip, CreateTripRequest request, TripVersion version)
+            throws JsonProcessingException {
+        String authHeader = "Bearer internal-trip-service";
+        Map<String, Object> payload = new HashMap<>();
+        payload.put("rawInput", request.getRawInput());
+        payload.put("timeStart", request.getTimeStart().toString());
+        payload.put("timeEnd", request.getTimeEnd().toString());
+        payload.put("pace", trip.getPace());
+        // 用户澄清勾选的景点透传（priority 原样携带），plan-service 侧作为硬约束并入素材
+        if (request.getPlaces() != null && !request.getPlaces().isEmpty()) {
+            List<Map<String, Object>> reqPlaces = new ArrayList<>();
+            for (CreateTripRequest.PlaceInput p : request.getPlaces()) {
+                Map<String, Object> m = new HashMap<>();
+                m.put("name", p.getName());
+                if (p.getPriority() != null) m.put("priority", p.getPriority());
+                if (p.getType() != null) m.put("type", p.getType());
+                if (p.getPreferredDurationMin() != null) m.put("preferredDurationMin", p.getPreferredDurationMin());
+                if (p.getLat() != null) m.put("lat", p.getLat());
+                if (p.getLng() != null) m.put("lng", p.getLng());
+                reqPlaces.add(m);
+            }
+            payload.put("places", reqPlaces);
+        }
+        log.info("素材增强二次规划尝试: tripId={}", trip.getId());
+        ApiResponse<Map<String, Object>> resp =
+                planServiceClient.enhancedFallbackItinerary(authHeader, payload);
+        requireUsableItinerary(resp, "enhancedFallback");
+
+        Map<String, Object> data = resp.getData();
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> rawActivities = (List<Map<String, Object>>) data.get("activities");
+
+        List<Map<String, Object>> activities = mapPlanServiceActivities(rawActivities);
+        if (activities.isEmpty()) {
+            throw new IllegalStateException("素材增强二次规划未产出任何活动");
+        }
+        // city 取增强结果带回的规划城市（可能为空，verifyCityOwnership 内部可处理）
+        String enhancedCity = (String) data.get("city");
+        activities = verifyCityOwnership(activities, enhancedCity, trip.getId());
+        activities = dedupeActivitiesForPersist(activities);
+        MealWindowGuard.warnIfViolations(activities, request.getTimeStart().toString(),
+                "trip=" + trip.getId() + "(enhanced-fallback)");
+
+        List<Map<String, Object>> routes = buildRoutesFromActivities(activities);
+        Map<String, Object> stats = buildStatsFromActivities(
+                activities, enhancedCity, "ai-agent-enhanced",
+                calculateDays(request.getTimeStart(), request.getTimeEnd()));
+
+        versionService.updateVersionResult(
+                version.getId(),
+                objectMapper.writeValueAsString(activities),
+                objectMapper.writeValueAsString(routes),
+                "[]",
+                objectMapper.writeValueAsString(stats),
+                "{\"planner\":\"enhanced-fallback\"}",
+                "completed"
+        );
+        trip.setStatus("completed");
+        tripRepository.updateById(trip);
+        log.info("素材增强二次规划落库完成: tripId={}, activities={}, city={}",
+                trip.getId(), activities.size(), enhancedCity);
+        return true;
     }
 
     /**

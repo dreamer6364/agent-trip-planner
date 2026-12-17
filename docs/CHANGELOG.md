@@ -11,6 +11,35 @@ TripForge 的所有重要变更都会记录在此文件中。
 
 ---
 
+## [1.63.0] - 2026-12-17
+
+### 功能：兜底策略升级——素材增强的二次 LLM 生成（enhanced-fallback）
+
+旧行程兜底是「LLM 失败 → 直接确定性拼装」：目的地在静态表就用静态景点排程，
+不在则退化成「市中心/当地美食街/城市公园」占位行程，质量断崖。现在兜底前先补素材、
+再给 LLM 一次机会（只调一次），失败仍回落原确定性兜底，保证行程必出。
+
+**分层设计**（两级兜底全部升级）：
+
+- **plan-service 本地回退**：`TripPlanningAgent.planDetailedItinerary` 的 catch 回退处，
+  落 `generateLocalItinerary` 之前新增 `tryEnhancedLlmGeneration`——
+  目的地命中 `CITY_ATTRACTIONS` 静态表 → 静态景点作素材（`materialSource=static`）；
+  未命中 → `PoiSearchService.searchCityDiverse` 高德在线检索真实 POI 作素材
+  （`materialSource=amap-poi`）。ctx 已有解析景点（含用户必去 must）优先保留，
+  素材去重补位（上限 40 条防 token 爆炸），产物走完整 postPipeline，与主路径质量对齐。
+- **plan-service 新端点**：`POST /api/agent/plan-itinerary/enhanced-fallback`，
+  供 trip-service 兜底链路回调；成败语义沿用 ISSUE-020 信封口径。
+- **trip-service 兜底链路**：`TripService.createTrip` 兜底 catch 里，内联静态兜底之前
+  新增 `tryEnhancedFallbackPlanning`——经 Feign 调上述端点做素材增强二次生成
+  （用户勾选景点透传、city 由 plan-service 从 rawInput 现场识别），成功按主路径同一套
+  映射/校验落库，`planner=enhanced-fallback` 如实暴露来源；字段映射抽成
+  `mapPlanServiceActivities` 供主路径与兜底共用。
+- **预算控制**：素材增强生成只调一次 LLM、不重试（主路径已含调用层 2 次 + 解析层 2 轮重试），
+  仍失败即回落确定性兜底——避免把创建链路拖成多轮 LLM 串行等待。
+- **边界**：换版规划（variant）不走素材增强——其自带排除/修复机制，混入静态素材会破坏
+  「同主题不同内容」语义；目的地未识别出、静态表与高德 POI 双双为空时直接跳过回落，
+  行为与旧兜底一致。
+
 ## [1.62.0] - 2026-12-10
 
 ### 功能：口语简称智能补全 + 礼貌前缀剥离（ISSUE-064）

@@ -182,6 +182,32 @@ public class AgentController {
         return ResponseEntity.ok(itineraryEnvelope(result));
     }
 
+    @SuppressWarnings("unchecked")
+    @PostMapping("/plan-itinerary/enhanced-fallback")
+    @Operation(summary = "素材增强兜底规划",
+            description = "主路径规划失败后的兜底升级：目的地命中静态城市表用静态景点作素材，"
+                    + "不在则用高德在线 POI 作素材，再调一次 LLM 生成行程（只试一次）；"
+                    + "仍失败返回失败信封，由调用方回落确定性兜底")
+    public ResponseEntity<ApiResponse<Map<String, Object>>> enhancedFallbackItinerary(
+            @RequestBody Map<String, Object> request) {
+        String rawInput = (String) request.getOrDefault("rawInput", "");
+        String timeStart = (String) request.getOrDefault("timeStart", "");
+        String timeEnd = (String) request.getOrDefault("timeEnd", "");
+        String requestCity = (String) request.getOrDefault("city", "");
+        String pace = (String) request.getOrDefault("pace", "moderate");
+        List<Map<String, Object>> places = (List<Map<String, Object>>) request.getOrDefault("places", List.of());
+        List<Map<String, Object>> meals = (List<Map<String, Object>>) request.getOrDefault("meals", List.of());
+        log.info("素材增强兜底请求: city={}, pace={}, places={}, meals={}",
+                requestCity, pace, places.size(), meals.size());
+        Map<String, Object> result = tripPlanningAgent.enhancedFallbackPlan(
+                rawInput, requestCity, timeStart, timeEnd, pace, places, meals);
+        if (result == null) {
+            log.warn("素材增强兜底未产出可用行程, 返回失败信封交调用方回落确定性兜底");
+            return ResponseEntity.ok(failure(PLAN_EMPTY_CODE, "素材增强兜底未产出可用行程", Map.of()));
+        }
+        return ResponseEntity.ok(itineraryEnvelope(result));
+    }
+
     /**
      * 行程规划结果信封（ISSUE-020, 1.38.20）。
      *

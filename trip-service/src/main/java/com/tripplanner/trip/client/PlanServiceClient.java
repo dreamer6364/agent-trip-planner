@@ -36,6 +36,20 @@ public interface PlanServiceClient {
     );
 
     /**
+     * 素材增强兜底规划（兜底策略升级 1.47.0）。
+     *
+     * <p>主路径 {@link #planItinerary} 失败后的二次尝试：plan-service 侧按目的地取素材
+     * （静态城市表命中 → 静态景点；未命中 → 高德在线 POI）再调一次 LLM 生成行程，
+     * 并走完整后处理管道。失败时返回失败信封，调用方回落 InlinePlanningService
+     * 内联静态兜底。
+     */
+    @PostMapping("/plan-itinerary/enhanced-fallback")
+    ApiResponse<Map<String, Object>> enhancedFallbackItinerary(
+            @RequestHeader("Authorization") String authHeader,
+            @RequestBody Map<String, Object> request
+    );
+
+    /**
      * 对话改稿：把自然语言收敛成结构化编辑意图。
      *
      * <p>这里<b>不修改任何行程</b>，plan-service 只负责"这句话是什么意思"；

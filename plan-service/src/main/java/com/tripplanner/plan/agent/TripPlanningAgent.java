@@ -2216,6 +2216,18 @@ public class TripPlanningAgent {
             log.info("详细行程规划完成: activities={}, pace={}", activities.size(), pace.getCode());
         } catch (Exception e) {
             log.error("LLM生成详细行程失败，使用本地回退: {}", e.getMessage());
+            // 兜底策略升级：主路径失败后，先做素材增强的二次 LLM 生成（只调一次）——
+            // 目的地命中静态城市表用静态景点作素材，不在则用高德在线 POI 作素材；
+            // 二次生成仍失败才落 generateLocalItinerary 确定性基础行程
+            Map<String, Object> enhanced = null;
+            try {
+                enhanced = tryEnhancedLlmGeneration(ctx);
+            } catch (Exception enhEx) {
+                log.warn("素材增强二次生成异常: {}", enhEx.getMessage());
+            }
+            if (enhanced != null) {
+                return enhanced;
+            }
             // 本地回退：基于景点列表生成基础行程，随后走同一条后处理管道
             activities = generateLocalItinerary(rawInput, places, meals, timeStart, timeEnd);
             try {
@@ -2226,6 +2238,174 @@ public class TripPlanningAgent {
             fillResult(result, activities, ctx, true);
         }
         return result;
+    }
+
+    /**
+     * 素材增强兜底二次生成（兜底策略升级）。
+     *
+     * <p>主路径 LLM 失败后的中间层兜底：不直接落确定性基础行程，而是先补素材、
+     * 再给 LLM 一次机会（只调一次，不再重试）：
+     * <ul>
+     *   <li>目的地命中静态城市表 {@link #CITY_ATTRACTIONS} → 静态景点作素材
+     *       （{@code materialSource=static}）；</li>
+     *   <li>目的地不在静态表 → 高德在线检索真实 POI 作素材
+     *       （{@code materialSource=amap-poi}），杜绝占位名；</li>
+     * </ul>
+     * ctx 已有的解析景点（含用户必去）优先保留，素材去重补位；生成结果仍走完整
+     * postPipeline（补餐/真实路网修正/收口），与主路径质量对齐。
+     *
+     * <p>任何一步失败返回 null，由调用方回落 {@link #generateLocalItinerary}。
+     * 换版规划不走此路径：variant 自带排除/修复机制，混入静态素材会破坏
+     * 「同主题不同内容」的语义。
+     *
+     * @return 成功时返回含 activities/success/planner/materialSource 的结果；失败返回 null
+     */
+    private Map<String, Object> tryEnhancedLlmGeneration(PlanningContext ctx) throws Exception {
+        String city = ctx.getCity();
+        if (city == null || city.isBlank()) {
+            log.info("素材增强兜底跳过: 未识别出目的地城市");
+            return null;
+        }
+        if (ctx.isVariant()) {
+            log.info("素材增强兜底跳过: 换版规划自带排除/修复机制，不混入静态/在线素材");
+            return null;
+        }
+        String materialSource;
+        List<Map<String, Object>> material;
+        if (CITY_ATTRACTIONS.containsKey(city)) {
+            materialSource = "static";
+            material = new ArrayList<>(CITY_ATTRACTIONS.get(city));
+            log.info("素材增强兜底: 目的地[{}]命中静态城市表, 素材{}条", city, material.size());
+        } else {
+            materialSource = "amap-poi";
+            try {
+                material = new ArrayList<>(poiSearchService.searchCityDiverse(city, 30));
+            } catch (Exception poiEx) {
+                log.warn("素材增强兜底: 高德 POI 检索失败(city={}): {}", city, poiEx.getMessage());
+                material = new ArrayList<>();
+            }
+            if (material.isEmpty()) {
+                log.info("素材增强兜底跳过: 目的地[{}]不在静态表且高德无可用 POI", city);
+                return null;
+            }
+            log.info("素材增强兜底: 目的地[{}]不在静态表, 高德 POI 素材{}条", city, material.size());
+        }
+
+        // 合并素材：ctx 已有景点（解析产物/用户必去，含 must 优先级）优先，素材去重补位
+        List<Map<String, Object>> places = new ArrayList<>();
+        if (ctx.getPlaces() != null) {
+            places.addAll(ctx.getPlaces());
+        }
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        for (Map<String, Object> p : places) {
+            seen.add(normalizePlaceKey(String.valueOf(p.getOrDefault("name", "")), city));
+        }
+        for (Map<String, Object> m : material) {
+            String key = normalizePlaceKey(String.valueOf(m.getOrDefault("name", "")), city);
+            if (key.isEmpty() || seen.contains(key)) {
+                continue;
+            }
+            seen.add(key);
+            places.add(m);
+        }
+        if (places.isEmpty()) {
+            return null;
+        }
+        // 上限保护：素材过多会撑爆提示词与 token 预算
+        if (places.size() > 40) {
+            places = new ArrayList<>(places.subList(0, 40));
+        }
+
+        List<Map<String, Object>> meals = (ctx.getMeals() == null || ctx.getMeals().isEmpty())
+                ? extractMealsDirectly(ctx.getRawInput())
+                : new ArrayList<>(ctx.getMeals());
+        applyFoodPreferences(ctx.getRawInput(), meals);
+        meals = normalizeMealList(meals);
+
+        PlanningContext materialCtx = new PlanningContext(ctx.getRawInput(), places, meals,
+                ctx.getTimeStart(), ctx.getTimeEnd(), city, ctx.getPace(),
+                ctx.isVariant(), ctx.getExcludePois(), ctx.getRepairPool(), ctx.getAvoid());
+
+        String matrix;
+        try {
+            matrix = buildStraightLineMatrix(places, meals, city);
+        } catch (Exception mEx) {
+            log.warn("素材增强兜底: 直线距离矩阵构建失败, 提示词降级: {}", mEx.getMessage());
+            matrix = "无";
+        }
+        String prompt = buildItineraryPrompt(ctx.getRawInput(), places, meals,
+                ctx.getTimeStart(), ctx.getTimeEnd(), matrix, city, ctx.getPace(),
+                VariantSpec.nonVariant(), ctx.getAvoid());
+
+        // 只调一次 LLM：主路径已含调用层与解析层重试，此处失败说明 LLM 大概率整体不可用，
+        // 再调只是白等——直接交回落兜底
+        String response = tripPlanningService.planItinerary(prompt);
+        JsonNode root = parseItineraryJson(response, new ObjectMapper());
+        List<Map<String, Object>> activities = new ArrayList<>();
+        if (root.has("activities")) {
+            for (JsonNode act : root.get("activities")) {
+                activities.add(hydrateActivity(act, places, meals, null));
+            }
+        }
+        activities = runPostPipeline(activities, materialCtx);
+        if (activities.isEmpty()) {
+            log.info("素材增强兜底: 二次 LLM 生成后无有效活动, 放弃并回落确定性兜底");
+            return null;
+        }
+        Map<String, Object> result = new HashMap<>();
+        fillResult(result, activities, materialCtx, true);
+        result.put("planner", "enhanced-fallback");
+        result.put("materialSource", materialSource);
+        log.info("素材增强兜底成功: city={}, source={}, activities={}",
+                city, materialSource, activities.size());
+        return result;
+    }
+
+    /**
+     * 素材增强兜底入口（供 {@code /plan-itinerary/enhanced-fallback} 端点调用）。
+     *
+     * <p>trip-service 内联静态兜底触发前的二次尝试：请求只带 rawInput/时间窗/节奏/
+     * 用户勾选景点，城市由 rawInput 现场识别（主路径的解析环节此时可能已失败）；
+     * 素材按 {@link #tryEnhancedLlmGeneration} 的规则取——静态城市表命中 → 静态景点；
+     * 未命中 → 高德在线 POI。
+     *
+     * @return 成功结果；任何一步失败返回 null（调用方按空响应处理并回落内联兜底）
+     */
+    public Map<String, Object> enhancedFallbackPlan(String rawInput, String explicitCity,
+            String timeStart, String timeEnd, String paceCode,
+            List<Map<String, Object>> mustPlaces, List<Map<String, Object>> parsedMeals) {
+        try {
+            String city = (explicitCity != null && !explicitCity.isBlank())
+                    ? explicitCity.replace("市", "")
+                    : extractCity(rawInput);
+            if (city == null || city.isBlank()) {
+                log.info("素材增强兜底入口跳过: 未识别出目的地城市");
+                return null;
+            }
+            List<Map<String, Object>> places = new ArrayList<>();
+            if (mustPlaces != null) {
+                for (Map<String, Object> p : mustPlaces) {
+                    if (p == null || isBlank(String.valueOf(p.getOrDefault("name", "")))) {
+                        continue;
+                    }
+                    Map<String, Object> copy = new HashMap<>(p);
+                    copy.putIfAbsent("priority", "must");
+                    places.add(copy);
+                }
+            }
+            List<Map<String, Object>> meals = (parsedMeals == null || parsedMeals.isEmpty())
+                    ? extractMealsDirectly(rawInput)
+                    : new ArrayList<>(parsedMeals);
+            applyFoodPreferences(rawInput, meals);
+            meals = normalizeMealList(meals);
+            AvoidSpec avoid = AvoidSpec.EMPTY.merge(AvoidSpec.fromRawInput(rawInput));
+            PlanningContext ctx = new PlanningContext(rawInput, places, meals, timeStart, timeEnd,
+                    city, TripPace.of(paceCode), false, List.of(), new ArrayList<>(), avoid);
+            return tryEnhancedLlmGeneration(ctx);
+        } catch (Exception e) {
+            log.warn("素材增强兜底入口失败: {}", e.getMessage());
+            return null;
+        }
     }
 
     /**
